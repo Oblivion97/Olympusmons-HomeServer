@@ -1,0 +1,131 @@
+# ============================================================================
+# Olympus Mons — Samba (SMB) configuration TEMPLATE — SPR1-A5-01
+# Owner: A5 Backup & Recovery Engineer · Milestone: M6 backup beta (groundwork)
+# ============================================================================
+#
+# R2 DEPLOYMENT NOTE — DO NOT APPLY DURING AUTHORING:
+#   Installing and configuring the Samba HOST package on the Pi is a
+#   host-level change of risk class R2, scheduled with DEVELOPMENT_PLAN
+#   Phase 1/2 (host hardening / container platform) at deployment. The
+#   ARM64 survey recommends the Debian 13 host package over any container:
+#   `samba` 2:4.22.11+dfsg-0+deb13u3 (security-maintained, arm64) —
+#   docs/research/arm64-image-survey.md §2.9/§4. This file is a REVIEWED
+#   TEMPLATE ONLY. Applying it (replacing /etc/samba/smb.conf, enabling
+#   smbd, provisioning smbpasswd entries, exposing ports) happens exclusively
+#   at deployment, behind explicit owner approval (AGENT_SYSTEM §2: port
+#   exposure and access-policy changes are owner-gated).
+#
+# SECURITY BASELINE (ARCHITECTURE §6, §14):
+#   * Guest SMB access is impossible — `map to guest = Never` plus explicit
+#     `guest ok = no`; no share on this platform ever enables guest access.
+#     There are NO exceptions to this rule.
+#   * Every share is restricted twice: the global `hosts allow` allowlist
+#     (which hosts may connect at all) and per-share `valid users` (which
+#     authenticated users may reach the share). Deny by default.
+#   * Samba accounts are per-user host accounts with SEPARATE credentials
+#     from application logins (§6 Account security), provisioned at
+#     deployment via `smbpasswd` — the Samba password store (tdbsam on the
+#     Pi) is a deployment-time secret store; no credential ever lives in
+#     this repository.
+#
+# SMB IS A TRANSPORT, NOT A BACKUP (ARCHITECTURE §10.2 — normative):
+#   The backup is the versioned, receive-only sync copy that Syncthing
+#   maintains under <BACKUP_ROOT>/users/<user> (see backup/compose.yaml and
+#   backup/README.md). SMB merely exposes that copy for reading and restore.
+#   Copying a file to a share is not "having a backup": no versioning, no
+#   deletion protection, no integrity story attaches to the transport.
+#
+# PLACEHOLDERS — replaced at deployment with real values. They are
+# deliberately INVALID values so this template CANNOT be applied unedited
+# (smbd refuses a config it cannot parse — fail closed):
+#   __HOST_ALLOWLIST__   → management/LAN subnets that may connect, e.g.
+#                          `192.168.1.0/24 127.0.0.0/8` (deployment decision;
+#                          LAN-only exposure, §14 — never the public internet)
+#   __BACKUP_ROOT__      → the registered backup volume mount point — the
+#                          SAME BACKUP_ROOT as backup/compose.yaml / .env
+# ============================================================================
+
+[global]
+   # ---- Identity and guest denial (§6: "No guest SMB access"; §14)
+   server role = standalone server
+   security = user
+   map to guest = Never
+   guest ok = no
+
+   # ---- Protocol hygiene: SMB2 minimum (SMB1 is deprecated and insecure)
+   server min protocol = SMB2
+   client min protocol = SMB2
+   server smb encrypt = desired
+   # Deployment decision (R2): raise to `server smb encrypt = required` when
+   # only managed/trusted clients connect (LAN + Tailscale-only exposure).
+
+   # ---- Network reachability: deny-by-default host allowlist (§14 firewall
+   #      rules and explicit service allowlists). Applied to EVERY share
+   #      below (global scope); hosts not matching are refused before auth.
+   hosts allow = __HOST_ALLOWLIST__
+
+   # ---- No printer services on a backup host
+   load printers = no
+   printing = bsd
+   printcap name = /dev/null
+   disable spoolss = yes
+
+# ----------------------------------------------------------------------------
+# [backup] — per-user personal backup space (PRIVATE).
+#
+# Isolation mechanics: `%u` expands to the authenticated user in BOTH `path`
+# and `valid users`, so each user is bound to exactly their own directory
+# <BACKUP_ROOT>/users/<username> (the same layout as backup/policy.py
+# `user_root()` and the compose `users/` bind). No user can list, read or
+# enter another user's area — ARCHITECTURE §6: the General Backup User
+# "accesses only their own backup space and explicitly shared folders",
+# capabilities `view_own_files` / `restore_own_files` (identity model).
+#
+# Reaching ANOTHER user's area through this host is impossible by config
+# (no path escapes, valid users = %u) and by identity policy: administrative
+# cross-user access exists ONLY through an explicit, audited
+# BackupAccessGrant (identity/grants.py — capabilities
+# `access_another_users_files` / `delete_another_users_data` are held by NO
+# role; see backup/README.md §6 for the delegated-recovery workflow).
+# ----------------------------------------------------------------------------
+[backup]
+   comment = Personal backup space (own files only)
+   path = __BACKUP_ROOT__/users/%u
+   valid users = %u
+   read only = no
+   browseable = no
+   # Show dot-directories (Samba hides them by default) so the user can see
+   # and restore from `.stversions` — the previous-version store created by
+   # Syncthing file versioning (§10.1: file restore and previous-version
+   # restore). Do not "tidy" this away; it is the restore surface.
+   hide dot files = no
+   # Conservative creation masks (no world access). Final ownership model
+   # (backup service account + Samba `force user` vs per-user groups) is a
+   # deployment-time decision recorded with identity (A3) — see
+   # backup/README.md §3.
+   create mask = 0640
+   directory mask = 0750
+   # Symlink escape protection (defense in depth; Samba default is already
+   # no — pinned here so a future global change cannot silently widen it).
+   wide links = no
+
+# ----------------------------------------------------------------------------
+# OPTIONAL — explicitly shared folders (COMMENTED: does not exist until a
+# Backup Administrator creates it at deployment, per §6 capability
+# `manage_shared_folders` = Backup Administrator; general users hold only
+# `access_assigned_shared_folders` — "Only assigned shares").
+#
+# Shape for any such share (one stanza per shared folder, never a wildcard):
+#   * an EXPLICIT named `valid users` list (no %u, no guests);
+#   * the same global hosts allowlist applies (no per-share widening);
+#   * guest access remains impossible.
+#
+# [family-shared]
+#    comment = Explicitly shared folder (assigned users only)
+#    path = __BACKUP_ROOT__/shared/<folder-name>
+#    valid users = __SHARED_FOLDER_USERS__
+#    read only = no
+#    browseable = yes
+#    hide dot files = no
+#    wide links = no
+# ----------------------------------------------------------------------------
