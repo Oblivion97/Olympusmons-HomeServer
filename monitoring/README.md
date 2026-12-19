@@ -60,7 +60,11 @@ status supplied by the caller:
 Construction is validated (`SnapshotError`): percent readings must be within
 0–100, rates/latencies non-negative, booleans strict, unknown readings carry
 no value. Malformed snapshots are rejected instead of silently distorting
-thresholds.
+thresholds. This includes the sequence fields: `active_streams` and
+`background_workloads` must be ordered sequences — `None` (or any
+non-iterable) raises `SnapshotError` and is **never** coerced to an empty
+sequence, so a telemetry adapter that fails to report cannot silently read
+as "nothing active" (SPR1-A8-06 LOW-2).
 
 ## Decision shape (`Decision`)
 
@@ -169,7 +173,11 @@ presented as benchmark-proven.
 normal backup > media downloads > seeding > maintenance). The ordering is
 **policy-based, not an unconditional claim**: administrators may pass any
 permutation (`WorkloadPriorityPolicy(order=...)`), validated to contain each
-class exactly once. `rank()` gives the 1-based priority, `yield_order()` the
+class exactly once. `order` must be an **ordered list or tuple** — sets and
+other unordered iterables raise `AdmissionPolicyError`, because their
+iteration order can differ between processes (hash randomization) and would
+silently reorder priorities across service restarts (SPR1-A8-06 LOW-1).
+`rank()` gives the 1-based priority, `yield_order()` the
 deterministic reverse (lowest priority yields first under pressure), and
 `sort_workloads()` orders concrete `BackgroundWorkload` items stably,
 highest priority first.
