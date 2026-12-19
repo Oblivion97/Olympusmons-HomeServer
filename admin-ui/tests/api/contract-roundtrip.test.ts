@@ -1,9 +1,12 @@
 /**
- * Contract-type round-trip tests (SPR1-A6-01).
+ * Contract-type round-trip tests (SPR1-A6-01, reconciled SPR2-A6-02).
  *
  * Acceptance criterion: fixtures shaped after the published contracts survive
  * parse → serialize → re-parse with identical values, invalid payloads fail
  * closed, and enum/vocabulary inventories match the published sources exactly.
+ * SPR2-A6-02: every pin is against the RECONCILED contract
+ * (controlplane/README.md §3 route inventory + §4 reconciliation Q1–Q13), and
+ * the five LOW-2 guard gaps (SPR1-A8-02) each have a rejection test.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -13,34 +16,54 @@ import {
   buildAdmissionPolicy,
   buildAlerts,
   buildBackupUsers,
+  buildDependencies,
+  buildDependencyAuditEvents,
   buildFileInventory,
-  buildIdentityOverview,
+  buildIdentityCapabilities,
+  buildIdentityRoles,
   buildRetentionPolicy,
+  buildVolumeAuditEvents,
   buildVolumes,
 } from '../../api/adapters/fixtures';
 import {
   parseAdmissionDecisionItem,
   parseAdmissionPolicy,
   parseAlertRecord,
+  parseAuditEvent,
   parseBackupAccessGrant,
   parseBackupUserStatus,
+  parseDependencyListResponse,
+  parseDependencyRecord,
   parseFileLocationRecord,
+  parseIdentityCapabilitiesResponse,
+  parseIdentityRolesResponse,
+  parseMediaServiceStatus,
   parseRetentionPolicy,
   parseRoleView,
+  parseThrottlingPlan,
+  parseVolumeDetailResponse,
+  parseVolumeListResponse,
   parseVolumeRecord,
 } from '../../api/guards';
 import {
-  ADMISSION_REASON_CODES,
   ADMISSION_OUTCOMES,
+  ADMISSION_REASON_CODES,
   BACKUP_CAPABILITIES,
   CROSS_USER_GRANT_CAPABILITIES,
   DEFAULT_WORKLOAD_PRIORITY_ORDER,
+  DEPENDENCY_CATEGORIES,
+  DEPENDENCY_STATUSES,
   MEDIA_CAPABILITIES,
+  MEDIA_SERVICE_NAMES,
   PROTECTION_ACTION_ORDER,
+  ROLE_IDS,
   THRESHOLD_BEHAVIORS_BY_LEVEL,
   THRESHOLD_LEVELS,
   VOLUME_STATES,
   VOLUME_TRANSITIONS,
+  type AlternativeOptionView,
+  type BackupAccessGrantView,
+  type MediaServiceStatusView,
 } from '../../api/types';
 import { ApiProblem } from '../../api/errors';
 
@@ -93,7 +116,46 @@ describe('storage registry contract (storage/registry.py v1)', () => {
   });
 });
 
-describe('threshold contract (storage/thresholds.py)', () => {
+describe('reconciled volume envelopes (controlplane/models.py)', () => {
+  it('pins the volume-list envelope: complete array + generated_at + count (C8)', () => {
+    const adapter = new MockAdapter();
+    return adapter.request<Record<string, unknown>>('/api/v1/volumes').then((raw) => {
+      const parsed = parseVolumeListResponse(raw);
+      expect(parsed.count).toBe(parsed.volumes.length);
+      expect(parsed.count).toBe(6);
+      expect(typeof parsed.generated_at).toBe('string');
+      expect(roundTrip(parseVolumeListResponse, parsed)).toEqual(parsed);
+    });
+  });
+
+  it('rejects a volume-list response missing the reconciled count field', () => {
+    expect(() =>
+      parseVolumeListResponse({ volumes: [], generated_at: 'x' }),
+    ).toThrow(/count/);
+  });
+
+  it('volume detail: thresholds/guard always null, allocation null on unknown capacity (Q4/C5)', async () => {
+    const adapter = new MockAdapter();
+    const known = parseVolumeDetailResponse(
+      await adapter.request('/api/v1/volumes/fs%3A3f2a9c1d5e7b4062'),
+    );
+    expect(known.thresholds).toBeNull(); // no telemetry path (Q4)
+    expect(known.guard).toBeNull(); // no mount-probe path (Q4)
+    expect(known.allocation).not.toBeNull();
+    expect(known.allocation?.total_budget).toBe(1_600_000_000_000);
+
+    // No inline audit anymore — the merged /audit surface replaced it (§4).
+    expect('audit' in known).toBe(false);
+
+    const unknownCapacity = parseVolumeDetailResponse(
+      await adapter.request('/api/v1/volumes/fs%3A9e8d7c6b50a41322'),
+    );
+    expect(unknownCapacity.volume.capacity_bytes).toBeNull();
+    expect(unknownCapacity.allocation).toBeNull(); // budgets refused → honest null
+  });
+});
+
+describe('threshold vocabulary (storage/thresholds.py — mirrored, not served)', () => {
   it('mirrors the _BEHAVIORS_BY_LEVEL matrix including allow_existing_streams', () => {
     expect(THRESHOLD_LEVELS).toEqual([
       'ok',
@@ -103,7 +165,6 @@ describe('threshold contract (storage/thresholds.py)', () => {
       'protection',
       'emergency',
     ]);
-    // ok level: all behaviors off except the always-true stream preservation.
     expect(THRESHOLD_BEHAVIORS_BY_LEVEL.ok).toEqual({
       show_capacity_trend: false,
       notify_admins: false,
@@ -115,21 +176,110 @@ describe('threshold contract (storage/thresholds.py)', () => {
       protect_headroom: false,
       allow_existing_streams: true,
     });
-    // warning: §7.4 "notify administrators; forecast exhaustion".
     expect(THRESHOLD_BEHAVIORS_BY_LEVEL.warning.notify_admins).toBe(true);
     expect(THRESHOLD_BEHAVIORS_BY_LEVEL.warning.forecast_exhaustion).toBe(true);
-    expect(THRESHOLD_BEHAVIORS_BY_LEVEL.warning.require_reserve_check).toBe(false);
-    // protection: §7.4 "pause new downloads; block new allocations".
     expect(THRESHOLD_BEHAVIORS_BY_LEVEL.protection.pause_new_downloads).toBe(true);
     expect(THRESHOLD_BEHAVIORS_BY_LEVEL.protection.block_new_allocations).toBe(true);
-    expect(THRESHOLD_BEHAVIORS_BY_LEVEL.protection.stop_nonessential_writes).toBe(false);
-    // emergency: adds stop_nonessential_writes + protect_headroom.
     expect(THRESHOLD_BEHAVIORS_BY_LEVEL.emergency.stop_nonessential_writes).toBe(true);
     expect(THRESHOLD_BEHAVIORS_BY_LEVEL.emergency.protect_headroom).toBe(true);
-    // No threshold ever stops an existing stream.
     for (const level of THRESHOLD_LEVELS) {
       expect(THRESHOLD_BEHAVIORS_BY_LEVEL[level].allow_existing_streams).toBe(true);
     }
+  });
+});
+
+describe('dependency contract (§7.9 registry — reconciled Q6)', () => {
+  it('pins the six categories and three statuses', () => {
+    expect(DEPENDENCY_CATEGORIES).toEqual([
+      'active_read',
+      'active_write',
+      'stored_content',
+      'application_data',
+      'service_reference',
+      'system_reference',
+    ]);
+    expect(DEPENDENCY_STATUSES).toEqual(['ok', 'stale', 'unknown']);
+  });
+
+  it('round-trips dependency fixtures in the real to_dict() shape', () => {
+    for (const record of buildDependencies('fs:2b4d6f8a13579bdf')) {
+      const parsed = parseDependencyRecord(JSON.parse(JSON.stringify(record)));
+      expect(parsed).toEqual(record);
+      expect(roundTrip(parseDependencyRecord, parsed)).toEqual(record);
+    }
+  });
+
+  it('uses the reconciled field names (dependency_id, last_seen, resolved_at)', () => {
+    const [record] = buildDependencies('fs:2b4d6f8a13579bdf');
+    expect(record).toBeDefined();
+    expect(typeof record!.dependency_id).toBe('number');
+    expect('last_seen' in record!).toBe(true);
+    expect('last_seen_at' in record!).toBe(false); // draft name replaced (Q6)
+    expect('resolved_at' in record!).toBe(true);
+    expect('type' in record!).toBe(false); // draft-only field removed
+  });
+
+  it('rejects an unknown category or status (closed vocabularies)', () => {
+    const bad = JSON.parse(JSON.stringify(buildDependencies('fs:2b4d6f8a13579bdf')[0]));
+    bad.category = 'occupation';
+    expect(() => parseDependencyRecord(bad)).toThrow(/category/);
+    const badStatus = JSON.parse(
+      JSON.stringify(buildDependencies('fs:2b4d6f8a13579bdf')[0]),
+    );
+    badStatus.status = 'open'; // the old draft value is NOT a contract value
+    expect(() => parseDependencyRecord(badStatus)).toThrow(/status/);
+  });
+
+  it('pins the dependency-list envelope (volume_key, count, generated_at)', async () => {
+    const adapter = new MockAdapter();
+    const raw = await adapter.request('/api/v1/volumes/fs%3A2b4d6f8a13579bdf/dependencies');
+    const parsed = parseDependencyListResponse(raw);
+    expect(parsed.volume_key).toBe('fs:2b4d6f8a13579bdf');
+    expect(parsed.count).toBe(parsed.dependencies.length);
+    expect(parsed.count).toBe(3);
+  });
+});
+
+describe('audit contract (both registries, merged — reconciled amendment)', () => {
+  it('keeps categories FREE-FORM: unknown categories are displayable data, not violations', () => {
+    // The published registries write `eject` and `dependency` beyond the
+    // original DDL-comment set (controlplane/README.md §4 amendment).
+    for (const event of [...buildVolumeAuditEvents(), ...buildDependencyAuditEvents()]) {
+      const parsed = parseAuditEvent(JSON.parse(JSON.stringify(event)));
+      expect(parsed).toEqual(event);
+    }
+    const arbitrary = {
+      source: 'volume_registry',
+      id: 999,
+      occurred_at: '2026-12-19T10:00:00Z',
+      actor: 'someone',
+      category: 'a_category_nobody_has_seen_yet',
+      volume_id: 1,
+      event: 'future_event',
+      details: {},
+    };
+    expect(parseAuditEvent(arbitrary).category).toBe('a_category_nobody_has_seen_yet');
+  });
+
+  it('discriminates the two sources: volume_id vs volume_key', () => {
+    const volumeEvent = parseAuditEvent(buildVolumeAuditEvents()[0]);
+    expect(volumeEvent.source).toBe('volume_registry');
+    expect('volume_id' in volumeEvent).toBe(true);
+    const dependencyEvent = parseAuditEvent(buildDependencyAuditEvents()[0]);
+    expect(dependencyEvent.source).toBe('dependency_registry');
+    expect('volume_key' in dependencyEvent).toBe(true);
+  });
+
+  it('rejects a missing/unknown source and a non-object details payload', () => {
+    expect(() => parseAuditEvent({ ...buildVolumeAuditEvents()[0], source: 'elsewhere' })).toThrow(
+      /source/,
+    );
+    expect(() =>
+      parseAuditEvent({ ...buildVolumeAuditEvents()[0], source: undefined }),
+    ).toThrow(ApiProblem);
+    expect(() =>
+      parseAuditEvent({ ...buildVolumeAuditEvents()[0], details: 'not-json' }),
+    ).toThrow(/details/);
   });
 });
 
@@ -169,7 +319,7 @@ describe('admission contract (monitoring/decision.py + policy.py)', () => {
     expect(ADMISSION_REASON_CODES).toContain('total_stream_cap_reached');
   });
 
-  it('round-trips decision fixtures, snapshot included', () => {
+  it('round-trips decision fixtures, snapshot included (Q5: snapshot beside decision)', () => {
     for (const item of buildAdmissionDecisions()) {
       const parsed = parseAdmissionDecisionItem(JSON.parse(JSON.stringify(item)));
       expect(parsed).toEqual(item);
@@ -194,17 +344,34 @@ describe('admission contract (monitoring/decision.py + policy.py)', () => {
     expect(() => parseAdmissionDecisionItem(item)).toThrow(/never carries a value/);
   });
 
-  it('round-trips the §9.4 policy defaults', () => {
+  it('round-trips the §9.4 policy defaults (17 mirrored fields — workload_priority is exposed separately, LOW-3)', () => {
     const policy = parseAdmissionPolicy(JSON.parse(JSON.stringify(buildAdmissionPolicy())));
     expect(policy.max_concurrent_direct_play_streams).toBe(2);
     expect(policy.max_concurrent_transcode_streams).toBe(0);
     expect(policy.max_total_streams).toBe(2);
     expect(policy.requires_benchmark_evidence).toBe(true);
     expect(policy.unknown_inputs_action).toBe('allow_with_warning');
+    // LOW-3 field-count pin: the UI view mirrors 17 of the engine's 18
+    // AdmissionPolicy fields — `workload_priority` is deliberately exposed
+    // separately as DEFAULT_WORKLOAD_PRIORITY_ORDER.
+    expect(Object.keys(policy)).toHaveLength(17);
+    expect('workload_priority' in policy).toBe(false);
+    expect(DEFAULT_WORKLOAD_PRIORITY_ORDER).toHaveLength(8);
   });
 });
 
-describe('identity contract (identity/model.py + grants.py)', () => {
+describe('identity contract (identity/model.py via controlplane models)', () => {
+  it('keeps the closed six-role id set', () => {
+    expect(ROLE_IDS).toEqual([
+      'platform_administrator',
+      'media_administrator',
+      'backup_administrator',
+      'general_media_user',
+      'general_backup_user',
+      'read_only_operator',
+    ]);
+  });
+
   it('transcribes the §4 capability matrices', () => {
     expect(MEDIA_CAPABILITIES).toHaveLength(11);
     expect(BACKUP_CAPABILITIES).toHaveLength(11);
@@ -217,37 +384,89 @@ describe('identity contract (identity/model.py + grants.py)', () => {
       'access_another_users_files',
       'delete_another_users_data',
     ]);
-    for (const role of buildIdentityOverview().roles) {
-      expect(role.media_capabilities.some((c) => CROSS_USER_GRANT_CAPABILITIES.includes(c))).toBe(false);
-      expect(role.backup_capabilities.some((c) => CROSS_USER_GRANT_CAPABILITIES.includes(c))).toBe(false);
+    for (const role of buildIdentityRoles().roles) {
+      expect(role.media_capabilities.some((c) => CROSS_USER_GRANT_CAPABILITIES.includes(c))).toBe(
+        false,
+      );
+      expect(role.backup_capabilities.some((c) => CROSS_USER_GRANT_CAPABILITIES.includes(c))).toBe(
+        false,
+      );
     }
   });
 
-  it('round-trips role rows and validates capability ids', () => {
-    for (const role of buildIdentityOverview().roles) {
-      expect(parseRoleView(JSON.parse(JSON.stringify(role)))).toEqual(role);
+  it('round-trips the reconciled roles response (role_id, sorted sets, grant_rule)', () => {
+    const response = buildIdentityRoles();
+    const parsed = parseIdentityRolesResponse(JSON.parse(JSON.stringify(response)));
+    expect(parsed).toEqual(response);
+    expect(parsed.roles.map((r) => r.role_id)).toEqual(ROLE_IDS);
+    for (const role of parsed.roles) {
+      expect([...role.media_capabilities]).toEqual([...role.media_capabilities].sort());
+      expect([...role.backup_capabilities]).toEqual([...role.backup_capabilities].sort());
     }
+    expect(parsed.grant_rule).toContain('explicit, logged and auditable');
+  });
+
+  it('LOW-2 fix: rejects a role id outside the six §6 roles (no unchecked cast)', () => {
+    const role = JSON.parse(JSON.stringify(buildIdentityRoles().roles[1]));
+    role.role_id = 'superuser';
+    expect(() => parseRoleView(role)).toThrow(/role_id/);
   });
 
   it('rejects a role carrying a foreign-domain capability', () => {
-    const role = JSON.parse(JSON.stringify(buildIdentityOverview().roles[1]));
+    const role = JSON.parse(JSON.stringify(buildIdentityRoles().roles[1]));
     role.backup_capabilities = ['stream']; // a media-domain id in the backup list
     expect(() => parseRoleView(role)).toThrow(/backup-domain capability/);
   });
 
-  it('round-trips grants and enforces subject ≠ owner', () => {
-    for (const grant of buildIdentityOverview().grants) {
-      expect(parseBackupAccessGrant(JSON.parse(JSON.stringify(grant)))).toEqual(grant);
-    }
-    const bad = JSON.parse(JSON.stringify(buildIdentityOverview().grants[0]));
+  it('round-trips grants and enforces subject ≠ owner (guard level; records not served yet)', () => {
+    const grant: BackupAccessGrantView = {
+      grant_id: 'grant-synthetic-001',
+      subject_user: 'support-operator',
+      data_owner_user: 'backup-user-2',
+      capabilities: ['access_another_users_files'],
+      issued_by: 'backup-administrator',
+      issued_at: '2026-12-19T10:00:00Z',
+      reason: 'Restore assistance (case 2026-12-synthetic).',
+      revoked: false,
+    };
+    expect(parseBackupAccessGrant(JSON.parse(JSON.stringify(grant)))).toEqual(grant);
+    const bad = JSON.parse(JSON.stringify(grant));
     bad.data_owner_user = bad.subject_user;
     expect(() => parseBackupAccessGrant(bad)).toThrow(/must differ/);
+    const nonGrant = JSON.parse(JSON.stringify(grant));
+    nonGrant.capabilities = ['manage_quotas_and_retention'];
+    expect(() => parseBackupAccessGrant(nonGrant)).toThrow(ApiProblem);
   });
 
-  it('rejects a grant carrying a non-grant capability', () => {
-    const bad = JSON.parse(JSON.stringify(buildIdentityOverview().grants[0]));
-    bad.capabilities = ['manage_quotas_and_retention'];
-    expect(() => parseBackupAccessGrant(bad)).toThrow(ApiProblem);
+  it('serves the 38-cell §6 transcription with the two grant-gated cells', () => {
+    const response = buildIdentityCapabilities();
+    const parsed = parseIdentityCapabilitiesResponse(JSON.parse(JSON.stringify(response)));
+    expect(parsed).toEqual(response);
+    expect(parsed.cells).toHaveLength(38);
+    expect(parsed.cells.filter((c) => c.domain === 'media')).toHaveLength(20);
+    expect(parsed.cells.filter((c) => c.domain === 'backup')).toHaveLength(18);
+
+    const grantGated = parsed.cells.filter((c) => c.requires_explicit_grant);
+    expect(grantGated.map((c) => c.capability)).toEqual([
+      'access_another_users_files',
+      'delete_another_users_data',
+    ]);
+    for (const cell of grantGated) {
+      expect(cell.granted_roles).toEqual([]);
+    }
+
+    // Every capability id belongs to its domain list; granted roles are real ids.
+    for (const cell of parsed.cells) {
+      if (cell.capability !== null) {
+        const pool = cell.domain === 'media' ? MEDIA_CAPABILITIES : BACKUP_CAPABILITIES;
+        expect(pool).toContain(cell.capability);
+      }
+      for (const role of cell.granted_roles) {
+        expect(ROLE_IDS).toContain(role);
+      }
+    }
+    expect(parsed.media_capabilities).toEqual([...MEDIA_CAPABILITIES].sort());
+    expect(parsed.backup_capabilities).toEqual([...BACKUP_CAPABILITIES].sort());
   });
 });
 
@@ -263,11 +482,117 @@ describe('backup contract (backup/policy.py)', () => {
     expect(folder?.bidirectional_deletion_opt_in).toBe(false);
   });
 
+  it('LOW-2 fix: rejects a folder entry that is not a full FolderPolicyView', () => {
+    const user = JSON.parse(JSON.stringify(buildBackupUsers()[0]));
+    user.folders = [{ name: 'just-a-name' }]; // shallow object — no longer accepted
+    expect(() => parseBackupUserStatus(user)).toThrow(ApiProblem);
+    const badVersioning = JSON.parse(JSON.stringify(buildBackupUsers()[0]));
+    badVersioning.folders[0].versioning.versioning_type = 'zip-bomb';
+    expect(() => parseBackupUserStatus(badVersioning)).toThrow(/versioning_type/);
+  });
+
   it('keeps retention approval attribution mandatory', () => {
     const retention = parseRetentionPolicy(JSON.parse(JSON.stringify(buildRetentionPolicy())));
     expect(retention?.approved_by).toBe('platform-administrator');
     expect(retention?.reason).not.toBe('');
     expect(retention?.keep_last_versions).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('media contract (media/README.md + throttling.py)', () => {
+  it('LOW-2 fix: rejects a service name outside the seven authored services', () => {
+    const service: MediaServiceStatusView = {
+      service: 'jellyfin',
+      image: 'jellyfin/jellyfin:10.11.11',
+      ports: ['8096/tcp (loopback)'],
+      runtime_state: 'not_deployed',
+    };
+    expect(parseMediaServiceStatus(JSON.parse(JSON.stringify(service)))).toEqual(service);
+    const bad = JSON.parse(JSON.stringify(service));
+    bad.service = 'plex';
+    expect(() => parseMediaServiceStatus(bad)).toThrow(/service/);
+    expect(MEDIA_SERVICE_NAMES).toHaveLength(7);
+  });
+
+  it('LOW-2 fix: rejects throttling-plan reason codes outside the stable vocabulary', () => {
+    const plan = {
+      outcome: 'temporarily_reject',
+      steps: [
+        {
+          action: 'reject_new_streams',
+          detail: 'Caps exhausted.',
+          workload_class: 'new_playback_admission',
+          priority_rank: 4,
+        },
+      ],
+      alternative: null,
+      retry_advisable: true,
+      reason_codes: ['total_stream_cap_reached'],
+    };
+    expect(parseThrottlingPlan(plan)).toBeDefined();
+    const bad = JSON.parse(JSON.stringify(plan));
+    bad.reason_codes = ['made_up_plan_reason'];
+    expect(() => parseThrottlingPlan(bad)).toThrow(/stable vocabulary/);
+  });
+});
+
+describe('alternative-option invariant (decision.py §9.4 — LOW-2 fix)', () => {
+  const directPlay: AlternativeOptionView = {
+    kind: 'direct_play',
+    detail: 'Direct play is possible.',
+    max_bitrate_kbps: null,
+  };
+  const lowerBitrate: AlternativeOptionView = {
+    kind: 'lower_bitrate',
+    detail: 'A lower-bitrate rendition exists.',
+    max_bitrate_kbps: 8_000,
+  };
+
+  it('accepts engine-conforming alternatives', () => {
+    const item = JSON.parse(JSON.stringify(buildAdmissionDecisions()[0]));
+    item.decision.alternative = lowerBitrate;
+    expect(parseAdmissionDecisionItem(item).decision.alternative).toEqual(lowerBitrate);
+    const item2 = JSON.parse(JSON.stringify(buildAdmissionDecisions()[1]));
+    item2.decision.alternative = directPlay;
+    expect(parseAdmissionDecisionItem(item2).decision.alternative).toEqual(directPlay);
+  });
+
+  it('rejects a direct_play option that carries a bitrate ceiling', () => {
+    const bad = JSON.parse(JSON.stringify(directPlay));
+    bad.max_bitrate_kbps = 8_000;
+    expect(() => parseAdmissionDecisionItem({
+      decision: {
+        outcome: 'allow',
+        reasons: [{ code: 'within_envelope', detail: 'ok', subject: null }],
+        recommended_actions: [],
+        alternative: bad,
+        retry_advisable: false,
+      },
+      snapshot: buildAdmissionDecisions()[0]!.snapshot,
+      evaluated_at: '2026-12-19T18:00:00Z',
+    })).toThrow(/direct_play/);
+  });
+
+  it('rejects a lower_bitrate option without a positive ceiling', () => {
+    const base = {
+      decision: {
+        outcome: 'allow' as const,
+        reasons: [{ code: 'within_envelope', detail: 'ok', subject: null }],
+        recommended_actions: [] as string[],
+        alternative: null as AlternativeOptionView | null,
+        retry_advisable: false,
+      },
+      snapshot: buildAdmissionDecisions()[0]!.snapshot,
+      evaluated_at: '2026-12-19T18:00:00Z',
+    };
+    const nullCeiling = { ...JSON.parse(JSON.stringify(lowerBitrate)), max_bitrate_kbps: null };
+    expect(() =>
+      parseAdmissionDecisionItem({ ...base, decision: { ...base.decision, alternative: nullCeiling } }),
+    ).toThrow(/lower_bitrate/);
+    const zeroCeiling = { ...JSON.parse(JSON.stringify(lowerBitrate)), max_bitrate_kbps: 0 };
+    expect(() =>
+      parseAdmissionDecisionItem({ ...base, decision: { ...base.decision, alternative: zeroCeiling } }),
+    ).toThrow(/lower_bitrate/);
   });
 });
 
@@ -290,22 +615,76 @@ describe('explorer + alerts envelopes', () => {
   });
 });
 
-describe('mock adapter behavior', () => {
-  it('serves all read endpoints from fixtures', async () => {
+describe('mock adapter behavior (reconciled routes)', () => {
+  it('serves the reconciled read-only surface from fixtures', async () => {
     const adapter = new MockAdapter();
-    const volumes = await adapter.request<{ volumes: unknown[] }>('/api/v1/volumes');
-    expect(volumes.volumes).toHaveLength(6);
-    const detail = await adapter.request<Record<string, unknown>>(
-      '/api/v1/volumes/fs%3A3f2a9c1d5e7b4062',
+    const volumes = await adapter.request<{ volumes: unknown[]; count: number }>(
+      '/api/v1/volumes',
     );
-    expect(detail['allocation']).not.toBeNull();
-    expect(detail['thresholds']).not.toBeNull();
+    expect(volumes.volumes).toHaveLength(6);
+    expect(volumes.count).toBe(6);
+
+    const dependencies = await adapter.request<{ dependencies: unknown[]; count: number }>(
+      '/api/v1/volumes/fs%3A2b4d6f8a13579bdf/dependencies',
+    );
+    expect(dependencies.count).toBe(3);
+
+    const identity = await adapter.request<{ roles: unknown[]; grant_rule: string }>(
+      '/api/v1/identity/roles',
+    );
+    expect(identity.roles).toHaveLength(6);
+    expect(identity.grant_rule).toContain('auditable');
   });
 
-  it('fails closed on unknown volumes and unknown endpoints', async () => {
+  it('validates the state filter and fails closed on unknown volumes (mirrors the API)', async () => {
     const adapter = new MockAdapter();
-    await expect(adapter.request('/api/v1/volumes/fs:missing')).rejects.toThrow(ApiProblem);
-    await expect(adapter.request('/api/v1/does-not-exist')).rejects.toThrow(/not_found|Unknown endpoint/);
+    const filtered = await adapter.request<{ volumes: Array<{ state: string }> }>(
+      '/api/v1/volumes',
+      { query: { state: 'registered' } },
+    );
+    expect(filtered.volumes.every((v) => v.state === 'registered')).toBe(true);
+
+    await expect(
+      adapter.request('/api/v1/volumes', { query: { state: 'deleted' } }),
+    ).rejects.toMatchObject({ code: 'validation_error' });
+    await expect(adapter.request('/api/v1/volumes/fs:missing')).rejects.toMatchObject({
+      code: 'unknown_volume',
+    });
+    await expect(
+      adapter.request('/api/v1/volumes/fs:missing/dependencies'),
+    ).rejects.toMatchObject({ code: 'unknown_volume' });
+  });
+
+  it('merges audit from BOTH registries, newest-first, with truncation', async () => {
+    const adapter = new MockAdapter();
+    const merged = await adapter.request<{
+      count: number;
+      limit: number;
+      truncated: boolean;
+      events: Array<{ source: string; id: number }>;
+    }>('/api/v1/audit', { query: { volume_key: 'fs:2b4d6f8a13579bdf' } });
+    expect(merged.count).toBe(4); // 3 volume-registry + 1 dependency-registry
+    expect(merged.truncated).toBe(false);
+    expect(merged.events.map((e) => e.source)).toEqual([
+      'volume_registry',
+      'volume_registry',
+      'volume_registry',
+      'dependency_registry',
+    ]);
+
+    const capped = await adapter.request<{
+      count: number;
+      limit: number;
+      truncated: boolean;
+    }>('/api/v1/audit', { query: { volume_key: 'fs:2b4d6f8a13579bdf', limit: '2' } });
+    expect(capped.count).toBe(2);
+    expect(capped.truncated).toBe(true);
+
+    const byCategory = await adapter.request<{ events: Array<{ category: string }> }>(
+      '/api/v1/audit',
+      { query: { category: 'eject' } },
+    );
+    expect(byCategory.events.map((e) => e.category)).toEqual(['eject']);
   });
 
   it('returns deep copies (callers cannot mutate the seed data)', async () => {

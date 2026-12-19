@@ -1,7 +1,11 @@
 /**
- * View render smoke tests (SPR1-A6-01) — every view mounted with the mock
- * adapter client. Uses Svelte 5's `mount`/`unmount` API directly (no extra
- * testing-library dependency) with vitest's jsdom environment.
+ * View render smoke tests (SPR1-A6-01, reconciled SPR2-A6-02) — every view
+ * mounted with Svelte 5's `mount`/`unmount` API + vitest's jsdom.
+ *
+ * Two client modes are exercised:
+ * - the mock client (dev default) against the reconciled fixture shapes;
+ * - an http-mode client whose injected fetch serves the RECONCILED response
+ *   shapes (including 404s for the deferred surfaces) — no real network.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,10 +18,13 @@ import AlertsView from '../../src/views/AlertsView.svelte';
 import BackupView from '../../src/views/BackupView.svelte';
 import MediaView from '../../src/views/MediaView.svelte';
 import RolesView from '../../src/views/RolesView.svelte';
-import { createClient } from '../../api/client';
+import { createClient, ENDPOINTS, type AdminTransport } from '../../api/client';
 import { MockAdapter } from '../../api/adapters/mock';
+import { createValidatingTransport } from '../../api/adapters/validate';
+import { createHttpTransport } from '../../api/adapters/http';
+import { ApiProblem } from '../../api/errors';
 
-const client = createClient(new MockAdapter());
+const mockClient = createClient(createValidatingTransport(new MockAdapter()));
 const mounted: Array<ReturnType<typeof mount>> = [];
 
 function render(component: Component<any>, props: Record<string, unknown> = {}) {
@@ -37,10 +44,51 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+/** A fetch-mock that behaves like the integrated API: reconciled GET routes
+ *  succeed (served by a MockAdapter standing in for the server), the
+ *  DEFERRED surfaces answer 404 not_found like the live API does. */
+function integratedApiTransport(): AdminTransport {
+  const server = new MockAdapter();
+  const DEFERRED = new Set<string>([
+    ENDPOINTS.explorerSearch,
+    ENDPOINTS.admissionDecisions,
+    ENDPOINTS.admissionPolicy,
+    ENDPOINTS.alerts,
+    ENDPOINTS.backupUsers,
+    ENDPOINTS.mediaStatus,
+  ]);
+  return createValidatingTransport(
+    createHttpTransport({
+      baseUrl: 'http://127.0.0.1:8080',
+      fetchImpl: (async (url: string | URL | Request) => {
+        const parsed = new URL(String(url));
+        if (DEFERRED.has(parsed.pathname)) {
+          return new Response(
+            JSON.stringify({ error: { code: 'not_found', message: 'Not Found', details: {} } }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        const payload = await server.request(parsed.pathname, {
+          query: Object.fromEntries(parsed.searchParams.entries()),
+        });
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch,
+    }),
+  );
+}
+
+const httpModeClient = createClient(integratedApiTransport());
+
 describe('App shell', () => {
   it('renders the read-only banner, nav and the volumes view by default', async () => {
-    const target = render(App, { client });
-    expect(target.querySelector('.scaffold-banner')?.textContent).toContain('Read-only scaffold');
+    const target = render(App, { client: mockClient });
+    const banner = target.querySelector('[data-testid="source-banner"]')?.textContent ?? '';
+    expect(banner).toContain('Read-only console');
+    expect(banner).toContain('mock fixture data');
+    expect(banner).toContain('No mutation is offered');
     const navButtons = target.querySelectorAll('nav button');
     expect(navButtons.length).toBe(7);
     await vi.waitFor(() => {
@@ -48,8 +96,16 @@ describe('App shell', () => {
     });
   });
 
+  it('labels live http data honestly in the banner', async () => {
+    const target = render(App, { client: httpModeClient });
+    const banner = target.querySelector('[data-testid="source-banner"]')?.textContent ?? '';
+    expect(banner).toContain('live control-plane data');
+    expect(banner).toContain('127.0.0.1:8080');
+    expect(banner).toContain('No authentication exists yet');
+  });
+
   it('switches sections via the nav (keyboard-operable buttons)', async () => {
-    const target = render(App, { client });
+    const target = render(App, { client: mockClient });
     const navButtons = target.querySelectorAll<HTMLElement>('nav button');
     const alertsButton = [...navButtons].find((b) => b.textContent?.includes('Alerts'));
     expect(alertsButton).toBeDefined();
@@ -65,29 +121,89 @@ describe('App shell', () => {
   });
 });
 
-describe('VolumesView', () => {
-  it('renders all mock volumes with contract states, capacity and thresholds', async () => {
-    const target = render(VolumesView, { client });
+describe('VolumesView (mock fixtures, reconciled shapes)', () => {
+  it('renders all mock volumes and the state-machine legend', async () => {
+    const target = render(VolumesView, { client: mockClient });
     await vi.waitFor(() => {
       expect(target.querySelectorAll('[data-testid="volume-card"]').length).toBe(6);
     });
     expect(target.textContent).toContain('Media Drive Alpha');
     expect(target.textContent).toContain('Archive Drive Charlie');
-    // Threshold levels derived from the §7.4 defaults in the fixtures.
-    const levels = [...target.querySelectorAll('[data-testid="threshold-level"]')].map(
-      (el) => el.textContent,
-    );
-    expect(levels).toContain('warning');   // Alpha ~82 %
-    expect(levels).toContain('protection'); // Bravo ~91 %
+    // The reconciled header count is rendered.
+    expect(target.textContent).toContain('Volumes (6)');
     // State chips show only registry states.
     expect(target.textContent).toContain('eject pending');
     expect(target.textContent).toContain('unavailable');
-    // The state machine legend renders the nine legal transitions.
     expect(target.textContent).toContain('complete_eject_deregister');
   });
 
+  it('renders thresholds/guard/allocation nulls as unknown, never fabricated (Q4/C5)', async () => {
+    const target = render(VolumesView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="volume-card"]').length).toBe(6);
+    });
+    // No threshold decision exists anywhere — the API serves null (Q4).
+    expect(target.querySelectorAll('[data-testid="threshold-level"]').length).toBe(0);
+    expect(target.textContent).toContain('Threshold state: unknown');
+    expect(target.textContent).toContain('no telemetry path');
+    // Unknown capacity → allocation null → unknown (C5).
+    expect(target.textContent).toContain('Allocation: unknown');
+    expect(target.textContent).toContain('refuses budgets on unknown capacity');
+    // Guard null → unknown (no probe path).
+    expect(target.textContent).toContain('Mount-guard decision: unknown');
+  });
+
+  it('renders allocation numbers for a known-capacity registered volume', async () => {
+    const target = render(VolumesView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="volume-card"]').length).toBe(6);
+    });
+    expect(target.textContent).toContain('Media budget');
+    expect(target.textContent).toContain('1.5 TiB'); // 1.6e12 bytes in IEC units
+    // Zero-budget volumes still show a real (computed) allocation summary.
+    expect(target.textContent).toContain('0 B');
+  });
+
+  it('renders the per-volume §7.9 dependency list (LOW-1 wiring)', async () => {
+    const target = render(VolumesView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="volume-card"]').length).toBe(6);
+    });
+    const depTables = [...target.querySelectorAll('[data-testid="dependency-table"]')];
+    expect(depTables.length).toBe(2); // eject-echo (3 rows) + backup drive (1 row)
+    const allRows = [...target.querySelectorAll('[data-testid="dependency-row"]')];
+    expect(allRows.length).toBe(4);
+    const depText = depTables.map((t) => t.textContent).join(' ');
+    expect(depText).toContain('active_read');
+    expect(depText).toContain('jellyfin');
+    expect(depText).toContain('stop playback or wait');
+    expect(depText).toContain('stale');
+    // Unknown status rendered honestly, and the count line is present.
+    expect(depText).toContain('unknown');
+    expect(target.textContent).toContain('safe-eject input');
+    // A volume with no recorded dependencies says so.
+    expect(target.textContent).toContain('No dependencies recorded for this volume.');
+  });
+
+  it('renders the merged audit trail with two-source provenance and free-form categories', async () => {
+    const target = render(VolumesView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="volume-card"]').length).toBe(6);
+    });
+    const details = [...target.querySelectorAll('details')];
+    expect(details.length).toBeGreaterThan(0);
+    const summaryText = details.map((d) => d.textContent).join(' ');
+    expect(summaryText).toContain('merged from both registries');
+    expect(summaryText).toContain('request_eject');
+    expect(summaryText).toContain('set_allocation');
+    const bodyText = details.map((d) => d.outerHTML).join(' ');
+    expect(bodyText).toContain('volume_registry');
+    expect(bodyText).toContain('dependency_registry');
+    expect(bodyText).toContain('>eject<'); // free-form category, rendered as data
+  });
+
   it('keeps mutations visible but disabled with the scaffold reason', async () => {
-    const target = render(VolumesView, { client });
+    const target = render(VolumesView, { client: mockClient });
     await vi.waitFor(() => {
       expect(target.querySelectorAll('[data-testid="volume-card"]').length).toBe(6);
     });
@@ -99,33 +215,91 @@ describe('VolumesView', () => {
     expect(target.textContent).toContain('Not available in scaffold');
     expect(target.textContent).toContain('Request eject');
   });
+});
 
-  it('shows the write-guard refusal for the unavailable volume', async () => {
-    const target = render(VolumesView, { client });
+describe('VolumesView degraded states', () => {
+  it('shows the visible degraded banner on 503 unavailable (never fabricated data)', async () => {
+    const failingTransport: AdminTransport = {
+      source: { mode: 'http', note: 'live control-plane API at http://127.0.0.1:8080' },
+      request: () =>
+        Promise.reject(
+          new ApiProblem(
+            'unavailable',
+            'Volume registry database is not configured (set OLYMPUS_VOLUME_DB)',
+            { status: 503 },
+          ),
+        ),
+    };
+    const target = render(VolumesView, { client: createClient(failingTransport) });
     await vi.waitFor(() => {
-      expect(target.querySelectorAll('[data-testid="volume-card"]').length).toBe(6);
+      expect(target.querySelector('[data-testid="problem-banner"]')).not.toBeNull();
     });
-    expect(target.textContent).toContain('mount_absent');
-    expect(target.textContent).toContain('never fall back to the root filesystem');
+    const banner = target.querySelector('[data-testid="problem-banner"]')?.textContent ?? '';
+    expect(banner).toContain('Degraded — data unavailable (unavailable)');
+    expect(banner).toContain('OLYMPUS_VOLUME_DB');
+    expect(banner).toContain('never fabricates data');
+    // No volume content of any kind is rendered alongside the banner.
+    expect(target.querySelector('[data-testid="volume-card"]')).toBeNull();
   });
 
-  it('renders audit events with contract categories', async () => {
-    const target = render(VolumesView, { client });
+  it('shows the degraded banner for schema_error from the live API', async () => {
+    const schemaTransport: AdminTransport = {
+      source: { mode: 'http', note: 'live control-plane API at http://127.0.0.1:8080' },
+      request: () =>
+        Promise.reject(
+          new ApiProblem('schema_error', 'file is not an olympus volume registry', { status: 503 }),
+        ),
+    };
+    const target = render(VolumesView, { client: createClient(schemaTransport) });
     await vi.waitFor(() => {
-      expect(target.querySelectorAll('[data-testid="volume-card"]').length).toBe(6);
+      expect(target.querySelector('[data-testid="problem-banner"]')?.textContent).toContain(
+        'schema_error',
+      );
     });
-    const details = [...target.querySelectorAll('details')];
-    expect(details.length).toBeGreaterThan(0);
-    const summaryText = details.map((d) => d.textContent).join(' ');
-    expect(summaryText).toContain('Audit trail');
-    expect(summaryText).toContain('request_eject');
-    expect(summaryText).toContain('set_allocation');
   });
 });
 
-describe('ExplorerView', () => {
+describe('http-mode rendering (fetch-mocked, reconciled shapes)', () => {
+  it('renders volumes + dependencies + merged audit from the http path', async () => {
+    const target = render(VolumesView, { client: httpModeClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="volume-card"]').length).toBe(6);
+    });
+    expect(target.textContent).toContain('Live control-plane data');
+    expect(target.textContent).toContain('served as null');
+    // Same data quality as the mock mode: dependencies + audit both render.
+    expect(target.querySelectorAll('[data-testid="dependency-row"]').length).toBe(4);
+    const detailsText = [...target.querySelectorAll('details')].map((d) => d.outerHTML).join(' ');
+    expect(detailsText).toContain('dependency_registry');
+  });
+
+  it('renders the deferred surfaces as visible degraded banners (not_found)', async () => {
+    const alertsTarget = render(AlertsView, { client: httpModeClient });
+    await vi.waitFor(() => {
+      expect(alertsTarget.querySelector('[data-testid="problem-banner"]')).not.toBeNull();
+    });
+    const banner = alertsTarget.querySelector('[data-testid="problem-banner"]')?.textContent ?? '';
+    expect(banner).toContain('not_found');
+    // The deferred notice explains WHY the surface is missing.
+    expect(alertsTarget.textContent).toContain('deferred server-side');
+    expect(alertsTarget.querySelector('[data-testid="alert-feed"]')).toBeNull();
+
+    const explorerTarget = render(ExplorerView, { client: httpModeClient });
+    expect(explorerTarget.textContent).toContain('deferred server-side');
+    explorerTarget
+      .querySelector('form[role="search"]')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => {
+      expect(explorerTarget.querySelector('[data-testid="problem-banner"]')?.textContent).toContain(
+        'not_found',
+      );
+    });
+  });
+});
+
+describe('ExplorerView (mock fixtures)', () => {
   it('answers the §7.6 question file → physical drive after a search', async () => {
-    const target = render(ExplorerView, { client });
+    const target = render(ExplorerView, { client: mockClient });
     const input = target.querySelector<HTMLInputElement>('#explorer-query');
     expect(input).not.toBeNull();
     input!.value = 'movie-sample';
@@ -144,7 +318,7 @@ describe('ExplorerView', () => {
   });
 
   it('shows the unknown inventory coverage state, not a fake current state', async () => {
-    const target = render(ExplorerView, { client });
+    const target = render(ExplorerView, { client: mockClient });
     const input = target.querySelector<HTMLInputElement>('#explorer-query')!;
     input.value = 'photo-batch';
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -158,9 +332,9 @@ describe('ExplorerView', () => {
   });
 });
 
-describe('AdmissionView', () => {
+describe('AdmissionView (mock fixtures)', () => {
   it('renders outcomes, reasons, §9.2 actions and the benchmark gate', async () => {
-    const target = render(AdmissionView, { client });
+    const target = render(AdmissionView, { client: mockClient });
     await vi.waitFor(() => {
       expect(target.querySelectorAll('[data-testid="admission-decision"]').length).toBe(2);
     });
@@ -173,17 +347,22 @@ describe('AdmissionView', () => {
   });
 
   it('surfaces incomplete snapshots as fail-closed warnings', async () => {
-    const target = render(AdmissionView, { client });
+    const target = render(AdmissionView, { client: mockClient });
     await vi.waitFor(() => {
       expect(target.querySelectorAll('[data-testid="admission-decision"]').length).toBe(2);
     });
     expect(target.textContent).toContain('Snapshot is incomplete');
   });
+
+  it('states the reconciled store status (no decision/policy store server-side)', async () => {
+    const target = render(AdmissionView, { client: mockClient });
+    expect(target.textContent).toContain('deferred server-side');
+  });
 });
 
-describe('AlertsView', () => {
+describe('AlertsView (mock fixtures)', () => {
   it('renders the feed with severities and disabled acknowledgement', async () => {
-    const target = render(AlertsView, { client });
+    const target = render(AlertsView, { client: mockClient });
     await vi.waitFor(() => {
       expect(target.querySelectorAll('[data-testid="alert-feed"] li').length).toBe(4);
     });
@@ -192,14 +371,13 @@ describe('AlertsView', () => {
     const ackButtons = [...target.querySelectorAll('button[disabled]')];
     expect(ackButtons.length).toBe(4);
     expect(target.textContent).toContain('Not available in scaffold');
-    // aria-live region for new alerts.
     expect(target.querySelector('[aria-live="polite"]')).not.toBeNull();
   });
 });
 
-describe('BackupView', () => {
+describe('BackupView (mock fixtures)', () => {
   it('renders users, quota bars, versioning defaults and retention attribution', async () => {
-    const target = render(BackupView, { client });
+    const target = render(BackupView, { client: mockClient });
     await vi.waitFor(() => {
       expect(target.querySelectorAll('[data-testid="backup-user"]').length).toBe(2);
     });
@@ -209,7 +387,6 @@ describe('BackupView', () => {
     expect(target.textContent).toContain('not opted in (deletion-safe default)');
     expect(target.textContent).toContain('platform-administrator');
     expect(target.textContent).toContain('R3');
-    // Stale state shown, not hidden.
     const states = [...target.querySelectorAll('[data-testid="backup-state"]')].map(
       (el) => el.textContent,
     );
@@ -217,9 +394,9 @@ describe('BackupView', () => {
   });
 });
 
-describe('MediaView', () => {
+describe('MediaView (mock fixtures)', () => {
   it('shows the seven authored services as not_deployed (Pi-gated honesty)', async () => {
-    const target = render(MediaView, { client });
+    const target = render(MediaView, { client: mockClient });
     await vi.waitFor(() => {
       expect(target.querySelectorAll('[data-testid="media-services"] tbody tr').length).toBe(7);
     });
@@ -231,17 +408,27 @@ describe('MediaView', () => {
   });
 });
 
-describe('RolesView', () => {
-  it('transcribes the six roles and flags grant-gated capabilities', async () => {
-    const target = render(RolesView, { client });
+describe('RolesView (reconciled identity shape)', () => {
+  it('transcribes the six roles with role_id + grant rule + 38 capability cells', async () => {
+    const target = render(RolesView, { client: mockClient });
     await vi.waitFor(() => {
       expect(target.querySelectorAll('[data-testid="roles-table"] tbody tr').length).toBe(6);
     });
     expect(target.textContent).toContain('Platform Administrator');
     expect(target.textContent).toContain('Read-only Operator');
-    expect(target.textContent).toContain('no role');
-    expect(target.textContent).toContain('revoked — inert');
-    // Per-surface placeholder notes with open questions.
+    expect(target.textContent).toContain('deny-by-default');
+    // The §6 grant rule is rendered verbatim from the reconciled response.
+    const rule = target.querySelector('[data-testid="grant-rule"]')?.textContent ?? '';
+    expect(rule).toContain('explicit, logged and auditable');
+    // The cell-by-cell transcription (Q13) renders with the grant-gated cells.
+    const cells = target.querySelectorAll('[data-testid="capability-cells"] tbody tr');
+    expect(cells.length).toBe(38);
+    expect(target.textContent).toContain('Explicit audited permission');
+    expect(target.textContent).toContain('yes — explicit audited grant');
+    // Grant RECORDS are not served (deferred) — the view says so.
+    expect(target.textContent).toContain('Grant');
+    expect(target.textContent).toContain('not served by the read-only API yet');
+    // Per-surface placeholder notes with open questions remain.
     expect(target.textContent).toContain('identity Q1/Q2');
     expect(target.textContent).toContain('grant-only');
   });
