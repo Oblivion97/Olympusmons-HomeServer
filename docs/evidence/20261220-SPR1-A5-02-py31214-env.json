@@ -1,0 +1,58 @@
+{
+  "schema": "olympus-mons/evidence-env/1",
+  "generated_at_utc": "2026-12-19T21:26:18+00:00",
+  "host": {
+    "hostname": "HOSE2406101762B",
+    "system": "Windows",
+    "release": "11",
+    "version": "10.0.26300",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel",
+    "platform_summary": "Windows-11-10.0.26300-SP0",
+    "distro_name": {
+      "value": "11"
+    }
+  },
+  "runtime": {
+    "executable": "C:\\Users\\mahmudu.hasan\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python.exe",
+    "version": "3.12.14",
+    "implementation": "CPython",
+    "full_version": "3.12.14 (main, Sep  1 2026, 14:17:39) [MSC v.1944 64 bit (AMD64)]",
+    "sys_platform": "win32"
+  },
+  "tools": {
+    "git": {
+      "path": "C:\\Program Files\\Git\\cmd\\git.EXE",
+      "version": "git version 2.45.1.windows.1"
+    },
+    "node": {
+      "path": "C:\\Program Files\\nodejs\\node.EXE",
+      "version": "v24.19.0"
+    },
+    "python": {
+      "path": "C:\\Program Files\\Python314\\python.EXE",
+      "version": "Python 3.14.6"
+    },
+    "python3": {
+      "path": "C:\\Users\\mahmudu.hasan\\AppData\\Local\\Microsoft\\WindowsApps\\python3.EXE",
+      "unverified": true,
+      "reason": "'python3 --version' exited with code 9009; first output line: 'Python was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases.'"
+    }
+  },
+  "git_repo": {
+    "root": "C:/Users/mahmudu.hasan/Documents/Exp Work Space/Olympusmons/.worktrees/a5",
+    "branch": "task/SPR1-A5-02",
+    "head": "0c8792dcf34a2214124d9f060f83ad2466b17d73",
+    "dirty": true,
+    "dirty_entries": 8,
+    "linked_worktree": true
+  },
+  "target_pi": {
+    "unverified": true,
+    "reason": "The Raspberry Pi 5 target is not observable from this host (no network path to the Pi; SPR0). Target facts are never probed or guessed \u2014 they are recorded only by a run ON the Pi. Dev-host records must never be presented as Pi evidence (AGENT_SYSTEM \u00a72 rule 5)."
+  },
+  "unverified_fields": [
+    "tools.python3",
+    "target_pi"
+  ]
+}
