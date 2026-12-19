@@ -312,13 +312,138 @@ class TestWellFormedGrants(unittest.TestCase):
             )
         )
 
-    def test_revoked_grant_not_well_formed(self):
-        self.assertFalse(is_well_formed_grant(make_grant(revoked=True)))
+    def test_revoked_grant_is_well_formed_but_inert(self):
+        # L-1 (SPR1-A8-05): revocation is legitimate record state, not
+        # malformedness — a revoked grant stays well formed (so the auth
+        # service can persist the revocation update) but allows nothing.
+        grant = make_grant(revoked=True)
+        self.assertTrue(is_well_formed_grant(grant))
+        self.assertFalse(
+            grant_allows(
+                grant,
+                subject_user=BOB,
+                data_owner_user=ALICE,
+                capability=ACCESS_ANOTHER_USERS_FILES,
+            )
+        )
+        self.assertFalse(
+            is_allowed_with_explicit_grants(
+                [], [grant],
+                domain="backup",
+                capability=ACCESS_ANOTHER_USERS_FILES,
+                subject_user=BOB,
+                data_owner_user=ALICE,
+            )
+        )
 
     def test_grants_are_immutable(self):
         grant = make_grant()
         with self.assertRaises(Exception):
             grant.revoked = True  # frozen dataclass
+
+
+class TestGrantIterableTotality(unittest.TestCase):
+    """M-1 regression (review SPR1-A8-05): the grants path never raises.
+
+    Type-foreign entries in the ``grants`` iterable (``None``, dict, str,
+    int, …) are ignored for evaluation — deny-contributing, exactly like
+    unknown role entries.  A non-iterable ``grants`` argument denies.  No
+    input shape may raise (brief SPR1-A3-02: evaluation is total).
+    """
+
+    def test_mixed_hostile_and_legitimate_entries(self):
+        # Pre-fix this raised AttributeError on the first hostile entry
+        # (``None.revoked``); post-fix hostile entries are skipped and the
+        # legitimate grant still decides the outcome.
+        good = make_grant()
+        hostile = [
+            None,
+            {  # e.g. a deserialized JSON row instead of the dataclass
+                "subject_user": BOB,
+                "data_owner_user": ALICE,
+                "capabilities": [ACCESS_ANOTHER_USERS_FILES],
+            },
+            "G-0001",
+            42,
+            good,
+        ]
+        self.assertTrue(
+            is_allowed_with_explicit_grants(
+                [], hostile,
+                domain="backup",
+                capability=ACCESS_ANOTHER_USERS_FILES,
+                subject_user=BOB,
+                data_owner_user=ALICE,
+            )
+        )
+
+    def test_hostile_only_iterable_denies(self):
+        for grants in (
+            [None],
+            [{"revoked": False}],
+            ["G-0001"],
+            [42],
+            (None, 3.14),
+        ):
+            self.assertFalse(
+                is_allowed_with_explicit_grants(
+                    [], grants,
+                    domain="backup",
+                    capability=ACCESS_ANOTHER_USERS_FILES,
+                    subject_user=BOB,
+                    data_owner_user=ALICE,
+                )
+            )
+
+    def test_grant_allows_type_foreign_grant_denies(self):
+        for grant in (None, {"subject_user": BOB}, "G-0001", 42):
+            self.assertFalse(
+                grant_allows(
+                    grant,
+                    subject_user=BOB,
+                    data_owner_user=ALICE,
+                    capability=ACCESS_ANOTHER_USERS_FILES,
+                )
+            )
+
+    def test_non_iterable_grants_argument_denies(self):
+        for grants in (42, 3.14, object()):
+            self.assertFalse(
+                is_allowed_with_explicit_grants(
+                    [], grants,
+                    domain="backup",
+                    capability=ACCESS_ANOTHER_USERS_FILES,
+                    subject_user=BOB,
+                    data_owner_user=ALICE,
+                )
+            )
+
+    def test_unhashable_capability_denies_without_raising(self):
+        # Same totality class as M-1: an unhashable capability must deny,
+        # not raise TypeError on the frozenset membership test.
+        good = make_grant()
+        for capability in (["access_another_users_files"], {"cap": 1}):
+            self.assertFalse(
+                grant_allows(
+                    good,
+                    subject_user=BOB,
+                    data_owner_user=ALICE,
+                    capability=capability,
+                )
+            )
+            self.assertFalse(
+                is_allowed_with_explicit_grants(
+                    [], [good],
+                    domain="backup",
+                    capability=capability,
+                    subject_user=BOB,
+                    data_owner_user=ALICE,
+                )
+            )
+
+    def test_is_well_formed_grant_type_foreign_denies(self):
+        for grant in (None, {"grant_id": "G-0001"}, "G-0001", 42):
+            self.assertFalse(is_well_formed_grant(grant))
 
 
 if __name__ == "__main__":

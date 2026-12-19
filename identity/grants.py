@@ -20,12 +20,18 @@ does not store, serialize, authenticate or log them.  Writing the audit
 trail, enforcing time windows and rendering grant records in the admin UI
 are Phase 5 / auth-service responsibilities (open questions in
 ``identity/README.md``).
+
+Evaluation here is **total**, exactly like :func:`identity.authorize.is_allowed`:
+no input shape raises.  Type-foreign entries in the ``grants`` iterable are
+ignored (deny-contributing) and a non-iterable ``grants`` argument denies
+(review finding M-1, fixed in SPR1-A3-02).
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import FrozenSet, Iterable, Optional, Union
+from typing import FrozenSet, Optional
 
 from .authorize import RolesInput, coerce_domain, is_allowed
 from .model import CROSS_USER_BACKUP_CAPABILITIES, Domain
@@ -57,7 +63,10 @@ class BackupAccessGrant:
             data only — the pure core performs no clock reads, so validity
             windows remain a caller concern (README open question Q4).
         reason: Human-readable justification recorded for the audit trail.
-        revoked: Revocation flag.  A revoked grant allows nothing.
+        revoked: Revocation flag.  A revoked grant allows nothing.  Revocation
+            is record state, not malformedness (L-1, review SPR1-A8-05): a
+            revoked grant remains well formed (``is_well_formed_grant``) but
+            is inert — :func:`grant_allows` denies it.
     """
 
     grant_id: str
@@ -85,7 +94,15 @@ def grant_allows(
     :data:`identity.model.CROSS_USER_BACKUP_CAPABILITIES`.  A grant never
     applies to the owner's own data (own-data access is role territory) and
     never reaches outside the backup domain.
+
+    Totality (M-1, review SPR1-A8-05): a type-foreign ``grant`` (anything
+    that is not a :class:`BackupAccessGrant`, e.g. a deserialized JSON row)
+    or a non-string ``capability`` denies — evaluation never raises.
     """
+    if not isinstance(grant, BackupAccessGrant):
+        return False
+    if not isinstance(capability, str):
+        return False
     if grant.revoked:
         return False
     if capability not in CROSS_USER_BACKUP_CAPABILITIES:
@@ -106,11 +123,19 @@ def is_well_formed_grant(grant: BackupAccessGrant) -> bool:
 
     A grant is well formed when every text field is a non-empty string, it
     lists at least one capability, every listed capability is a cross-user
-    backup capability, and subject and data owner differ.  Malformed grants
-    fail closed in evaluation anyway; this check exists so the auth service
-    can reject bad records at write time instead of silently storing a
-    grant that can never match.
+    backup capability, and subject and data owner differ.  Revocation is
+    legitimate record state, not malformedness (L-1, review SPR1-A8-05): a
+    revoked grant is well formed but inert — :func:`grant_allows` denies it,
+    so revocation updates remain storable records.
+
+    A type-foreign ``grant`` (anything that is not a
+    :class:`BackupAccessGrant`) is not well formed and never raises
+    (M-1, review SPR1-A8-05).  Malformed grants fail closed in evaluation
+    anyway; this check exists so the auth service can reject bad records at
+    write time instead of silently storing a grant that can never match.
     """
+    if not isinstance(grant, BackupAccessGrant):
+        return False
     for text in (
         grant.grant_id,
         grant.subject_user,
@@ -121,8 +146,6 @@ def is_well_formed_grant(grant: BackupAccessGrant) -> bool:
     ):
         if not isinstance(text, str) or not text:
             return False
-    if grant.revoked:
-        return False
     if not grant.capabilities:
         return False
     if not grant.capabilities <= CROSS_USER_BACKUP_CAPABILITIES:
@@ -153,6 +176,12 @@ def is_allowed_with_explicit_grants(
 
     Everything else — unknown inputs, wrong domain, own data addressed via a
     cross-user capability, revoked or non-matching grants — denies.
+
+    Totality (M-1, review SPR1-A8-05): type-foreign entries inside the
+    ``grants`` iterable are ignored for evaluation (deny-contributing, like
+    unknown role entries), a non-iterable ``grants`` argument denies, and no
+    input shape raises — the same never-raises contract as
+    :func:`identity.authorize.is_allowed`.
     """
     if is_allowed(roles, domain, capability):
         return True
@@ -171,9 +200,8 @@ def is_allowed_with_explicit_grants(
         or subject_user == data_owner_user
     ):
         return False
-    if not grants:
-        return False
-    for grant in grants:
+    candidates = grants if isinstance(grants, Iterable) else ()
+    for grant in candidates:
         if grant_allows(
             grant,
             subject_user=subject_user,

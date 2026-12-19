@@ -136,11 +136,15 @@ class TestBackupTableVerbatim(unittest.TestCase):
 class TestCrossUserGrantRule(unittest.TestCase):
     """Brief criterion 4: cross-user backup access is never role-derived."""
 
-    def test_normative_sentence_transcribed(self):
-        self.assertIn("explicit, logged and auditable", CROSS_USER_GRANT_RULE)
-        self.assertIn(
-            "Do not treat a generic administrator role as blanket consent",
+    def test_normative_sentence_transcribed_verbatim(self):
+        # L-2 (review SPR1-A8-05): full verbatim equality against an
+        # independent transcription of the §6 sentence — no unchecked
+        # remainder, unlike the previous two-fragment check.
+        self.assertEqual(
             CROSS_USER_GRANT_RULE,
+            "Administrative access to another user's private backup data "
+            "must be explicit, logged and auditable. Do not treat a generic "
+            "administrator role as blanket consent to browse personal files.",
         )
 
     def test_exactly_two_grant_gated_capabilities(self):
