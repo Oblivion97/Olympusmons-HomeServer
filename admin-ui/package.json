@@ -1,0 +1,29 @@
+{
+  "name": "@olympus-mons/admin-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Olympus Mons administrator command center — read-only scaffold (SPR1-A6-01). No destructive actions; mock data only.",
+  "scripts": {
+    "dev": "vite --configLoader native",
+    "build": "vite build --configLoader native",
+    "preview": "vite preview --configLoader native",
+    "test": "vitest run --configLoader native",
+    "test:watch": "vitest --configLoader native",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^6.0.0",
+    "@tsconfig/svelte": "^5.0.4",
+    "@types/node": "^24.0.0",
+    "jsdom": "^26.1.0",
+    "svelte": "^5.28.0",
+    "svelte-check": "^4.1.5",
+    "typescript": "^5.7.3",
+    "vite": "^7.0.0",
+    "vitest": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

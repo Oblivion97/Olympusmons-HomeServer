@@ -1,0 +1,884 @@
+/**
+ * Contract-shaped fixtures (SPR1-A6-01) — SYNTHETIC DATA ONLY.
+ *
+ * Every fixture object is shaped exactly like the contract-mirrored types in
+ * `api/types.ts` and cites its source contract. Names are synthetic
+ * ("Media Drive Alpha", "movie-sample-1080p.mkv", "backup-user-1") — no
+ * realistic personal data (brief constraint).
+ *
+ * Timestamps are fixed ISO-8601 UTC strings so tests are deterministic and
+ * every value is visibly authored, not "live".
+ */
+
+import type {
+  AdmissionDecisionItem,
+  AdmissionPolicyView,
+  AlertRecordView,
+  AllocationSummary,
+  AuditEvent,
+  BackupUserStatusView,
+  DependencyRecordView,
+  DownloadQueueItemView,
+  FileLocationRecord,
+  IdentityOverviewResponse,
+  InventoryCoverage,
+  MediaServiceStatusView,
+  MountSafetyDecisionView,
+  RetentionPolicyView,
+  ThrottlingPlanView,
+  ThresholdDecisionView,
+  VolumeDetailResponse,
+  VolumeRecord,
+} from '../types';
+import {
+  THRESHOLD_BEHAVIORS_BY_LEVEL,
+  VOLUME_TRANSITIONS,
+  DEFAULT_WORKLOAD_PRIORITY_ORDER,
+} from '../types';
+
+export const GENERATED_AT = '2026-12-19T18:30:00Z';
+
+/* ------------------------------------------------------------------ */
+/* Volumes — one per state-machine state (storage/registry.py v1)      */
+/* ------------------------------------------------------------------ */
+
+export function buildVolumes(): VolumeRecord[] {
+  return [
+    {
+      id: 1,
+      volume_key: 'fs:3f2a9c1d5e7b4062',
+      fs_uuid: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
+      partition_uuid: 'a1b2c3d4-0011-2222-3333-444455556666',
+      serial: 'SYN-SER-000001',
+      wwn: '0x5000cca000000001',
+      fstype: 'ext4',
+      label: 'media-alpha',
+      friendly_name: 'Media Drive Alpha',
+      mount_point: '/srv/media',
+      capacity_bytes: 2_000_398_931_968,
+      reserved_bytes: 20_000_000_000,
+      state: 'registered',
+      device_hint: '/dev/sda1',
+      created_at: '2026-12-01T09:00:00Z',
+      updated_at: GENERATED_AT,
+      last_seen_at: GENERATED_AT,
+    },
+    {
+      id: 2,
+      volume_key: 'fs:7c1d3e5f9012ab34',
+      fs_uuid: '7c1d3e5f-9012-ab34-8c7d-665544332211',
+      partition_uuid: 'b2c3d4e5-1111-2222-3333-555566667777',
+      serial: 'SYN-SER-000002',
+      wwn: '0x5000cca000000002',
+      fstype: 'ext4',
+      label: 'backup-bravo',
+      friendly_name: 'Backup Drive Bravo',
+      mount_point: '/srv/backup',
+      capacity_bytes: 4_000_785_964_032,
+      reserved_bytes: 30_000_000_000,
+      state: 'registered',
+      device_hint: '/dev/sdb1',
+      created_at: '2026-12-01T09:05:00Z',
+      updated_at: GENERATED_AT,
+      last_seen_at: GENERATED_AT,
+    },
+    {
+      id: 3,
+      volume_key: 'fs:9e8d7c6b50a41322',
+      fs_uuid: '9e8d7c6b-50a4-1322-bb99-887766554433',
+      partition_uuid: 'c3d4e5f6-2222-3333-4444-666677778888',
+      serial: 'SYN-SER-000003',
+      wwn: '0x5000cca000000003',
+      fstype: 'ext4',
+      label: 'archive-charlie',
+      friendly_name: 'Archive Drive Charlie',
+      mount_point: '/srv/archive',
+      capacity_bytes: null,
+      reserved_bytes: 0,
+      state: 'unavailable',
+      device_hint: '/dev/sdc1',
+      created_at: '2026-11-20T14:00:00Z',
+      updated_at: GENERATED_AT,
+      last_seen_at: '2026-12-18T22:10:00Z',
+    },
+    {
+      id: 4,
+      volume_key: 'part:d4e5f6a7-3333-4444-5555-777788899999',
+      fs_uuid: null,
+      partition_uuid: 'd4e5f6a7-3333-4444-5555-777788899999',
+      serial: 'SYN-SER-000004',
+      wwn: null,
+      fstype: 'ntfs',
+      label: 'from-old-pc',
+      friendly_name: null,
+      mount_point: null,
+      capacity_bytes: 500_107_862_016,
+      reserved_bytes: 0,
+      state: 'pending',
+      device_hint: '/dev/sdd1',
+      created_at: GENERATED_AT,
+      updated_at: GENERATED_AT,
+      last_seen_at: GENERATED_AT,
+    },
+    {
+      id: 5,
+      volume_key: 'fs:2b4d6f8a13579bdf',
+      fs_uuid: '2b4d6f8a-1357-9bdf-aa11-223344556677',
+      partition_uuid: 'e5f6a7b8-4444-5555-6666-888899990000',
+      serial: 'SYN-SER-000005',
+      wwn: '0x5000cca000000005',
+      fstype: 'ext4',
+      label: 'eject-echo',
+      friendly_name: 'Eject Candidate Echo',
+      mount_point: '/srv/eject-echo',
+      capacity_bytes: 1_000_204_886_016,
+      reserved_bytes: 10_000_000_000,
+      state: 'eject_pending',
+      device_hint: '/dev/sde1',
+      created_at: '2026-12-10T11:00:00Z',
+      updated_at: GENERATED_AT,
+      last_seen_at: GENERATED_AT,
+    },
+    {
+      id: 6,
+      volume_key: 'hw:synser000006',
+      fs_uuid: null,
+      partition_uuid: null,
+      serial: 'SYN-SER-000006',
+      wwn: '0x5000cca000000006',
+      fstype: 'ext4',
+      label: 'old-foxtrot',
+      friendly_name: 'Farewell Foxtrot',
+      mount_point: null,
+      capacity_bytes: 250_053_505_024,
+      reserved_bytes: 0,
+      state: 'unregistered',
+      device_hint: '/dev/sdf1',
+      created_at: '2026-12-19T20:00:00Z',
+      updated_at: GENERATED_AT,
+      last_seen_at: GENERATED_AT,
+    },
+  ];
+}
+
+/* ------------------------------------------------------------------ */
+/* Allocation summaries (storage/allocation.py AllocationSummary)      */
+/* ------------------------------------------------------------------ */
+
+export function buildAllocation(volumeKey: string): AllocationSummary | null {
+  const capacities: Record<string, { capacity: number; reserve: number; media: number; backup: number }> = {
+    'fs:3f2a9c1d5e7b4062': {
+      capacity: 2_000_398_931_968,
+      reserve: 20_000_000_000,
+      media: 1_600_000_000_000,
+      backup: 0,
+    },
+    'fs:7c1d3e5f9012ab34': {
+      capacity: 4_000_785_964_032,
+      reserve: 30_000_000_000,
+      media: 0,
+      backup: 3_200_000_000_000,
+    },
+    'fs:2b4d6f8a13579bdf': {
+      capacity: 1_000_204_886_016,
+      reserve: 10_000_000_000,
+      media: 400_000_000_000,
+      backup: 200_000_000_000,
+    },
+  };
+  const entry = capacities[volumeKey];
+  if (!entry) return null;
+  const totalBudget = entry.media + entry.backup;
+  const usable = entry.capacity - entry.reserve;
+  return {
+    capacity_bytes: entry.capacity,
+    reserved_bytes: entry.reserve,
+    media_budget: entry.media,
+    backup_budget: entry.backup,
+    total_budget: totalBudget,
+    usable_bytes: usable,
+    unallocated_bytes: usable - totalBudget,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Threshold decisions (storage/thresholds.py ThresholdDecision)       */
+/* ------------------------------------------------------------------ */
+
+export function buildThresholds(volumeKey: string): ThresholdDecisionView | null {
+  const usage: Record<string, { used: number; capacity: number; readOnly: boolean }> = {
+    'fs:3f2a9c1d5e7b4062': { used: 1_640_000_000_000, capacity: 2_000_398_931_968, readOnly: false },
+    'fs:7c1d3e5f9012ab34': { used: 3_650_000_000_000, capacity: 4_000_785_964_032, readOnly: false },
+    'fs:2b4d6f8a13579bdf': { used: 40_000_000_000, capacity: 1_000_204_886_016, readOnly: false },
+  };
+  const entry = usage[volumeKey];
+  if (!entry) return null;
+  const ratio = entry.used / entry.capacity;
+  // Mirror thresholds.py: final level from the byte ratio at the §7.4 defaults
+  // (70/80/85/90/95, inclusive); inode telemetry unavailable → null (unknown
+  // inode input must be displayed, never hidden).
+  const level =
+    ratio >= 0.95
+      ? 'emergency'
+      : ratio >= 0.9
+        ? 'protection'
+        : ratio >= 0.85
+          ? 'critical'
+          : ratio >= 0.8
+            ? 'warning'
+            : ratio >= 0.7
+              ? 'notice'
+              : 'ok';
+  return {
+    level,
+    byte_level: level,
+    inode_level: null,
+    byte_usage_ratio: ratio,
+    inode_usage_ratio: null,
+    behaviors: THRESHOLD_BEHAVIORS_BY_LEVEL[level],
+    read_only: entry.readOnly,
+    note:
+      level === 'ok'
+        ? ''
+        : 'Inode telemetry unavailable — level derived from byte usage only.',
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Mount-guard decisions (storage/mount_guard.py MountSafetyDecision)  */
+/* ------------------------------------------------------------------ */
+
+export function buildGuard(volumeKey: string): MountSafetyDecisionView | null {
+  const guards: Record<string, MountSafetyDecisionView> = {
+    'fs:3f2a9c1d5e7b4062': {
+      allowed: true,
+      reason: 'ok',
+      detail: 'Expected filesystem identity verified at /srv/media.',
+      expected_key: 'fs:3f2a9c1d5e7b4062',
+      observed_fs_uuid: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
+      observed_partuuid: 'a1b2c3d4-0011-2222-3333-444455556666',
+    },
+    'fs:9e8d7c6b50a41322': {
+      allowed: false,
+      reason: 'mount_absent',
+      detail:
+        'No filesystem is mounted at /srv/archive. Writes are refused — never fall back to the root filesystem (ARCHITECTURE §11.2).',
+      expected_key: 'fs:9e8d7c6b50a41322',
+      observed_fs_uuid: null,
+      observed_partuuid: null,
+    },
+    'fs:2b4d6f8a13579bdf': {
+      allowed: false,
+      reason: 'identity_mismatch',
+      detail:
+        'A different filesystem is mounted at /srv/eject-echo than the registered volume identity. Final pre-unmount check failed; eject remains blocked.',
+      expected_key: 'fs:2b4d6f8a13579bdf',
+      observed_fs_uuid: '00000000-0000-0000-0000-000000000000',
+      observed_partuuid: null,
+    },
+  };
+  return guards[volumeKey] ?? null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Audit events (registry audit_events DDL)                            */
+/* ------------------------------------------------------------------ */
+
+export function buildAuditEvents(volumeKey: string): AuditEvent[] {
+  const byVolume: Record<string, AuditEvent[]> = {
+    'fs:3f2a9c1d5e7b4062': [
+      {
+        id: 101,
+        occurred_at: '2026-12-15T10:00:00Z',
+        actor: 'admin',
+        category: 'allocation',
+        volume_id: 1,
+        event: 'set_allocation',
+        details: { domain: 'media', budget_bytes: 1_600_000_000_000 },
+      },
+      {
+        id: 102,
+        occurred_at: GENERATED_AT,
+        actor: 'monitor',
+        category: 'discovery',
+        volume_id: 1,
+        event: 'last_seen',
+        details: { source: 'lsblk' },
+      },
+    ],
+    'fs:2b4d6f8a13579bdf': [
+      {
+        id: 201,
+        occurred_at: '2026-12-19T17:00:00Z',
+        actor: 'admin',
+        category: 'lifecycle',
+        volume_id: 5,
+        event: 'request_eject',
+        details: { note: 'drive scheduled for removal' },
+      },
+      {
+        id: 202,
+        occurred_at: '2026-12-19T17:05:00Z',
+        actor: 'dependency-scanner',
+        category: 'lifecycle',
+        volume_id: 5,
+        event: 'eject_blocked',
+        details: {
+          reason: 'identity_mismatch',
+          active_dependencies: 2,
+        },
+      },
+    ],
+  };
+  return byVolume[volumeKey] ?? [];
+}
+
+/* ------------------------------------------------------------------ */
+/* Dependency records (ARCHITECTURE §7.9 categories — draft mapping)   */
+/* ------------------------------------------------------------------ */
+
+export function buildDependencies(volumeKey: string): DependencyRecordView[] {
+  const byVolume: Record<string, DependencyRecordView[]> = {
+    'fs:2b4d6f8a13579bdf': [
+      {
+        id: 'dep-001',
+        category: 'active_read',
+        owner: 'jellyfin',
+        type: 'streaming session',
+        volume_key: 'fs:2b4d6f8a13579bdf',
+        path: '/srv/eject-echo/library/movie-sample-1080p.mkv',
+        status: 'open',
+        last_seen_at: GENERATED_AT,
+        resolution_action: 'stop playback or wait',
+      },
+      {
+        id: 'dep-002',
+        category: 'service_reference',
+        owner: 'qbittorrent',
+        type: 'container bind mount',
+        volume_key: 'fs:2b4d6f8a13579bdf',
+        path: '/srv/eject-echo/downloads',
+        status: 'mounted',
+        last_seen_at: GENERATED_AT,
+        resolution_action: 'reconfigure container mount',
+      },
+    ],
+  };
+  return byVolume[volumeKey] ?? [];
+}
+
+/* ------------------------------------------------------------------ */
+/* Storage Explorer — file inventory (ARCHITECTURE §7.6 field list)    */
+/* ------------------------------------------------------------------ */
+
+export function buildFileInventory(): FileLocationRecord[] {
+  return [
+    {
+      display_name: 'movie-sample-1080p.mkv',
+      path: '/srv/media/library/movies/movie-sample-1080p.mkv',
+      volume_key: 'fs:3f2a9c1d5e7b4062',
+      drive_friendly_name: 'Media Drive Alpha',
+      fs_uuid: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
+      partition_uuid: 'a1b2c3d4-0011-2222-3333-444455556666',
+      mount_point: '/srv/media',
+      ownership: { application: 'jellyfin', user: null },
+      size_bytes: 4_718_592_000,
+      allocated_bytes: 4_718_592_000,
+      last_verified_at: '2026-12-18T03:00:00Z',
+      active_references: { reads: 1, writes: 0 },
+    },
+    {
+      display_name: 'series-sample-s01e01.mkv',
+      path: '/srv/media/library/series/series-sample-s01e01.mkv',
+      volume_key: 'fs:3f2a9c1d5e7b4062',
+      drive_friendly_name: 'Media Drive Alpha',
+      fs_uuid: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
+      partition_uuid: 'a1b2c3d4-0011-2222-3333-444455556666',
+      mount_point: '/srv/media',
+      ownership: { application: 'jellyfin', user: null },
+      size_bytes: 1_288_490_188,
+      allocated_bytes: 1_288_490_188,
+      last_verified_at: '2026-12-18T03:00:00Z',
+      active_references: { reads: 0, writes: 0 },
+    },
+    {
+      display_name: 'download-staging-sample.bin',
+      path: '/srv/eject-echo/downloads/staging/download-staging-sample.bin',
+      volume_key: 'fs:2b4d6f8a13579bdf',
+      drive_friendly_name: 'Eject Candidate Echo',
+      fs_uuid: '2b4d6f8a-1357-9bdf-aa11-223344556677',
+      partition_uuid: 'e5f6a7b8-4444-5555-6666-888899990000',
+      mount_point: '/srv/eject-echo',
+      ownership: { application: 'qbittorrent', user: null },
+      size_bytes: 812_000_000,
+      allocated_bytes: 812_000_000,
+      last_verified_at: '2026-12-19T12:00:00Z',
+      active_references: { reads: 0, writes: 1 },
+    },
+    {
+      display_name: 'photo-batch-0001.jpg',
+      path: '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg',
+      volume_key: 'fs:7c1d3e5f9012ab34',
+      drive_friendly_name: 'Backup Drive Bravo',
+      fs_uuid: '7c1d3e5f-9012-ab34-8c7d-665544332211',
+      partition_uuid: 'b2c3d4e5-1111-2222-3333-555566667777',
+      mount_point: '/srv/backup',
+      ownership: { application: 'syncthing', user: 'backup-user-1' },
+      size_bytes: 3_847_192,
+      allocated_bytes: 4_096_000,
+      last_verified_at: '2026-12-19T09:30:00Z',
+      active_references: { reads: 0, writes: 0 },
+    },
+    {
+      display_name: 'doc-archive-2026.zip',
+      path: '/srv/backup/users/backup-user-2/pc-docs/doc-archive-2026.zip',
+      volume_key: 'fs:7c1d3e5f9012ab34',
+      drive_friendly_name: 'Backup Drive Bravo',
+      fs_uuid: '7c1d3e5f-9012-ab34-8c7d-665544332211',
+      partition_uuid: 'b2c3d4e5-1111-2222-3333-555566667777',
+      mount_point: '/srv/backup',
+      ownership: { application: 'syncthing', user: 'backup-user-2' },
+      size_bytes: 152_043_520,
+      allocated_bytes: 152_043_520,
+      last_verified_at: '2026-12-19T09:30:00Z',
+      active_references: { reads: 0, writes: 0 },
+    },
+  ];
+}
+
+export function buildInventoryCoverage(): InventoryCoverage {
+  return {
+    last_scan_at: '2026-12-19T03:00:00Z',
+    last_reconciled_at: null,
+    state: 'unknown',
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Admission (monitoring/decision.py + policy.py)                      */
+/* ------------------------------------------------------------------ */
+
+export function buildAdmissionPolicy(): AdmissionPolicyView {
+  // §9.4 conservative defaults, verbatim from monitoring/policy.py.
+  return {
+    max_concurrent_direct_play_streams: 2,
+    max_concurrent_transcode_streams: 0,
+    max_total_streams: 2,
+    requires_benchmark_evidence: true,
+    cpu_percent_warning: 80,
+    cpu_percent_reject: 90,
+    cpu_trend_rising_escalates_warning: true,
+    memory_percent_warning: 75,
+    memory_percent_reject: 90,
+    max_temperature_c_warning: 75,
+    max_temperature_c_reject: 80,
+    disk_read_latency_ms_warning: 20,
+    disk_read_latency_ms_reject: 50,
+    disk_queue_depth_warning: 4,
+    disk_queue_depth_reject: 8,
+    network_reserve_kbps: null,
+    unknown_inputs_action: 'allow_with_warning',
+  };
+}
+
+export function buildAdmissionDecisions(): AdmissionDecisionItem[] {
+  return [
+    {
+      decision: {
+        outcome: 'temporarily_reject',
+        reasons: [
+          {
+            code: 'total_stream_cap_reached',
+            detail:
+              '2 active streams equal max_total_streams=2 (§9.4 conservative cap; a third requires §9.5 benchmark evidence).',
+            subject: 'max_total_streams',
+          },
+          {
+            code: 'policy_defaults_require_benchmark_evidence',
+            detail: 'Decision made under unverified §9.4 defaults — not benchmark-proven.',
+            subject: 'requires_benchmark_evidence',
+          },
+        ],
+        recommended_actions: [
+          'preserve_active_streams',
+          'throttle_pause_background_downloads',
+          'defer_library_and_maintenance',
+          'reject_new_streams',
+        ],
+        alternative: {
+          kind: 'lower_bitrate',
+          detail: 'A lower-bitrate rendition exists; ceiling from available bandwidth.',
+          max_bitrate_kbps: 8_000,
+        },
+        retry_advisable: true,
+      },
+      snapshot: {
+        cpu_percent: { status: 'ok', value: 61 },
+        cpu_load_trend: 'stable',
+        memory_percent: { status: 'ok', value: 58 },
+        temperature_c: { status: 'ok', value: 68 },
+        thermal_throttling: { status: 'ok', value: 0 },
+        network_available_kbps: { status: 'ok', value: 25_000 },
+        disk_read_latency_ms: { status: 'ok', value: 11 },
+        disk_queue_depth: { status: 'ok', value: 2 },
+        active_streams: [
+          { bitrate_kbps: 12_000, is_direct_play: true, label: 'living-room-client' },
+          { bitrate_kbps: 9_000, is_direct_play: true, label: 'bedroom-client' },
+        ],
+        requested_bitrate_kbps: 12_000,
+        requires_transcode: false,
+        direct_play_possible: true,
+        lower_bitrate_available: true,
+        media_is_4k: false,
+        background_workloads: [{ kind: 'media_downloads', label: 'download-staging-sample.bin' }],
+        backup_throttling_permitted: null,
+        pressure_sustained: false,
+      },
+      evaluated_at: '2026-12-19T18:00:00Z',
+    },
+    {
+      decision: {
+        outcome: 'allow_with_warning',
+        reasons: [
+          {
+            code: 'cpu_trend_rising',
+            detail: 'CPU load trend rising; warning-level load escalates by default policy (§9.2).',
+            subject: 'cpu_load_trend',
+          },
+          {
+            code: 'metric_unknown',
+            detail: 'Disk queue depth has no telemetry — fail closed to at least a warning.',
+            subject: 'disk_queue_depth',
+          },
+          {
+            code: 'policy_defaults_require_benchmark_evidence',
+            detail: 'Decision made under unverified §9.4 defaults — not benchmark-proven.',
+            subject: 'requires_benchmark_evidence',
+          },
+        ],
+        recommended_actions: ['preserve_active_streams', 'notify_admin_sustained_pressure'],
+        alternative: null,
+        retry_advisable: false,
+      },
+      snapshot: {
+        cpu_percent: { status: 'ok', value: 72 },
+        cpu_load_trend: 'rising',
+        memory_percent: { status: 'degraded', value: 66 },
+        temperature_c: { status: 'ok', value: 70 },
+        thermal_throttling: { status: 'ok', value: 0 },
+        network_available_kbps: { status: 'ok', value: 40_000 },
+        disk_read_latency_ms: { status: 'ok', value: 9 },
+        disk_queue_depth: { status: 'unknown', value: null },
+        active_streams: [{ bitrate_kbps: 8_000, is_direct_play: true, label: 'laptop-client' }],
+        requested_bitrate_kbps: 10_000,
+        requires_transcode: false,
+        direct_play_possible: true,
+        lower_bitrate_available: false,
+        media_is_4k: false,
+        background_workloads: [],
+        backup_throttling_permitted: null,
+        pressure_sustained: true,
+      },
+      evaluated_at: '2026-12-19T17:40:00Z',
+    },
+  ];
+}
+
+/* ------------------------------------------------------------------ */
+/* Alerts (ARCHITECTURE §12 notification list — ASSUMPTION envelope)   */
+/* ------------------------------------------------------------------ */
+
+export function buildAlerts(): AlertRecordView[] {
+  return [
+    {
+      id: 'alert-001',
+      occurred_at: '2026-12-19T18:10:00Z',
+      category: 'ejection',
+      severity: 'warning',
+      subject: 'Eject Candidate Echo',
+      message: 'Ejection blocked: 2 active dependencies and a failed final identity check.',
+      acknowledged: false,
+      references_volume_key: 'fs:2b4d6f8a13579bdf',
+    },
+    {
+      id: 'alert-002',
+      occurred_at: '2026-12-19T17:20:00Z',
+      category: 'storage',
+      severity: 'warning',
+      subject: 'Backup Drive Bravo',
+      message: 'Usage crossed the 90% protection threshold — new downloads paused; new allocations blocked. Existing streams are not affected.',
+      acknowledged: false,
+      references_volume_key: 'fs:7c1d3e5f9012ab34',
+    },
+    {
+      id: 'alert-003',
+      occurred_at: '2026-12-18T22:12:00Z',
+      category: 'storage',
+      severity: 'critical',
+      subject: 'Archive Drive Charlie',
+      message: 'Registered volume disappeared — marked unavailable; writes to its mount path are refused (no root-fallback).',
+      acknowledged: true,
+      references_volume_key: 'fs:9e8d7c6b50a41322',
+    },
+    {
+      id: 'alert-004',
+      occurred_at: '2026-12-19T12:00:00Z',
+      category: 'backup',
+      severity: 'notice',
+      subject: 'backup-user-2 / pc-docs',
+      message: 'Backup folder is stale: last successful sync exceeds the expected interval × slack. No automatic action taken.',
+      acknowledged: false,
+      references_volume_key: 'fs:7c1d3e5f9012ab34',
+    },
+  ];
+}
+
+/* ------------------------------------------------------------------ */
+/* Backup (backup/policy.py + backup/README.md §7–§8)                  */
+/* ------------------------------------------------------------------ */
+
+export function buildBackupUsers(): BackupUserStatusView[] {
+  return [
+    {
+      username: 'backup-user-1',
+      quota_bytes: 500_000_000_000,
+      used_bytes: 320_000_000_000,
+      state: 'fresh',
+      last_sync_at: '2026-12-19T09:30:00Z',
+      folders: [
+        {
+          name: 'phone-photos',
+          device_class: 'phone',
+          rel_path: 'phone-photos',
+          server_folder_type: 'receive_only',
+          versioning: {
+            versioning_type: 'trashcan',
+            cleanout_days: 0,
+            keep_versions: null,
+            max_age_days: 0,
+            versions_path: '',
+            cleanup_interval_s: 0,
+            external_command: '',
+          },
+          bidirectional_deletion_opt_in: false,
+        },
+      ],
+    },
+    {
+      username: 'backup-user-2',
+      quota_bytes: 1_000_000_000_000,
+      used_bytes: 410_000_000_000,
+      state: 'stale',
+      last_sync_at: '2026-12-17T21:00:00Z',
+      folders: [
+        {
+          name: 'pc-docs',
+          device_class: 'pc',
+          rel_path: 'pc-docs',
+          server_folder_type: 'receive_only',
+          versioning: {
+            versioning_type: 'staggered',
+            cleanout_days: 0,
+            keep_versions: null,
+            max_age_days: 0,
+            versions_path: '',
+            cleanup_interval_s: 0,
+            external_command: '',
+          },
+          bidirectional_deletion_opt_in: false,
+        },
+      ],
+    },
+  ];
+}
+
+export function buildRetentionPolicy(): RetentionPolicyView | null {
+  return {
+    approved_by: 'platform-administrator',
+    approved_at: '2026-12-05T10:00:00Z',
+    reason: 'Keep last 3 archived versions; older staggered versions beyond 365 days may be reviewed for pruning (R3 — display only in this scaffold).',
+    keep_last_versions: 3,
+    max_age_days: 365,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Media (media/README.md §1–§2, §6; authored pins, never deployed)    */
+/* ------------------------------------------------------------------ */
+
+export function buildMediaServices(): MediaServiceStatusView[] {
+  return [
+    { service: 'jellyfin', image: 'jellyfin/jellyfin:10.11.11', ports: ['8096/tcp (loopback)'], runtime_state: 'not_deployed' },
+    { service: 'seerr', image: 'seerr/seerr:v3.5.2', ports: ['5055/tcp (loopback)'], runtime_state: 'not_deployed' },
+    { service: 'radarr', image: 'linuxserver/radarr:7.0.3.10918-ls331', ports: ['7878/tcp (loopback)'], runtime_state: 'not_deployed' },
+    { service: 'sonarr', image: 'linuxserver/sonarr:4.0.20', ports: ['8989/tcp (loopback)'], runtime_state: 'not_deployed' },
+    { service: 'prowlarr', image: 'linuxserver/prowlarr:3.1.0', ports: ['9696/tcp (loopback)'], runtime_state: 'not_deployed' },
+    { service: 'bazarr', image: 'linuxserver/bazarr:v1.6.3-ls377', ports: ['6767/tcp (loopback)'], runtime_state: 'not_deployed' },
+    { service: 'qbittorrent', image: 'qbittorrentofficial/qbittorrent-nox:5.3.1-lt1-1', ports: ['8080/tcp (loopback)', '6881/tcp+udp'], runtime_state: 'not_deployed' },
+  ];
+}
+
+export function buildDownloadQueue(): DownloadQueueItemView[] {
+  return [
+    {
+      id: 'dl-001',
+      title: 'download-staging-sample.bin',
+      volume_key: 'fs:2b4d6f8a13579bdf',
+      state: 'staging',
+      size_bytes: 812_000_000,
+    },
+    {
+      id: 'dl-002',
+      title: 'series-sample-s01e02.mkv',
+      volume_key: 'fs:3f2a9c1d5e7b4062',
+      state: 'completed',
+      size_bytes: 1_310_720_000,
+    },
+  ];
+}
+
+export function buildLastThrottlingPlan(): ThrottlingPlanView {
+  return {
+    outcome: 'temporarily_reject',
+    steps: [
+      {
+        action: 'preserve_active_streams',
+        detail: 'Guarantee, never a control call (§9.2 #1).',
+        workload_class: 'existing_playback',
+        priority_rank: 2,
+      },
+      {
+        action: 'throttle_pause_background_downloads',
+        detail: 'qBittorrent global rate limit / pause (§9.2 #2), expanded per §9.3 yield order.',
+        workload_class: 'seeding',
+        priority_rank: 7,
+      },
+      {
+        action: 'throttle_pause_background_downloads',
+        detail: 'Media downloads yield after seeding (§9.3).',
+        workload_class: 'media_downloads',
+        priority_rank: 6,
+      },
+      {
+        action: 'defer_library_and_maintenance',
+        detail: 'Postpone *arr scans and metadata refreshes (§9.2 #3).',
+        workload_class: 'maintenance',
+        priority_rank: 8,
+      },
+      {
+        action: 'reject_new_streams',
+        detail: 'New playback refused while caps are exhausted (§9.2 #5).',
+        workload_class: 'new_playback_admission',
+        priority_rank: 4,
+      },
+    ],
+    alternative: { kind: 'lower_bitrate', detail: 'Lower-bitrate rendition available.', max_bitrate_kbps: 8_000 },
+    retry_advisable: true,
+    reason_codes: ['total_stream_cap_reached', 'policy_defaults_require_benchmark_evidence'],
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Identity (identity/model.py ROLE_CAPABILITIES; identity/grants.py)  */
+/* ------------------------------------------------------------------ */
+
+export function buildIdentityOverview(): IdentityOverviewResponse {
+  return {
+    roles: [
+      {
+        role: 'platform_administrator',
+        display_name: 'Platform Administrator',
+        media_capabilities: [],
+        backup_capabilities: [],
+      },
+      {
+        role: 'media_administrator',
+        display_name: 'Media Administrator',
+        media_capabilities: [
+          'browse_permitted_library',
+          'stream',
+          'personal_watch_history_and_continue_watching',
+          'submit_movie_series_request',
+          'approve_requests',
+          'manage_download_queue',
+          'change_quality_profiles',
+          'delete_or_move_library_files',
+          'manage_media_users',
+          'view_system_resource_details',
+        ],
+        backup_capabilities: [],
+      },
+      {
+        role: 'backup_administrator',
+        display_name: 'Backup Administrator',
+        media_capabilities: [],
+        backup_capabilities: [
+          'view_own_files',
+          'upload_sync_own_files',
+          'restore_own_files',
+          'manage_quotas_and_retention',
+          'configure_backup_jobs',
+          'view_physical_drive_inventory',
+          'manage_shared_folders',
+        ],
+      },
+      {
+        role: 'general_media_user',
+        display_name: 'General Media User',
+        media_capabilities: [
+          'browse_permitted_library',
+          'stream',
+          'personal_watch_history_and_continue_watching',
+          'submit_movie_series_request',
+          'view_limited_system_status',
+        ],
+        backup_capabilities: [],
+      },
+      {
+        role: 'general_backup_user',
+        display_name: 'General Backup User',
+        media_capabilities: [],
+        backup_capabilities: [
+          'view_own_files',
+          'upload_sync_own_files',
+          'restore_own_files',
+          'configure_own_device_backup_settings',
+          'access_assigned_shared_folders',
+        ],
+      },
+      {
+        role: 'read_only_operator',
+        display_name: 'Read-only Operator',
+        media_capabilities: [],
+        backup_capabilities: [],
+      },
+    ],
+    grants: [
+      {
+        grant_id: 'grant-2026-001',
+        subject_user: 'support-operator',
+        data_owner_user: 'backup-user-2',
+        capabilities: ['access_another_users_files'],
+        issued_by: 'backup-administrator',
+        issued_at: '2026-12-19T10:00:00Z',
+        reason: 'Restore assistance for corrupted archive (case 2026-12-synthetic).',
+        revoked: false,
+      },
+      {
+        grant_id: 'grant-2026-000',
+        subject_user: 'support-operator',
+        data_owner_user: 'backup-user-1',
+        capabilities: ['delete_another_users_data'],
+        issued_by: 'backup-administrator',
+        issued_at: '2026-12-01T10:00:00Z',
+        reason: 'Revoked after completed recovery — kept for audit (revoked grants allow nothing).',
+        revoked: true,
+      },
+    ],
+    grant_gated_capabilities: ['access_another_users_files', 'delete_another_users_data'],
+    generated_at: GENERATED_AT,
+  };
+}
+
+/** §9.3 default order re-exported for the media view display. */
+export { DEFAULT_WORKLOAD_PRIORITY_ORDER, VOLUME_TRANSITIONS };
