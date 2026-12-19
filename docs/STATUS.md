@@ -26,9 +26,9 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 | Task ID | Role | Brief | Status |
 |---|---|---|---|
 | SPR0-A1-01 | A1 | [agents/briefs/SPR0-A1-01.md](../agents/briefs/SPR0-A1-01.md) | **Completed — pass (2026-12-20)**; report: [docs/sprint-0-discovery.md](sprint-0-discovery.md) |
-| SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | In progress — storage core on branch `task/SPR1-A2-01` |
-| SPR1-A8-01 | A8 | [agents/briefs/SPR1-A8-01.md](../agents/briefs/SPR1-A8-01.md) | Briefed — launches when A2 reports |
-| SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | Briefed — after SPR1-A2-01 integrates (serial `tests/` ownership) |
+| SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | **Implementation complete — self-test PASS** (164/164 under Py 3.14.6 and 3.12.14) on `task/SPR1-A2-01` (8 commits, 16 files, +5047); awaiting independent review |
+| SPR1-A8-01 | A8 | [agents/briefs/SPR1-A8-01.md](../agents/briefs/SPR1-A8-01.md) | In progress — independent review of `task/SPR1-A2-01` |
+| SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | Briefed — queued; launches after integration (worktree checkouts are serialized, see risk 6) |
 
 ## Architecture decisions
 
@@ -43,6 +43,7 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 3. **Unknown external-drive state** — per DEVELOPMENT_PLAN §3, no formatting/partitioning until the drive's identity and contents are confirmed (requires the Pi).
 4. **Python version skew** (SPR0 finding §8.3) — dev runtimes are 3.14.6 (system) and 3.12.14 (DSH-bundled); the Pi's Python (expected 3.13) is unverified. Rule: API surface ≤ 3.11; every suite runs under both dev runtimes.
 5. **No git remote; single-commit history** — the repo exists only on this disk. Owner decision pending on a private remote (ARCHITECTURE §14).
+6. **One shared git worktree** — specialist subagents share this working directory; branch `checkout` operations must be serialized by A0 (only one active agent may switch branches at a time). Parallel subagents are limited to read-only analysis or file writes that survive checkout.
 
 ## Human approvals log
 
