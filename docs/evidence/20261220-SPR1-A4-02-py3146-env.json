@@ -1,6 +1,6 @@
 {
   "schema": "olympus-mons/evidence-env/1",
-  "generated_at_utc": "2026-12-19T21:32:44+00:00",
+  "generated_at_utc": "2026-12-19T21:33:12+00:00",
   "host": {
     "hostname": "HOSE2406101762B",
     "system": "Windows",
@@ -42,9 +42,9 @@
   "git_repo": {
     "root": "C:/Users/mahmudu.hasan/Documents/Exp Work Space/Olympusmons/.worktrees/a4",
     "branch": "task/SPR1-A4-02",
-    "head": "c8efefca708f1d0a0366760668220906787da2b7",
+    "head": "94ced7745fe750cb1afd6a33023ee68de9bf41c2",
     "dirty": true,
-    "dirty_entries": 2,
+    "dirty_entries": 1,
     "linked_worktree": true
   },
   "target_pi": {
