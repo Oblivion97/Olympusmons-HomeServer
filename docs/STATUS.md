@@ -18,7 +18,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 
 | Agent | Task | Worktree | Branch | Expected deliverable (per brief) |
 |---|---|---|---|---|
-| a9-test | SPR1-A9-01 → SPR1-A9-02 | `.worktrees/a9` | `task/SPR1-A9-01` → `task/SPR1-A9-02` | Both **INTEGRATED** (`dd3707f`, `95ff8af`); worktree idle |
+| a9-test | SPR1-A9-01→03 | `.worktrees/a9` | `task/SPR1-A9-01` → `task/SPR1-A9-03` | A9-01/A9-02 integrated; **A9-03 (pointer fix) complete — integrates after SPR2-A2-01** |
 | a3-identity | SPR1-A3-01 → SPR1-A3-02 | `.worktrees/a3` | `task/SPR1-A3-02` | Identity core + fixes — **BOTH INTEGRATED (`ff4c159`, `6dfc538`); worktree idle** |
 | a4-media | SPR1-A4-01 → SPR1-A4-02 | `.worktrees/a4` | `task/SPR1-A4-01` → `task/SPR1-A4-02` | Both **INTEGRATED** (`e56d052`, `bb5a60c`); worktree idle |
 | a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Both **INTEGRATED** (`5fc56ac`, `f9278a8`); worktree idle |
@@ -82,6 +82,7 @@ deployment phase** — recorded, never assumed during development. See
 | SPR1-A5-01 | A5 | [agents/briefs/SPR1-A5-01.md](../agents/briefs/SPR1-A5-01.md) | **Integrated** — merged `5fc56ac`; post-merge 135/135 both runtimes; 3 Low → SPR1-A5-02 / SPR1-A9-02 |
 | SPR1-A5-02 | A5 | [agents/briefs/SPR1-A5-02.md](../agents/briefs/SPR1-A5-02.md) | **Integrated** — merged `f9278a8`; post-merge backup 140/140 |
 | SPR1-A9-02 | A9 | [agents/briefs/SPR1-A9-02.md](../agents/briefs/SPR1-A9-02.md) | **Integrated** — merged `95ff8af`; probe committed as `tests/test_capture_env.py` (7/7 both runtimes, A8-10-verified path fix) |
+| SPR1-A9-03 | A9 | (micro: tests/README pointer fix) | **Implementation complete — PASS** (single commit `79d89b8`; drift-tolerant phrasing); integration ORDERED after SPR2-A2-01 (forward §12/302 reference becomes true at that merge) |
 | SPR1-A4-02 | A4 | [agents/briefs/SPR1-A4-02.md](../agents/briefs/SPR1-A4-02.md) | **Integrated** — merged `bb5a60c`; post-merge media 155/155 |
 | SPR1-A6-01 | A6 | [agents/briefs/SPR1-A6-01.md](../agents/briefs/SPR1-A6-01.md) | In progress — admin-UI scaffold (worktree `.worktrees/a6`, branch `task/SPR1-A6-01`) |
 | SPR2-A2-01 | A2 | [agents/briefs/SPR2-A2-01.md](../agents/briefs/SPR2-A2-01.md) | **Implementation complete — PASS** (302/302 both runtimes; no destructive capability, grep-verifiable; lsof allowlist extension documented; interpretations flagged for A8) on `task/SPR2-A2-01` (6 commits); awaiting A8-01 review |
