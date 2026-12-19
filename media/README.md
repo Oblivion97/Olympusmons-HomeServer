@@ -230,6 +230,7 @@ application's own authentication in addition to gateway protection"):
 | Bazarr | Media Administrators (admin/service account) | `change_quality_profiles` (subtitle policy) — write scope in UI terms |
 | qBittorrent WebUI | Media Administrators (admin/service account) | `manage_download_queue` |
 | Delete/move library files (any surface) | Media Administrators only | `delete_or_move_library_files` |
+| User administration | Media Administrators — via the Phase 5 platform/identity admin surface (no media-service UI in this compose group) | `manage_media_users` |
 | Resource/status details | Media Administrators (full), general users limited | `view_system_resource_details` vs `view_limited_system_status` |
 
 The Phase 5 API/gateway must check the exact capability per surface (no implicit subsumption —
