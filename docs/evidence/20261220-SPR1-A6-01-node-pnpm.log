@@ -1,0 +1,114 @@
+﻿# Olympus Mons — SPR1-A6-01 admin-ui toolchain evidence (verbatim)
+# Date: 2026-12-20 (Asia/Dhaka) · Host: Windows dev box (no Pi involved — nothing here is target evidence)
+# Runtime: Node v24.21.0 (bundled) + pnpm 11.28.5 (bundled), invoked as <node.exe> <pnpm.mjs> <args>
+# Working dir: admin-ui/ · Note: system Node on PATH is v24.19.0; bundled node bin dir was PREPENDED to PATH
+#              for script children so the whole toolchain runs on the bundled v24.21.0.
+== node --version / pnpm --version ==
+v24.21.0
+11.28.5
+
+== pnpm install ==
+Already up to date
+Done in 358ms using pnpm v11.28.5
+Update available! 11.28.5 → 12.30.1.
+Changelog: https://pnpm.io/v/12.30.1
+To update, run: Invoke-WebRequest https://get.pnpm.io/install.ps1 -UseBasicParsing | Invoke-Expression
+
+EXIT: 0
+
+== pnpm install (cold: node_modules removed first) ==
+? Verifying lockfile against supply-chain policies (143 entries)...
+Lockfile is up to date, resolution step is skipped
+Packages: +114
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Progress: resolved 0, reused 1, downloaded 0, added 0
+Packages are hard linked from the content-addressable store to the virtual store.
+  Content-addressable store is at: C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.pnpm-store\v11
+  Virtual store is at:             node_modules/.pnpm
+Update available! 11.28.5 → 12.30.1.
+Changelog: https://pnpm.io/v/12.30.1
+To update, run: Invoke-WebRequest https://get.pnpm.io/install.ps1 -UseBasicParsing | Invoke-Expression
+Progress: resolved 0, reused 114, downloaded 0, added 112
+Progress: resolved 0, reused 114, downloaded 0, added 114, done
+✓ Lockfile passes supply-chain policies (143 entries in 2s)
+
+devDependencies:
++ @sveltejs/vite-plugin-svelte 6.2.4
++ @tsconfig/svelte 5.0.9
++ @types/node 24.19.5
++ jsdom 26.1.0
++ svelte 5.61.1
++ svelte-check 4.8.1
++ typescript 5.9.3
++ vite <- rolldown-vite 7.3.1
++ vitest 4.1.12
+
+Done in 2.5s using pnpm v11.28.5
+
+EXIT: 0
+
+== pnpm run build ==
+node.exe : $ vite build --configLoader native
+At line:1 char:550
++ ... t $log "`n== pnpm run build =="; & $node $pnpm run build 2>&1 | Out-S ...
++                                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ($ vite build --configLoader native:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+4:34:52 AM [vite-plugin-svelte] !!! Support for vite 8 beta in vite-plugin-svelte is experimental (rolldown: 
+1.0.0-beta.53, vite: 7.3.1) !!!
+	See https://github.com/sveltejs/vite-plugin-svelte/issues/1143 for a list of known issues and to report feedback.
+rolldown-vite v7.3.1 building client environment for production...
+[2K
+transforming...✓ 142 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.48 kB │ gzip:  0.31 kB
+dist/assets/index-BTJVtidS.css   11.84 kB │ gzip:  2.59 kB
+dist/assets/index-DlOJlGvu.js   124.63 kB │ gzip: 39.54 kB
+✓ built in 243ms
+
+EXIT: 0
+
+== pnpm run test ==
+node.exe : $ vitest run --configLoader native
+At line:1 char:696
++ ... ent $log "`n== pnpm run test =="; & $node $pnpm run test 2>&1 | Out-S ...
++                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ($ vitest run --configLoader native:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+4:34:53 AM [vite-plugin-svelte] !!! Support for vite 8 beta in vite-plugin-svelte is experimental (rolldown: 
+1.0.0-beta.53, vite: 7.3.1) !!!
+	See https://github.com/sveltejs/vite-plugin-svelte/issues/1143 for a list of known issues and to report feedback.
+
+ RUN  v4.1.12 C:/Users/mahmudu.hasan/Documents/Exp Work Space/Olympusmons/.worktrees/a6/admin-ui
+
+ ✓ tests/api/contract-roundtrip.test.ts (27 tests) 15ms
+ ✓ tests/api/client.test.ts (10 tests) 13ms
+ ✓ tests/views/views-smoke.test.ts (14 tests) 928ms
+
+ Test Files  3 passed (3)
+      Tests  51 passed (51)
+   Start at  04:34:53
+   Duration  2.02s (transform 633ms, setup 0ms, import 805ms, tests 955ms, environment 1.09s)
+
+
+EXIT: 0
+
+== pnpm run check (svelte-check) ==
+node.exe : $ svelte-check --tsconfig ./tsconfig.json
+At line:1 char:857
++ ... pm run check (svelte-check) =="; & $node $pnpm run check 2>&1 | Out-S ...
++                                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ($ svelte-check ..../tsconfig.json:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+failed to load config from c:\Users\mahmudu.hasan\Documents\Exp Work 
+Space\Olympusmons\.worktrees\a6\admin-ui\vite.config.ts
+Loading svelte-check in workspace: c:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a6\admin-ui
+Getting Svelte diagnostics...
+
+svelte-check found 0 errors and 0 warnings
+
+EXIT: 0
