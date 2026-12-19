@@ -23,6 +23,8 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a4-media | SPR1-A4-01 → SPR1-A4-02 | `.worktrees/a4` | `task/SPR1-A4-01` → `task/SPR1-A4-02` | Both **INTEGRATED** (`e56d052`, `bb5a60c`); worktree idle |
 | a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Both **INTEGRATED** (`5fc56ac`, `f9278a8`); worktree idle |
 | a7-reliability | SPR1-A7-01 → SPR1-A7-02 | `.worktrees/a7` | `task/SPR1-A7-01` → `task/SPR1-A7-02` | Both **INTEGRATED** (`7ce5b7e`, `b0585aa`); worktree idle |
+| a2-storage-2 | SPR2-A2-01 | `.worktrees/a2` | `task/SPR2-A2-01` | Dependency registry + safe-eject scanner + migration preflight — **implementation running (fresh A2 instance)** |
+| a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **implementation running (first A6 activation, §15)** |
 | a1-scout | SPR1-A1-02 | main worktree (report-only, no branch) | — | ARM64 image survey — **COMPLETE; report committed by A0; worktree idle** |
 | a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | Admission policy — **INTEGRATED into `main` (`7ce5b7e`); worktree idle** |
 
@@ -81,6 +83,8 @@ deployment phase** — recorded, never assumed during development. See
 | SPR1-A5-02 | A5 | [agents/briefs/SPR1-A5-02.md](../agents/briefs/SPR1-A5-02.md) | **Integrated** — merged `f9278a8`; post-merge backup 140/140 |
 | SPR1-A9-02 | A9 | [agents/briefs/SPR1-A9-02.md](../agents/briefs/SPR1-A9-02.md) | **Integrated** — merged `95ff8af`; probe committed as `tests/test_capture_env.py` (7/7 both runtimes, A8-10-verified path fix) |
 | SPR1-A4-02 | A4 | [agents/briefs/SPR1-A4-02.md](../agents/briefs/SPR1-A4-02.md) | **Integrated** — merged `bb5a60c`; post-merge media 155/155 |
+| SPR1-A6-01 | A6 | [agents/briefs/SPR1-A6-01.md](../agents/briefs/SPR1-A6-01.md) | In progress — admin-UI scaffold (worktree `.worktrees/a6`, branch `task/SPR1-A6-01`) |
+| SPR2-A2-01 | A2 | [agents/briefs/SPR2-A2-01.md](../agents/briefs/SPR2-A2-01.md) | In progress — dependency registry + safe-eject scanner + migration preflight (worktree `.worktrees/a2`, branch `task/SPR2-A2-01`) |
 | SPR1-A8-10 | A8 | [docs/reviews/SPR1-A8-10.md](reviews/SPR1-A8-10.md) | **Completed — APPROVE ALL FOUR** (combined-tree suites proven under both runtimes; red evidence regenerated independently; 6 pairwise merges clean; 5 Low non-blocking) |
 | SPR1-A7-02 | A7 | [agents/briefs/SPR1-A7-02.md](../agents/briefs/SPR1-A7-02.md) | **Integrated** — merged `b0585aa`; post-merge monitoring 138/138 |
 | SPR1-A8-08 | A8 | [agents/briefs/SPR1-A8-08.md](../agents/briefs/SPR1-A8-08.md) | **Completed — APPROVE** (7/7 pins registry-re-verified; Radarr correction confirmed; validator survived all 6 mutation probes; 2 Low non-blocking); report: [docs/reviews/SPR1-A8-08.md](reviews/SPR1-A8-08.md) |
