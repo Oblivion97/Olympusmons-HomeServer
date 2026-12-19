@@ -8,7 +8,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 |---|---|---|---|
 | M0 | Discovery (host + drive inventory) | **Deferred — deployment phase** | Hardware facts are screenshot-derived [D] only; verified when deployment starts (DEVELOPMENT_PLAN §3). Development does not depend on it. |
 | M1 | Safe platform (OS, network, container baseline) | **Deferred — deployment phase** | Executed on the Pi at deployment; Compose artifacts are authored in-repo meanwhile. |
-| M2 | Storage foundation | **IN PROGRESS (software track)** | Code + unit tests developed host-agnostically per ADR-0001; the acceptance gate itself requires the Pi. |
+| M2 | Storage foundation | **Software milestone complete — tagged `v0.1-m2-storage`** | Registry v1, stable identity, discovery, allocation, thresholds, mount/write guard; 183/183 both runtimes; 3 A8 review gates passed. The target-validation gate itself is deferred to deployment. |
 | M3 | Admin foundation | pending | Starts after storage + identity contracts stabilize. |
 | M4 | Safe storage operations | pending | — |
 | M5 | Media beta | pending | Sequenced after M2–M4 (plan §16). |
@@ -32,10 +32,13 @@ deployment phase** — recorded, never assumed during development. See
 | SPR0-A1-01 | A1 | [agents/briefs/SPR0-A1-01.md](../agents/briefs/SPR0-A1-01.md) | **Completed — pass (2026-12-20)**; report: [docs/sprint-0-discovery.md](sprint-0-discovery.md) |
 | SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | **Integrated (2026-12-20)** — merged `dfc135a` into `develop`; suite 164/164 post-merge; review: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
 | SPR1-A2-02 | A2 | [agents/briefs/SPR1-A2-02.md](../agents/briefs/SPR1-A2-02.md) | **Integrated (2026-12-20)** — merged `a3984a6` into `main`; post-merge suite 179/179 under both runtimes; re-review: [docs/reviews/SPR1-A8-02.md](reviews/SPR1-A8-02.md) |
-| SPR1-A2-03 | A2 | [agents/briefs/SPR1-A2-03.md](../agents/briefs/SPR1-A2-03.md) | **Implementation complete — PASS** (183/183 both runtimes; red evidence per fix) on `task/SPR1-A2-03` (2 commits, 3 files); awaiting re-review |
+| SPR1-A2-03 | A2 | [agents/briefs/SPR1-A2-03.md](../agents/briefs/SPR1-A2-03.md) | **Integrated** — merged `a68b361`, tagged `v0.1-m2-storage`; post-merge 183/183 both runtimes |
+| SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | In progress — evidence convention (worktree `.worktrees/a9`, branch `task/SPR1-A9-01`) |
+| SPR1-A3-01 | A3 | [agents/briefs/SPR1-A3-01.md](../agents/briefs/SPR1-A3-01.md) | In progress — identity skeleton (worktree `.worktrees/a3`, branch `task/SPR1-A3-01`) |
+| SPR1-A7-01 | A7 | [agents/briefs/SPR1-A7-01.md](../agents/briefs/SPR1-A7-01.md) | In progress — admission policy library (worktree `.worktrees/a7`, branch `task/SPR1-A7-01`) |
 | SPR1-A8-01 | A8 | [agents/briefs/SPR1-A8-01.md](../agents/briefs/SPR1-A8-01.md) | **Completed — APPROVE-WITH-CHANGES** (0 Critical/High, 3 Medium F1–F3, 5 Low F4–F7); report: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
 | SPR1-A8-02 | A8 | [agents/briefs/SPR1-A8-02.md](../agents/briefs/SPR1-A8-02.md) | **Completed — APPROVE-WITH-CHANGES** (F1–F7 all verified fixed; new N1 Medium, N2–N4 Low); report: [docs/reviews/SPR1-A8-02.md](reviews/SPR1-A8-02.md) |
-| SPR1-A8-03 | A8 | [agents/briefs/SPR1-A8-03.md](../agents/briefs/SPR1-A8-03.md) | In progress — re-review of `task/SPR1-A2-03` (fresh instance) |
+| SPR1-A8-03 | A8 | [agents/briefs/SPR1-A8-03.md](../agents/briefs/SPR1-A8-03.md) | **Completed — APPROVE** (N1+N2 verified fixed, F1–F7 hold, 0 Critical/High, N5–N8 Low recorded); report: [docs/reviews/SPR1-A8-03.md](reviews/SPR1-A8-03.md) |
 | SPR1-A8-03 | A8 | (brief pending) | Queued — re-review of SPR1-A2-03 |
 | SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | Briefed — queued; launches after SPR1-A2-02 integrates |
 
@@ -52,7 +55,7 @@ deployment phase** — recorded, never assumed during development. See
 3. **Unknown external-drive state** — per DEVELOPMENT_PLAN §3, no formatting/partitioning until the drive's identity and contents are confirmed (requires the Pi).
 4. **Python version skew** (SPR0 finding §8.3) — dev runtimes are 3.14.6 (system) and 3.12.14 (DSH-bundled); the Pi's Python (expected 3.13) is unverified. Rule: API surface ≤ 3.11; every suite runs under both dev runtimes.
 5. **No git remote; single-commit history** — the repo exists only on this disk. Owner decision pending on a private remote (ARCHITECTURE §14).
-6. **One shared git worktree** — specialist subagents share this working directory; branch `checkout` operations must be serialized by A0 (only one active agent may switch branches at a time). Parallel subagents are limited to read-only analysis or file writes that survive checkout. **A0 discipline:** commit governance only from a verified `main` checkout; when a specialist holds the worktree mid-task, A0 applies governance to `main` via plumbing (temp index + `commit-tree` + `update-ref`, used 2026-12-20 `ecf990b`) instead of checkout/cherry-pick — never touches the specialist's working tree.
+6. **One shared git worktree** — **resolved by per-agent worktrees**: parallel specialists each get their own git worktree under `.worktrees/<agent>` (inside the workspace), pre-created by A0 on the task's branch from `main`. Specialists never switch branches and never see each other's working trees; A0's main worktree stays on `main` for governance. Serialized checkouts only apply to legacy single-worktree operations.
 7. **Repository structure changed externally (2026-12-20 01:11 +06)** — outside this session, `develop` was force-renamed to `main` (tip preserved at `5292994`; the original baseline-branch pointer was overwritten) and an `origin` remote (github.com/Oblivion97/Olympusmons-HomeServer) was added and pushed, tracking `origin/main`. Per AGENT_SYSTEM §14 this was **reported, not silently absorbed**. **RESOLVED (2026-12-20):** owner confirmed — `main` is the primary branch (ADR-0002); push policy is manual, only on explicit owner request.
 
 ## Human approvals log
