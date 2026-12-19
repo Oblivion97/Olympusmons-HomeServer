@@ -27,8 +27,8 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 |---|---|---|---|
 | SPR0-A1-01 | A1 | [agents/briefs/SPR0-A1-01.md](../agents/briefs/SPR0-A1-01.md) | **Completed — pass (2026-12-20)**; report: [docs/sprint-0-discovery.md](sprint-0-discovery.md) |
 | SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | In progress — storage core on branch `task/SPR1-A2-01` |
-| SPR1-A8-01 | A8 | (brief pending) | Queued — independent review of SPR1-A2-01 before integration |
-| SPR1-A9-01 | A9 | (brief pending) | Queued — `tests/` scaffold + evidence convention (env capture) |
+| SPR1-A8-01 | A8 | [agents/briefs/SPR1-A8-01.md](../agents/briefs/SPR1-A8-01.md) | Briefed — launches when A2 reports |
+| SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | Briefed — after SPR1-A2-01 integrates (serial `tests/` ownership) |
 
 ## Architecture decisions
 
