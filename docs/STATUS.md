@@ -18,9 +18,9 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 
 | Agent | Task | Worktree | Branch | Expected deliverable (per brief) |
 |---|---|---|---|---|
-| a9-test | SPR1-A9-01 | `.worktrees/a9` | `task/SPR1-A9-01` | `tests/README.md` + `scripts/capture_env.py` |
-| a3-identity | SPR1-A3-01 | `.worktrees/a3` | `task/SPR1-A3-01` | `identity/` + `tests/identity/` |
-| a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | `monitoring/` + `tests/monitoring/` |
+| a9-test | SPR1-A9-01 | `.worktrees/a9` | `task/SPR1-A9-01` | Evidence convention — **INTEGRATED into `main` (`dd3707f`); worktree idle** |
+| a3-identity | SPR1-A3-01 | `.worktrees/a3` | `task/SPR1-A3-01` | `identity/` + `tests/identity/` — **complete; A8-05 review in progress in this worktree** |
+| a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | `monitoring/` + `tests/monitoring/` — **implementation still running** |
 
 If a session ended while these ran: inspect each branch (`git log main..<branch>`, `git diff main...<branch> --stat`, run its test suite under both runtimes). Complete work → dispatch the A8 review gate (fresh instance) → integrate. Incomplete work → either re-dispatch the same brief to a fresh specialist (it will see the partial commits) or drop the branch and restart.
 
@@ -64,9 +64,11 @@ deployment phase** — recorded, never assumed during development. See
 | SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | **Integrated (2026-12-20)** — merged `dfc135a` into `develop`; suite 164/164 post-merge; review: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
 | SPR1-A2-02 | A2 | [agents/briefs/SPR1-A2-02.md](../agents/briefs/SPR1-A2-02.md) | **Integrated (2026-12-20)** — merged `a3984a6` into `main`; post-merge suite 179/179 under both runtimes; re-review: [docs/reviews/SPR1-A8-02.md](reviews/SPR1-A8-02.md) |
 | SPR1-A2-03 | A2 | [agents/briefs/SPR1-A2-03.md](../agents/briefs/SPR1-A2-03.md) | **Integrated** — merged `a68b361`, tagged `v0.1-m2-storage`; post-merge 183/183 both runtimes |
-| SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | **Implementation complete — PASS** (2 commits on `task/SPR1-A9-01`; suite 183/183 regression under both runtimes); awaiting A8 review |
+| SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | **Integrated** — merged `dd3707f` into `main`; post-merge 183/183 both runtimes; 4 Low doc-polish follow-ups optional |
+| SPR1-A8-04 | A8 | [agents/briefs/SPR1-A8-04.md](../agents/briefs/SPR1-A8-04.md) | **Completed — APPROVE** (0 Critical/High/Medium, 4 Low doc-polish; runtime-vs-PATH distinction + Pi-honesty verified by fresh execution); report: [docs/reviews/SPR1-A8-04.md](reviews/SPR1-A8-04.md) |
 | SPR1-A8-04 | A8 | [agents/briefs/SPR1-A8-04.md](../agents/briefs/SPR1-A8-04.md) | In progress — review of SPR1-A9-01 (fresh instance, in `.worktrees/a9`) |
-| SPR1-A3-01 | A3 | [agents/briefs/SPR1-A3-01.md](../agents/briefs/SPR1-A3-01.md) | In progress — identity skeleton (worktree `.worktrees/a3`, branch `task/SPR1-A3-01`) |
+| SPR1-A3-01 | A3 | [agents/briefs/SPR1-A3-01.md](../agents/briefs/SPR1-A3-01.md) | **Implementation complete — PASS** (92/92 both runtimes; verbatim §6 cross-check; Q1–Q5 interpretations flagged) on `task/SPR1-A3-01` (4 commits, 11 files, +2250); awaiting A8 review |
+| SPR1-A8-05 | A8 | [agents/briefs/SPR1-A8-05.md](../agents/briefs/SPR1-A8-05.md) | In progress — review of SPR1-A3-01 (fresh instance, in `.worktrees/a3`) |
 | SPR1-A7-01 | A7 | [agents/briefs/SPR1-A7-01.md](../agents/briefs/SPR1-A7-01.md) | In progress — admission policy library (worktree `.worktrees/a7`, branch `task/SPR1-A7-01`) |
 | SPR1-A8-01 | A8 | [agents/briefs/SPR1-A8-01.md](../agents/briefs/SPR1-A8-01.md) | **Completed — APPROVE-WITH-CHANGES** (0 Critical/High, 3 Medium F1–F3, 5 Low F4–F7); report: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
 | SPR1-A8-02 | A8 | [agents/briefs/SPR1-A8-02.md](../agents/briefs/SPR1-A8-02.md) | **Completed — APPROVE-WITH-CHANGES** (F1–F7 all verified fixed; new N1 Medium, N2–N4 Low); report: [docs/reviews/SPR1-A8-02.md](reviews/SPR1-A8-02.md) |
