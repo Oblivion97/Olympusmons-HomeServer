@@ -34,9 +34,12 @@ __all__ = [
 DEFAULT_TIMEOUT_S = 10.0
 
 #: The only executables this package may ever invoke.  Each of them is a
-#: read-only probe on Debian 13 / util-linux.  Anything else — in particular
-#: every mutating tool — is rejected before any process is spawned.
-READONLY_BINARIES = frozenset({"lsblk", "blkid", "findmnt"})
+#: read-only probe on Debian 13 / util-linux (``lsof`` ships in its own
+#: package and is likewise a read-only open-file probe; SPR2-A2-01 allowlist
+#: extension — Linux-only, see ``storage/eject.py``).  Anything else — in
+#: particular every mutating tool (mount, umount, eject, mkfs, dd, …) — is
+#: rejected before any process is spawned.
+READONLY_BINARIES = frozenset({"lsblk", "blkid", "findmnt", "lsof"})
 
 
 class CommandError(Exception):
