@@ -2,6 +2,37 @@
 
 Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 
+## Session handoff — how to pick up after a session ends (read after the governing docs)
+
+**Completed (durable evidence committed in-repo):**
+
+| Item | Evidence |
+|---|---|
+| Agent system installed (A0–A9 roles, templates, workflow, briefs) | baseline commit `445c5fa`; `agents/` tree |
+| Sprint 0 discovery (A1) — pass | `docs/sprint-0-discovery.md`; commit `e1bc819` |
+| Storage foundation M2 (A2; 3 tasks, 3 A8 review gates) | merged + tagged `v0.1-m2-storage`; reviews in `docs/reviews/`; 183/183 tests, both runtimes |
+| Governance decisions | ADR-0001 (stack), ADR-0002 (branch model: `main` primary; push only on owner request) |
+| Operating mode (owner) | DEVELOP FIRST, DEPLOY LATER — hardware phases deferred to deployment, never assumed |
+
+**In flight at time of writing (specialist subagents were running; their worktrees persist):**
+
+| Agent | Task | Worktree | Branch | Expected deliverable (per brief) |
+|---|---|---|---|---|
+| a9-test | SPR1-A9-01 | `.worktrees/a9` | `task/SPR1-A9-01` | `tests/README.md` + `scripts/capture_env.py` |
+| a3-identity | SPR1-A3-01 | `.worktrees/a3` | `task/SPR1-A3-01` | `identity/` + `tests/identity/` |
+| a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | `monitoring/` + `tests/monitoring/` |
+
+If a session ended while these ran: inspect each branch (`git log main..<branch>`, `git diff main...<branch> --stat`, run its test suite under both runtimes). Complete work → dispatch the A8 review gate (fresh instance) → integrate. Incomplete work → either re-dispatch the same brief to a fresh specialist (it will see the partial commits) or drop the branch and restart.
+
+**Queue after in-flight:** A8 review gates for A9/A3/A7 → integrate each → media/backup Compose authoring + ARM64 image survey (R0 research) → A4/A5 media/backup modules (consume storage contracts) → A6 admin UX once contracts stabilize.
+
+**Resume protocol (any new session or fresh A0):**
+1. Read `AGENTS.md`, then the governing docs in order (AGENT_SYSTEM → ARCHITECTURE → DEVELOPMENT_PLAN), then this file in full.
+2. Reconcile reality: `git log --oneline -15`, `git branch -a`, `git worktree list`, `git status -sb` (note: `main` runs ahead of `origin/main` — pushes are manual, on explicit owner request only). **If repository state conflicts with this board, STOP and report the discrepancy (AGENT_SYSTEM §14) — never silently assume either side is correct.**
+3. Follow the in-flight table above; then work the queue. One implementation specialist per module at a time; every task needs a written brief and an A8 gate before integration.
+4. Never claim hardware facts. Pi phases stay deferred until the owner starts deployment.
+5. R3 operations remain owner-only. All work happens in this workspace; no production improvisation.
+
 ## Delivery milestone tracker (DEVELOPMENT_PLAN §17)
 
 | Milestone | Scope | Status | Evidence / notes |
