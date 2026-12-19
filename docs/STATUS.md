@@ -24,7 +24,8 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Both **INTEGRATED** (`5fc56ac`, `f9278a8`); worktree idle |
 | a7-reliability | SPR1-A7-01 → SPR1-A7-02 | `.worktrees/a7` | `task/SPR1-A7-01` → `task/SPR1-A7-02` | Both **INTEGRATED** (`7ce5b7e`, `b0585aa`); worktree idle |
 | a2-storage-2 | SPR2-A2-01 → SPR2-A2-02 | `.worktrees/a2` | `task/SPR2-A2-01` → `task/SPR2-A2-02` | Safe-operations core integrated (`680889d`); **SPR2-A2-02 remediation running** |
-| a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **complete; A8-02 review in progress in this worktree** |
+| a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **INTEGRATED (`0cc0e67`); worktree idle** |
+| api-integration | SPR2-A0-01 | `.worktrees/api` | `task/SPR2-A0-01` | Control-plane HTTP API (read-only) — **implementation running** |
 | a1-scout | SPR1-A1-02 | main worktree (report-only, no branch) | — | ARM64 image survey — **COMPLETE; report committed by A0; worktree idle** |
 | a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | Admission policy — **INTEGRATED into `main` (`7ce5b7e`); worktree idle** |
 
@@ -84,8 +85,9 @@ deployment phase** — recorded, never assumed during development. See
 | SPR1-A9-02 | A9 | [agents/briefs/SPR1-A9-02.md](../agents/briefs/SPR1-A9-02.md) | **Integrated** — merged `95ff8af`; probe committed as `tests/test_capture_env.py` (7/7 both runtimes, A8-10-verified path fix) |
 | SPR1-A9-03 | A9 | (micro: tests/README pointer fix) | **Implementation complete — PASS** (single commit `79d89b8`; drift-tolerant phrasing); integration ORDERED after SPR2-A2-01 (forward §12/302 reference becomes true at that merge) |
 | SPR1-A4-02 | A4 | [agents/briefs/SPR1-A4-02.md](../agents/briefs/SPR1-A4-02.md) | **Integrated** — merged `bb5a60c`; post-merge media 155/155 |
-| SPR1-A6-01 | A6 | [agents/briefs/SPR1-A6-01.md](../agents/briefs/SPR1-A6-01.md) | **Implementation complete — PASS** (Svelte 5 + Vite scaffold; 51/51 vitest + 0 svelte-check errors, bundled runtime; read-only, mock adapter; CONTRACT.md draft with 8 assumptions + 13 open questions) on `task/SPR1-A6-01` (5 commits); awaiting A8-02 |
-| SPR1-A8-02 | A8 | [agents/briefs/SPR1-A8-02.md](../agents/briefs/SPR1-A8-02.md) | In progress — review of SPR1-A6-01 (fresh instance, in `.worktrees/a6`) |
+| SPR1-A6-01 | A6 | [agents/briefs/SPR1-A6-01.md](../agents/briefs/SPR1-A6-01.md) | **Integrated** — merged `0cc0e67` (+7,881 lines, Svelte 5 scaffold); reviewer's live Python-vs-TS contract cross-check exact; 4 Low → Phase 5 API task carry-forward |
+| SPR1-A8-02-admin-ui | A8 | [docs/reviews/SPR1-A8-02-admin-ui.md](reviews/SPR1-A8-02-admin-ui.md) | **Completed — APPROVE** (8/8 checklist; build/test/check reproduced; drift probe proven; 4 Low non-blocking). NOTE: task-ID collision with the M2-era SPR1-A8-02 — report filed under disambiguated name; A0 governance: review task IDs must be unique going forward (LOW-4) |
+| SPR2-A0-01 | A0-delegated | [agents/briefs/SPR2-A0-01.md](../agents/briefs/SPR2-A0-01.md) | In progress — Phase 5 control-plane HTTP API, READ-ONLY (FastAPI per ADR-0003; reconciles admin-ui CONTRACT.md) on branch `task/SPR2-A0-01`, worktree `.worktrees/api` |
 | SPR2-A2-01 | A2 | [agents/briefs/SPR2-A2-01.md](../agents/briefs/SPR2-A2-01.md) | **Integrated** — merged `680889d` (+6,691 lines); post-merge storage 302/302 both runtimes; pointer fix SPR1-A9-03 merged after (`28bcd99`) |
 | SPR2-A8-01 | A8 | [agents/briefs/SPR2-A8-01.md](../agents/briefs/SPR2-A8-01.md) | **Completed — APPROVE-WITH-CHANGES** (0 Critical/High; 2 Medium F-1/F-2 + 5 Low; 57/57 probes; BLOCKER/RESOLVABLE adjudicated faithful); report: [docs/reviews/SPR2-A8-01.md](reviews/SPR2-A8-01.md) |
 | SPR1-A9-03 | A9 | (micro: tests/README pointer fix) | **Integrated** — merged `28bcd99` (immediately after SPR2-A2-01 per ordering note) |
