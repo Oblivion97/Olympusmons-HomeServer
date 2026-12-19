@@ -21,6 +21,11 @@ Safety invariants enforced by this package (ARCHITECTURE §7, §11.2, §20):
   / source-deletion action are DATA objects (token-guarded) that future
   Pi-gated host services execute — no unmount, copy or delete capability ships
   in this package.
+* The file-to-drive inventory (§7.6) runs on its OWN dedicated SQLite database
+  (``file-inventory-schema`` v1) and never answers "which drive contains this
+  path?" without verified volume identity: scan listings are consumed as DATA
+  (no filesystem walking here), and a same-path/different-volume situation is
+  reported as an explicit identity_mismatch, never guessed.
 """
 
 from __future__ import annotations
@@ -81,6 +86,27 @@ from .eject import (
     classify_dependency,
 )
 from .identity import VolumeIdentity
+from .inventory import (
+    DRIFT_AUDIT_CAP,
+    FILE_CATEGORIES,
+    FILE_INVENTORY_SCHEMA_STAMP,
+    INVENTORY_SCHEMA_VERSION,
+    FileInventory,
+    FileRecord,
+    InventoryError,
+    InventorySchemaError,
+    LocateKind,
+    LocateResult,
+    ScanBatch,
+    ScanEntry,
+    ScanReconciliation,
+    ScanVerdict,
+    ScanVerdictKind,
+    UnknownFile,
+    VolumeClaim,
+    VolumeExpectation,
+    reconcile_scan,
+)
 from .migration import (
     MigrationItem,
     MigrationPlan,
@@ -177,6 +203,26 @@ __all__ = [
     "classify_dependency",
     # identity
     "VolumeIdentity",
+    # inventory (SPR2-A2-03)
+    "DRIFT_AUDIT_CAP",
+    "FILE_CATEGORIES",
+    "FILE_INVENTORY_SCHEMA_STAMP",
+    "INVENTORY_SCHEMA_VERSION",
+    "FileInventory",
+    "FileRecord",
+    "InventoryError",
+    "InventorySchemaError",
+    "LocateKind",
+    "LocateResult",
+    "ScanBatch",
+    "ScanEntry",
+    "ScanReconciliation",
+    "ScanVerdict",
+    "ScanVerdictKind",
+    "UnknownFile",
+    "VolumeClaim",
+    "VolumeExpectation",
+    "reconcile_scan",
     # migration (SPR2-A2-01)
     "MigrationItem",
     "MigrationPlan",
