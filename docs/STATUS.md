@@ -27,9 +27,10 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 |---|---|---|---|
 | SPR0-A1-01 | A1 | [agents/briefs/SPR0-A1-01.md](../agents/briefs/SPR0-A1-01.md) | **Completed — pass (2026-12-20)**; report: [docs/sprint-0-discovery.md](sprint-0-discovery.md) |
 | SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | **Integrated (2026-12-20)** — merged `dfc135a` into `develop`; suite 164/164 post-merge; review: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
-| SPR1-A2-02 | A2 | [agents/briefs/SPR1-A2-02.md](../agents/briefs/SPR1-A2-02.md) | **Implementation complete — PASS** (179/179 both runtimes; red evidence per finding) on `task/SPR1-A2-02` (4 commits, 7 files, +573/−57); awaiting re-review |
+| SPR1-A2-02 | A2 | [agents/briefs/SPR1-A2-02.md](../agents/briefs/SPR1-A2-02.md) | **Re-reviewed — APPROVE-WITH-CHANGES (SPR1-A8-02)**: F1–F7 verified fixed, 4 new non-blocking findings (N1 Medium, N2–N4 Low); merge pending owner branch-model confirmation (risk 7) |
 | SPR1-A8-01 | A8 | [agents/briefs/SPR1-A8-01.md](../agents/briefs/SPR1-A8-01.md) | **Completed — APPROVE-WITH-CHANGES** (0 Critical/High, 3 Medium F1–F3, 5 Low F4–F7); report: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
-| SPR1-A8-02 | A8 | [agents/briefs/SPR1-A8-02.md](../agents/briefs/SPR1-A8-02.md) | In progress — re-review of `task/SPR1-A2-02` (fresh instance) |
+| SPR1-A8-02 | A8 | [agents/briefs/SPR1-A8-02.md](../agents/briefs/SPR1-A8-02.md) | **Completed — APPROVE-WITH-CHANGES** (F1–F7 all verified fixed; new N1 Medium, N2–N4 Low); report: [docs/reviews/SPR1-A8-02.md](reviews/SPR1-A8-02.md) |
+| SPR1-A2-03 | A2 | [agents/briefs/SPR1-A2-03.md](../agents/briefs/SPR1-A2-03.md) | Briefed — N1/N2 fast-follow; dispatch after branch-model confirmation |
 | SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | Briefed — queued; launches after SPR1-A2-02 integrates |
 
 ## Architecture decisions
@@ -46,6 +47,7 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 4. **Python version skew** (SPR0 finding §8.3) — dev runtimes are 3.14.6 (system) and 3.12.14 (DSH-bundled); the Pi's Python (expected 3.13) is unverified. Rule: API surface ≤ 3.11; every suite runs under both dev runtimes.
 5. **No git remote; single-commit history** — the repo exists only on this disk. Owner decision pending on a private remote (ARCHITECTURE §14).
 6. **One shared git worktree** — specialist subagents share this working directory; branch `checkout` operations must be serialized by A0 (only one active agent may switch branches at a time). Parallel subagents are limited to read-only analysis or file writes that survive checkout.
+7. **Repository structure changed externally (2026-12-20 01:11 +06)** — outside this session, `develop` was force-renamed to `main` (tip preserved at `5292994`; the original baseline-branch pointer was overwritten) and an `origin` remote (github.com/Oblivion97/Olympusmons-HomeServer) was added and pushed, tracking `origin/main`. Per AGENT_SYSTEM §14 this was **reported, not silently absorbed**. **RESOLVED (2026-12-20):** owner confirmed — `main` is the primary branch (ADR-0002); push policy is manual, only on explicit owner request.
 
 ## Human approvals log
 
@@ -53,4 +55,5 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 |---|---|---|
 | 2026-12-20 | Proceed with development per the three planning documents (owner instruction) | Granted — "install the agent and carry out the development according to plan, architecture and documents" |
 | 2026-12-20 | ADR-0001 implementation stack | Pending owner review (non-blocking for host-agnostic library code) |
-| 2026-12-20 | **Owner actions requested (SPR0 report §9):** provide Pi access (unblocks M0/M1), review ADR-0001, decide on a private git remote | Pending owner |
+| 2026-12-20 | **Owner actions requested (SPR0 report §9):** provide Pi access (unblocks M0/M1), review ADR-0001, decide on a private git remote | Pi access and ADR-0001 review still pending; owner performed the remote setup themselves |
+| 2026-12-20 | Branch model + remote policy (external repo change reported per AGENT_SYSTEM §14) | **Confirmed by owner:** keep `main` as primary; push only on owner request → [ADR-0002](adr/ADR-0002-branch-model-and-remote-policy.md) |

@@ -31,10 +31,13 @@ production deployment and host-level configuration, any operation involving actu
 
 Only one agent may modify a shared schema or host-level configuration at a time.
 
-## Branch policy (AGENT_SYSTEM §11)
+## Branch policy (AGENT_SYSTEM §11, adapted by ADR-0002 — owner-confirmed 2026-12-20)
 
-- One branch per task: `task/<TASK-ID>`.
-- Small commits with clear purpose. No direct commits to the protected `main`.
+- One branch per task: `task/<TASK-ID>` (branched from `main`).
+- Small commits with clear purpose. Specialists never commit to `main`; A0 integrates approved work
+  with `--no-ff` merges and tags releases (`vX.Y-mN`).
 - Required independent review for storage, identity, backup, network and deployment changes.
 - No secrets, private data, media or backup contents in Git. Pin known-good container versions for releases.
+- Pushes to `origin` (github.com/Oblivion97/Olympusmons-HomeServer) are manual only — on explicit
+  owner request; A0 never pushes autonomously and never force-pushes.
 - Keep a changelog and architecture decision records.

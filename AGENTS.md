@@ -55,3 +55,6 @@ start; other specialists activate when their milestone begins.
   (define → inspect → plan → implement → self-test → independent review → integrate → target-validate → human approval → document).
 - Architecture decisions are recorded in `docs/adr/`; integration status and approvals in [docs/STATUS.md](docs/STATUS.md).
 - How this team maps to subagent execution in the running harness: [agents/README.md](agents/README.md).
+- Branch model (ADR-0002, owner-confirmed): `main` is the primary branch — task work happens on
+  `task/<TASK-ID>` branches, A0 integrates approved work with `--no-ff` merges, releases are tagged;
+  specialists never commit to `main`. Pushes to `origin` are manual only, on explicit owner request.
