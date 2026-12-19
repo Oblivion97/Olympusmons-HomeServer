@@ -45,6 +45,7 @@ from typing import Iterator, List, Optional
 
 from .allocation import (
     AllocationSummary,
+    CapacityViolation,
     build_summary,
     validate_allocation,
 )
@@ -763,14 +764,40 @@ class StorageRegistry:
 
         Read inside a deferred transaction so a concurrent write cannot produce
         a torn (capacity/budget) combination.  Raises :class:`CapacityViolation`
-        only if the *persisted* data itself violates the invariant (e.g. a
-        legacy database written before the F1 fix) — API-written data can
-        never be in that state (findings F1/F6)."""
+        if the *persisted* data itself violates the invariant — which can only
+        happen for databases written outside the API (legacy/direct SQL).  In
+        that case the corruption is surfaced loudly, never hidden, and a
+        corrective write that restores the invariant is accepted (findings
+        F1/F6).
+
+        Quirk fix (SPR2-A2-03, SPR2-A8-01 backlog): a NULL persisted capacity
+        used to surface as ``TypeError`` (``int(None)`` inside the summary
+        build).  It now raises :class:`CapacityViolation` — never
+        ``TypeError`` — with a label consistent with the
+        ``target_allocation_inconsistent`` corruption semantics (F-5,
+        SPR2-A8-01): persisted allocations require known capacity, so a NULL
+        persisted capacity cannot back allocation state."""
         with self._read_tx() as conn:
             row = self._require_row(conn, volume_key)
             budgets = self._budgets_for(conn, int(row["id"]))
+            capacity = row["capacity_bytes"]
+            if capacity is None:
+                if budgets:
+                    raise CapacityViolation(
+                        f"volume {volume_key!r} has {len(budgets)} persisted "
+                        "allocation row(s) with NULL persisted capacity: "
+                        "persisted allocations require known capacity, so the "
+                        "stored data violates the registry invariant (possible "
+                        "corruption; refusing, fail closed — same semantics as "
+                        "the target_allocation_inconsistent label)"
+                    )
+                raise CapacityViolation(
+                    f"volume {volume_key!r} has NULL persisted capacity "
+                    "(unknown); an allocation summary requires known capacity "
+                    "— refusing, fail closed"
+                )
             return build_summary(
-                int(row["capacity_bytes"]),
+                int(capacity),
                 int(row["reserved_bytes"]),
                 budgets,
             )
