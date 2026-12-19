@@ -13,6 +13,9 @@ htmlcov/
 secrets/
 .env
 .env.*
+# Template exception: media/.env.example is the pinned-image record (no secrets; validator-checked)
+!media/.env.example
+!backup/.env.example
 
 # Node / admin-ui
 node_modules/
@@ -26,4 +29,6 @@ Thumbs.db
 # Local runtime state
 *.log
 tmp/
+# Evidence exception: machine-generated suite logs are project evidence (tests/README.md §3)
+!docs/evidence/*.log
 .worktrees/
