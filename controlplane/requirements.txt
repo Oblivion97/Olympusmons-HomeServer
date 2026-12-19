@@ -1,0 +1,37 @@
+# Olympus Mons control-plane web dependencies (SPR2-A0-01; ADR-0003 §5).
+#
+# Exact pins as resolved on the dev host (system Python 3.14.6, 2026-12-20).
+# Canonical install on an unrestricted host:
+#
+#     python -m pip install -r controlplane/requirements.txt
+#
+# Testing deviation (ADR-0003 §4): API tests run under the SYSTEM Python 3.14
+# ONLY — nothing is installed into the DSH bundled runtime, and the core
+# packages keep their dual-runtime guarantee. On the dev host used for
+# SPR2-A0-01 the session sandbox could not execute pip (pip's tempfile.mkdtemp
+# work directories are denied by the file sandbox), so the same versions were
+# fetched from the PyPI JSON API and unpacked into a workspace-local directory
+# (tmp/py314-deps, gitignored) used via PYTHONPATH. The pins below reproduce
+# that exact set with the canonical command above. See
+# docs/evidence/20261220-SPR2-A0-01-evidence-notes.md.
+
+# --- direct dependencies ---
+fastapi==0.168.3
+uvicorn==0.58.0
+httpx==0.29.0            # test-only (FastAPI TestClient)
+pydantic==2.14.4         # v2 models mirroring the published contracts
+
+# --- resolved transitive pins (lock-style, for reproducibility) ---
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+click==8.5.1
+h11==0.16.0
+httpcore==1.0.9
+idna==3.22
+opentelemetry-api==1.46.2
+pydantic-core==2.50.5
+starlette==1.11.2
+typing-extensions==4.16.0
+typing-inspection==0.4.5
