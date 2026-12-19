@@ -84,7 +84,7 @@ class PolicyBasedOrderingTests(unittest.TestCase):
         # The policy attaches to the admission policy unchanged.
         self.assertEqual(policy.order, reordered)
 
-    def test_order_accepts_and_normalizes_other_iterables(self):
+    def test_order_accepts_lists_and_normalizes_to_tuple(self):
         policy = WorkloadPriorityPolicy(order=list(DEFAULT_WORKLOAD_PRIORITY_ORDER))
         self.assertEqual(policy.order, DEFAULT_WORKLOAD_PRIORITY_ORDER)
         self.assertIsInstance(policy.order, tuple)
@@ -108,6 +108,48 @@ class PolicyBasedOrderingTests(unittest.TestCase):
     def test_rank_requires_a_workload_class(self):
         with self.assertRaises(TypeError):
             WorkloadPriorityPolicy().rank("maintenance")
+
+
+class WorkloadSequenceStrictnessTests(unittest.TestCase):
+    """SPR1-A8-06 LOW-1: ``order`` must be an ordered list/tuple.
+
+    A set (or any unordered iterable) would silently impose a
+    process-dependent priority order — hash randomization reorders str-based
+    enum members between processes, so priorities could change across service
+    restarts.  Unordered inputs are rejected with a clear error instead.
+    """
+
+    def test_set_order_is_rejected(self):
+        with self.assertRaises(AdmissionPolicyError) as ctx:
+            WorkloadPriorityPolicy(order=set(DEFAULT_WORKLOAD_PRIORITY_ORDER))
+        self.assertIn("list or tuple", str(ctx.exception))
+
+    def test_other_unordered_iterables_are_rejected(self):
+        bad_inputs = [
+            ("frozenset", frozenset(WorkloadClass)),
+            ("dict", dict.fromkeys(WorkloadClass)),
+            ("generator", (workload_class for workload_class in WorkloadClass)),
+        ]
+        for name, bad in bad_inputs:
+            with self.subTest(input=name):
+                with self.assertRaises(AdmissionPolicyError) as ctx:
+                    WorkloadPriorityPolicy(order=bad)
+                self.assertIn("list or tuple", str(ctx.exception))
+
+    def test_list_order_round_trips_to_tuple(self):
+        source_list = list(DEFAULT_WORKLOAD_PRIORITY_ORDER)
+        policy = WorkloadPriorityPolicy(order=source_list)
+        self.assertEqual(policy.order, DEFAULT_WORKLOAD_PRIORITY_ORDER)
+        self.assertIsInstance(policy.order, tuple)
+
+    def test_tuple_order_round_trips_identically(self):
+        policy = WorkloadPriorityPolicy(order=DEFAULT_WORKLOAD_PRIORITY_ORDER)
+        self.assertIs(policy.order, DEFAULT_WORKLOAD_PRIORITY_ORDER)
+
+    def test_repeated_construction_from_a_list_is_deterministic(self):
+        first = WorkloadPriorityPolicy(order=list(DEFAULT_WORKLOAD_PRIORITY_ORDER))
+        second = WorkloadPriorityPolicy(order=list(DEFAULT_WORKLOAD_PRIORITY_ORDER))
+        self.assertEqual(first.order, second.order)
 
 
 class SortWorkloadsTests(unittest.TestCase):

@@ -92,14 +92,24 @@ DEFAULT_WORKLOAD_PRIORITY_ORDER: Tuple[WorkloadClass, ...] = (
 class WorkloadPriorityPolicy:
     """§9.3 workload priority as data, with policy-based ordering.
 
-    ``order`` lists workload classes from most to least protected.  The
-    yield order under pressure is the reverse: the lowest-priority class
-    yields first.
+    ``order`` lists workload classes from most to least protected.  It must
+    be an **ordered sequence (list or tuple)**: sets and other unordered
+    iterables are rejected because their iteration order can differ between
+    processes (hash randomization), which would silently reorder priorities
+    across service restarts.  The yield order under pressure is the reverse
+    of ``order``: the lowest-priority class yields first.
     """
 
     order: Tuple[WorkloadClass, ...] = DEFAULT_WORKLOAD_PRIORITY_ORDER
 
     def __post_init__(self) -> None:
+        if not isinstance(self.order, (list, tuple)):
+            raise AdmissionPolicyError(
+                "workload priority order must be a list or tuple of "
+                "WorkloadClass members; unordered iterables (set, frozenset, "
+                "dict, generator, ...) are rejected because their iteration "
+                "order can differ between processes"
+            )
         order = tuple(self.order)
         object.__setattr__(self, "order", order)
         if not all(isinstance(w, WorkloadClass) for w in order):
