@@ -25,7 +25,13 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a7-reliability | SPR1-A7-01 → SPR1-A7-02 | `.worktrees/a7` | `task/SPR1-A7-01` → `task/SPR1-A7-02` | Both **INTEGRATED** (`7ce5b7e`, `b0585aa`); worktree idle |
 | a2-storage-2 | SPR2-A2-01 → SPR2-A2-02 | `.worktrees/a2` | `task/SPR2-A2-01` → `task/SPR2-A2-02` | Both **INTEGRATED**; worktree idle |
 | a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **INTEGRATED (`0cc0e67`); worktree idle** |
-| api-integration | SPR2-A0-01 | `.worktrees/api` | `task/SPR2-A0-01` | Control-plane HTTP API (read-only) — **complete; A8-03 review in progress in this worktree** |
+| api-integration | SPR2-A0-01 | `.worktrees/api` | `task/SPR2-A0-01` | Control-plane API — **INTEGRATED (`76a95e1`); worktree idle** |
+
+**Sprint 2 wave 1 — COMPLETE, tagged `v0.4-phase5-groundwork`.** Platform now spans 7 modules
+(storage, identity, monitoring, media, backup, admin-ui, controlplane) — 803 tests green
+(715 dual-runtime + 81 API + 7 evidence net), 14 A8 review gates. Remaining pre-deployment
+surface: UI wiring (consumes the API + reconciliation table), admin-UI carry-forwards,
+allocation_summary quirk. Then: deployment phase (Pi-gated).
 | a1-scout | SPR1-A1-02 | main worktree (report-only, no branch) | — | ARM64 image survey — **COMPLETE; report committed by A0; worktree idle** |
 | a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | Admission policy — **INTEGRATED into `main` (`7ce5b7e`); worktree idle** |
 
@@ -87,8 +93,8 @@ deployment phase** — recorded, never assumed during development. See
 | SPR1-A4-02 | A4 | [agents/briefs/SPR1-A4-02.md](../agents/briefs/SPR1-A4-02.md) | **Integrated** — merged `bb5a60c`; post-merge media 155/155 |
 | SPR1-A6-01 | A6 | [agents/briefs/SPR1-A6-01.md](../agents/briefs/SPR1-A6-01.md) | **Integrated** — merged `0cc0e67` (+7,881 lines, Svelte 5 scaffold); reviewer's live Python-vs-TS contract cross-check exact; 4 Low → Phase 5 API task carry-forward |
 | SPR1-A8-02-admin-ui | A8 | [docs/reviews/SPR1-A8-02-admin-ui.md](reviews/SPR1-A8-02-admin-ui.md) | **Completed — APPROVE** (8/8 checklist; build/test/check reproduced; drift probe proven; 4 Low non-blocking). NOTE: task-ID collision with the M2-era SPR1-A8-02 — report filed under disambiguated name; A0 governance: review task IDs must be unique going forward (LOW-4) |
-| SPR2-A0-01 | A0-delegated | [agents/briefs/SPR2-A0-01.md](../agents/briefs/SPR2-A0-01.md) | **Implementation complete — PASS** (81/81 tests system Python; route inventory machine-checked; CONTRACT.md Q1–Q13 reconciled: 5 answered, 2 amended, 7 deferred; pip-sandbox workaround documented) on `task/SPR2-A0-01` (3 commits); awaiting A8-03 |
-| SPR2-A8-03 | A8 | [agents/briefs/SPR2-A8-03.md](../agents/briefs/SPR2-A8-03.md) | In progress — review of SPR2-A0-01 (fresh instance, in `.worktrees/api`) |
+| SPR2-A0-01 | A0-delegated | [agents/briefs/SPR2-A0-01.md](../agents/briefs/SPR2-A0-01.md) | **Integrated** — merged `76a95e1` (+3,299 lines); post-merge controlplane 81/81; pip-workaround accepted (canonical install = Pi deployment condition) |
+| SPR2-A8-03 | A8 | [agents/briefs/SPR2-A8-03.md](../agents/briefs/SPR2-A8-03.md) | **Completed — APPROVE** (9/9 checklist; 78-check probe script incl. SHA-256 no-write proof and OpenAPI enumeration; 1 Low folded at integration); report: [docs/reviews/SPR2-A8-03.md](reviews/SPR2-A8-03.md) |
 | SPR2-A2-01 | A2 | [agents/briefs/SPR2-A2-01.md](../agents/briefs/SPR2-A2-01.md) | **Integrated** — merged `680889d` (+6,691 lines); post-merge storage 302/302 both runtimes; pointer fix SPR1-A9-03 merged after (`28bcd99`) |
 | SPR2-A8-01 | A8 | [agents/briefs/SPR2-A8-01.md](../agents/briefs/SPR2-A8-01.md) | **Completed — APPROVE-WITH-CHANGES** (0 Critical/High; 2 Medium F-1/F-2 + 5 Low; 57/57 probes; BLOCKER/RESOLVABLE adjudicated faithful); report: [docs/reviews/SPR2-A8-01.md](reviews/SPR2-A8-01.md) |
 | SPR1-A9-03 | A9 | (micro: tests/README pointer fix) | **Integrated** — merged `28bcd99` (immediately after SPR2-A2-01 per ordering note) |
