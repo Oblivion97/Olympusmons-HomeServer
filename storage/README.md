@@ -33,11 +33,16 @@ Stack: Python ≥ 3.11 (API surface), standard library only (ADR-0001).
 3. Every guard decision fails closed: absent mount, unknown identity, identity
    mismatch, or unusable probe ⇒ **refuse the write**. There is no fallback to
    the root filesystem, ever (ARCHITECTURE §11.2).
-4. `sum(Media, Backup budgets) + reserve ≤ capacity` is enforced by the registry
-   before every allocation write; unknown capacity refuses all budget changes.
+4. `sum(Media, Backup budgets) + reserve ≤ capacity` is enforced **atomically
+   inside one write transaction** (`BEGIN IMMEDIATE`): concurrent writers
+   serialize before they can observe state, so a violating combination can
+   never be committed (review finding F1). Unknown capacity refuses all budget
+   changes.
 5. The registry refuses to record a volume without a stable identity
-   (classification `unknown`) and refuses the root filesystem (anything currently
-   mounted at `/`).
+   (classification `unknown`), refuses the root filesystem (anything currently
+   mounted at `/`), and refuses **any volume whose mount state could not be
+   observed** (e.g. the `blkid` fallback — such a volume cannot be proven NOT
+   to be the root filesystem; review finding F3).
 
 ---
 
@@ -47,8 +52,10 @@ Stack: Python ≥ 3.11 (API surface), standard library only (ADR-0001).
 
 * `stable_key` priority: **filesystem UUID** (`fs:<normalized>`) → **partition UUID**
   (`part:<normalized>`) → **serial** (`hw:<normalized>`) → **WWN** (`hw:<normalized>`).
-* Tokens are normalized (lowercase, separators/prefixes like `uuid=`/`0x` dropped)
-  so the same hardware always yields the same key across tools and boots.
+* Tokens are normalized (lowercase, separators dropped, known prefixes like
+  `uuid=`/`wwn=`/`0x` stripped **iteratively** so `wwn=0x…` and bare `0x…` forms
+  of the same WWN yield one canonical key — finding F7), so the same hardware
+  always yields the same key across tools and boots.
 * `fstype`, `label`, `device_hint` are descriptive/runtime-only; they never enter
   the key. A volume with no stable component yields `stable_key = None` and is
   classified `unknown` — it is never registered or guessed.
@@ -96,6 +103,12 @@ scan = classify_scan(result.volumes, registry)           # vs StorageRegistry
 
 * A volume mounting at `/` is flagged (`mounts_root`); `record_discovery` refuses it:
   the root filesystem is system storage, not managed bulk storage.
+* **Mount observability (`mount_observed`, finding F3):** `True` only for the
+  `lsblk` path (mount state observable). The `blkid` fallback sets `False` — it
+  cannot observe mounts, so such a volume cannot be proven NOT to be the root
+  filesystem. `record_discovery` refuses any volume with `mount_observed=False`:
+  degraded scans stay discovery-only (visible for classification), and
+  registration requires a proper `lsblk` scan.
 
 ---
 
@@ -191,13 +204,36 @@ registry.transition(key, "mark_unavailable", actor="monitor", note="drive not se
 
 registry.set_reserve(key, 20_000_000_000, actor="admin")
 registry.set_allocation(key, "media", 800_000_000_000, actor="admin")
-registry.set_allocation(key, "backup", 600_000_000_000, actor="admin")   # → CapacityViolation
+registry.set_allocation(key, "backup", 1_200_000_000_000, actor="admin")
+# → CapacityViolation: 800 GB + 1200 GB = 2000 GB > usable 1980.4 GB (F5-corrected example)
 summary = registry.allocation_summary(key)          # AllocationSummary (immutable)
 
 registry.expected_identity_for("/srv/media")        # VolumeIdentity for the mount guard
 registry.find_by_key(key) / registry.find_by_mount("/srv/media") / registry.list_volumes()
 registry.events(volume_id=record.id, category="lifecycle")
 ```
+
+### Contract notes (findings F1/F6 — SPR1-A2-02)
+
+* **Atomic invariant (F1):** every mutation (`record_discovery`, `transition`,
+  `set_allocation`, `set_reserve`, `set_capacity`, `record_event`) runs inside
+  one `BEGIN IMMEDIATE` transaction with a 5 s `busy_timeout`; the
+  sum-of-budgets check and the write are serialized on the write lock. Two
+  concurrent writers therefore cannot both commit: the second validates against
+  the first writer's committed state and is refused (`CapacityViolation`). A
+  violating state can never be persisted through the API.
+* **`allocation_summary()` never raises on API-persisted data (F1):** it reads
+  inside a deferred (snapshot) transaction. It raises `CapacityViolation` only
+  if the *persisted* data itself violates the invariant — which can only happen
+  for databases written outside the API (legacy/direct SQL). In that case the
+  corruption is surfaced loudly, never hidden, and a corrective write that
+  restores the invariant is accepted.
+* **Post-commit return values (F6):** `set_allocation()` and `set_reserve()`
+  return the `AllocationSummary` built from the same write transaction, i.e.
+  the state **just committed**. It always equals a fresh authoritative
+  `allocation_summary()` read. Callers may rely on the returned summary without
+  re-reading. If the write is refused, nothing is persisted and no summary is
+  returned.
 
 ---
 
@@ -343,10 +379,14 @@ class CommandRunner(ABC):
 python -m unittest discover -s tests/storage -v
 ```
 
-* 164 unit tests, fixtures only (string fixtures shaped like real `lsblk`/`blkid`/
-  `findmnt` output; no real devices, no real disks).
+* 179 unit tests, fixtures only (string fixtures shaped like real `lsblk`/`blkid`/
+  `findmnt` output; no real devices, no real disks). Includes the SPR1-A2-02
+  regression tests for review findings F1–F7 (class `RemediationRegressions` and
+  the F7/F3 parser tests).
 * Registry test databases are created under `tmp/spr1-a2-01-tests/` (gitignored,
-  `*.sqlite3`/`*.db` excluded) or the OS temp dir, and are deleted in `tearDown`.
+  `*.sqlite3`/`*.db` excluded) or the OS temp dir, and are deleted in `tearDown`
+  (explicitly closed connections; a cleanup failure raises rather than being
+  silently swallowed — finding F4).
 * Suite must pass under **both** dev runtimes (system Python 3.14.6 and the DSH
   bundled Python 3.12.14). API surface is ≤ 3.11 per ADR-0001 (the Pi's expected
   3.13 interpreter is unverified — SPR0 finding §8.3).
