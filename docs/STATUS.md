@@ -26,7 +26,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a2-storage-2 | SPR2-A2-01 → SPR2-A2-02 | `.worktrees/a2` | `task/SPR2-A2-01` → `task/SPR2-A2-02` | Both **INTEGRATED**; worktree idle |
 | a2-storage-3 | SPR2-A2-03 | `.worktrees/a2b` | `task/SPR2-A2-03` | Inventory model + quirk fix — **complete; A8-05 review in progress in this worktree** |
 | a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **INTEGRATED (`0cc0e67`); worktree idle** |
-| api-integration | SPR2-A0-01 → SPR2-A0-02 | `.worktrees/api` → `.worktrees/plat` | `task/SPR2-A0-01` → `task/SPR2-A0-02` | API integrated (`76a95e1`); **platform group complete — A8-04 review in progress** |
+| api-integration | SPR2-A0-01 → SPR2-A0-02(+r1) | `.worktrees/api` → `.worktrees/plat` | `task/SPR2-A0-01` → `task/SPR2-A0-02` | API integrated (`76a95e1`); **platform remediation running (ADR-0004 unix-socket exposure + validator parsing)** |
 
 **Sprint 2 wave 1 — COMPLETE, tagged `v0.4-phase5-groundwork`.** Platform now spans 7 modules
 (storage, identity, monitoring, media, backup, admin-ui, controlplane) — 803 tests green
@@ -98,8 +98,9 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A6-02 | A6 | [agents/briefs/SPR2-A6-02.md](../agents/briefs/SPR2-A6-02.md) | In progress — UI wiring to live API + admin-UI carry-forwards (worktree `.worktrees/a6b`, branch `task/SPR2-A6-02`) |
 | SPR2-A2-03 | A2 | [agents/briefs/SPR2-A2-03.md](../agents/briefs/SPR2-A2-03.md) | **Implementation complete — PASS** (377/377 both runtimes; quirk fixed red-first; identity_mismatch gate proven; controlplane re-run owed at integration — environmental) on `task/SPR2-A2-03` (6 commits); awaiting A8-05 |
 | SPR2-A8-05 | A8 | [agents/briefs/SPR2-A8-05.md](../agents/briefs/SPR2-A8-05.md) | In progress — review of SPR2-A2-03 (fresh instance, in `.worktrees/a2b`) |
-| SPR2-A0-02 | A0-delegated | [agents/briefs/SPR2-A0-02.md](../agents/briefs/SPR2-A0-02.md) | **Implementation complete — PASS** (52/52 tests; 11 mutation probes rejected; Caddy digest re-verified — survey labeling error found and corrected) on `task/SPR2-A0-02` (3 commits); awaiting A8-04 |
-| SPR2-A8-04 | A8 | [agents/briefs/SPR2-A8-04.md](../agents/briefs/SPR2-A8-04.md) | In progress — review of SPR2-A0-02 (fresh instance, in `.worktrees/plat`) |
+| SPR2-A0-02 | A0-delegated | [agents/briefs/SPR2-A0-02.md](../agents/briefs/SPR2-A0-02.md) | **REJECTED by review (F-1 HIGH: upstream contract + port collision) — remediation dispatched on the same task branch per ADR-0004** |
+| SPR2-A8-04 | A8 | [agents/briefs/SPR2-A8-04.md](../agents/briefs/SPR2-A8-04.md) | **Completed — REJECT (1 HIGH F-1 upstream contract; 1 Medium F-2 validator comment-blindness; 3 Low); re-review limited to F-1+F-2**; report: [docs/reviews/SPR2-A8-04.md](reviews/SPR2-A8-04.md) |
+| SPR2-A0-03 | A0-delegated | (remediation of SPR2-A0-02, same branch `task/SPR2-A0-02`) | In progress — unix-socket exposure per ADR-0004 + validator active-line parsing |
 | SPR2-A8-03 | A8 | [agents/briefs/SPR2-A8-03.md](../agents/briefs/SPR2-A8-03.md) | **Completed — APPROVE** (9/9 checklist; 78-check probe script incl. SHA-256 no-write proof and OpenAPI enumeration; 1 Low folded at integration); report: [docs/reviews/SPR2-A8-03.md](reviews/SPR2-A8-03.md) |
 | SPR2-A2-01 | A2 | [agents/briefs/SPR2-A2-01.md](../agents/briefs/SPR2-A2-01.md) | **Integrated** — merged `680889d` (+6,691 lines); post-merge storage 302/302 both runtimes; pointer fix SPR1-A9-03 merged after (`28bcd99`) |
 | SPR2-A8-01 | A8 | [agents/briefs/SPR2-A8-01.md](../agents/briefs/SPR2-A8-01.md) | **Completed — APPROVE-WITH-CHANGES** (0 Critical/High; 2 Medium F-1/F-2 + 5 Low; 57/57 probes; BLOCKER/RESOLVABLE adjudicated faithful); report: [docs/reviews/SPR2-A8-01.md](reviews/SPR2-A8-01.md) |
