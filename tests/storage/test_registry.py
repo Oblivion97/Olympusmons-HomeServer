@@ -12,8 +12,11 @@ import json
 import posixpath
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 import uuid
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -71,7 +74,7 @@ def make_test_db_path(prefix="registry"):
         return Path(tempfile.gettempdir()) / f"olympus-{prefix}-{token}.sqlite3"
 
 
-def make_media_volume(path="/dev/sdb1", fs_uuid="aaaa-1111-bbbb-2222"):
+def make_media_volume(path="/dev/sdb1", fs_uuid="aaaa-1111-bbbb-2222", mount_observed=True):
     """Build a DiscoveredVolume like one parsed from the fixture above."""
     return DiscoveredVolume(
         identity=VolumeIdentity(
@@ -89,6 +92,7 @@ def make_media_volume(path="/dev/sdb1", fs_uuid="aaaa-1111-bbbb-2222"):
         label="media-drive",
         mount_points=(),
         mounts_root=False,
+        mount_observed=mount_observed,
         source="lsblk",
     )
 
@@ -98,12 +102,31 @@ class RegistryTestBase(unittest.TestCase):
         self.db_path = make_test_db_path(prefix="registry")
         self.registry = StorageRegistry(self.db_path)
 
-    def tearDown(self):
+    def _cleanup_db_files(self, db_path=None):
+        """Remove a DB and its SQLite side files.
+
+        Fails loudly (raises) if a file cannot be removed — cleanup failures
+        are never silently swallowed (finding F4).
+        """
+        target = Path(str(db_path if db_path is not None else self.db_path))
         for suffix in ("", "-journal", "-wal", "-shm"):
-            try:
-                Path(str(self.db_path) + suffix).unlink()
-            except OSError:
-                pass
+            path = Path(str(target) + suffix)
+            if not path.exists():
+                continue
+            last_error = None
+            for _attempt in range(3):  # tolerate transient Windows AV locks
+                try:
+                    path.unlink()
+                    last_error = None
+                    break
+                except OSError as exc:
+                    last_error = exc
+                    time.sleep(0.05)
+            if last_error is not None:
+                raise last_error
+
+    def tearDown(self):
+        self._cleanup_db_files()
 
     def register_media_volume(self, actor="test-admin"):
         record, created = self.registry.record_discovery(make_media_volume(), actor=actor)
@@ -113,12 +136,12 @@ class RegistryTestBase(unittest.TestCase):
 
 class SchemaTests(RegistryTestBase):
     def test_schema_version_is_one(self):
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn:  # F4: explicit close
             row = conn.execute("SELECT version FROM schema_version").fetchone()
         self.assertEqual(row[0], SCHEMA_VERSION)
 
     def test_tables_and_constraints_exist(self):
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn:  # F4: explicit close
             tables = {
                 row[0]
                 for row in conn.execute(
@@ -135,22 +158,23 @@ class SchemaTests(RegistryTestBase):
         # Simulate a foreign/older schema by replacing the version row with
         # version 2 (the CHECK constraint is part of the v1 DDL, so rebuild
         # the table without it to emulate a foreign schema).
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn:  # F4: explicit close
             conn.execute("DROP TABLE schema_version")
             conn.execute(
                 "CREATE TABLE schema_version "
                 "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
             )
             conn.execute("INSERT INTO schema_version VALUES (2, 'old')")
+            conn.commit()
         with self.assertRaises(SchemaError):
             StorageRegistry(self.db_path)
         # the DB must not have been modified by the failed open
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn:  # F4: explicit close
             row = conn.execute("SELECT version FROM schema_version").fetchone()
         self.assertEqual(row[0], 2)
 
     def test_state_check_constraint_enforced(self):
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn:  # F4: explicit close
             with self.assertRaises(sqlite3.IntegrityError):
                 conn.execute(
                     "INSERT INTO volumes (volume_key, state, created_at, updated_at)"
@@ -160,7 +184,7 @@ class SchemaTests(RegistryTestBase):
     def test_fs_uuid_is_unique_across_volumes(self):
         """Brief criterion 3: unique fs_uuid (DB-level backstop)."""
         record = self.register_media_volume()
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn:  # F4: explicit close
             with self.assertRaises(sqlite3.IntegrityError):
                 conn.execute(
                     "INSERT INTO volumes (volume_key, fs_uuid, state, created_at, updated_at)"
@@ -210,6 +234,7 @@ class DiscoveryRecordingTests(RegistryTestBase):
             identity=VolumeIdentity(fstype="ext4", device_hint="/dev/sdz9"),
             device_path="/dev/sdz9",
             fstype="ext4",
+            mount_observed=True,
         )
         with self.assertRaises(ValidationError):
             self.registry.record_discovery(ghost, actor="scan-job")
@@ -224,6 +249,7 @@ class DiscoveryRecordingTests(RegistryTestBase):
             fstype="ext4",
             mount_points=("/",),
             mounts_root=True,
+            mount_observed=True,
         )
         with self.assertRaises(ValidationError) as ctx:
             self.registry.record_discovery(root_mounted, actor="scan-job")
@@ -528,6 +554,255 @@ class DiscoveryRegistryIntegrationTests(RegistryTestBase):
         self.assertEqual(
             len(self.registry.list_volumes(state="unregistered")), 2
         )
+
+
+def _registered_key(registry, capacity):
+    """Record → request → approve one volume and return its stable key."""
+    record, _ = registry.record_discovery(make_media_volume(), actor="test-admin")
+    registry.transition(record.volume_key, "request_registration", actor="admin")
+    registry.transition(
+        record.volume_key,
+        "approve",
+        actor="admin",
+        mount_point="/srv/media",
+        capacity_bytes=capacity,
+    )
+    return record.volume_key
+
+
+class RemediationRegressions(RegistryTestBase):
+    """Regression tests for review findings F1–F6 (SPR1-A8-01 §6).
+
+    Each test is written so it FAILS (error or assertion) against the
+    pre-fix code on ``develop`` (merge dfc135a) and passes after the fix.
+    """
+
+    # ------------------------------------------------------------------ F1
+
+    def test_f1_concurrent_writers_cannot_persist_violating_budgets(self):
+        """F1: two racing writers must serialize; sum-of-budgets never persists
+        violated.  The patched ``_budgets_for`` forces maximal interleaving on
+        pre-fix code (validation runs outside the write transaction there,
+        ``conn.in_transaction`` is False), reproducing the review's probe P4.
+        """
+        key = _registered_key(self.registry, capacity=1000)
+        barrier = threading.Barrier(2)
+        outcomes = {}
+        original = StorageRegistry._budgets_for
+        race_active = {"on": False}
+        engaged = threading.local()
+
+        def patched(registry_self, conn, volume_id):
+            # Engage at most once per thread: pre-fix code calls _budgets_for
+            # both for validation (outside any transaction) and again inside
+            # the stale-summary second connection.
+            if race_active["on"] and not conn.in_transaction:
+                if not getattr(engaged, "armed", False):
+                    engaged.armed = True
+                    barrier.wait(timeout=10)
+            return original(registry_self, conn, volume_id)
+
+        def writer(domain):
+            try:
+                self.registry.set_allocation(key, domain, 600, actor="writer")
+                outcomes[domain] = "accepted"
+            except CapacityViolation:
+                outcomes[domain] = "refused"
+            except sqlite3.OperationalError as exc:  # pre-fix signature: lock clash
+                outcomes[domain] = f"locked: {exc}"
+
+        StorageRegistry._budgets_for = patched
+        threads = [
+            threading.Thread(target=writer, args=(domain,))
+            for domain in (DOMAIN_MEDIA, DOMAIN_BACKUP)
+        ]
+        try:
+            race_active["on"] = True
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=15)
+        finally:
+            StorageRegistry._budgets_for = original
+            race_active["on"] = False
+
+        self.assertFalse(any(t.is_alive() for t in threads), "writer threads hung")
+        # Post-fix invariant: exactly one writer accepted; the other was
+        # refused with CapacityViolation. Pre-fix outcomes fail this assertion
+        # (either both accepted, or one died with a lock error).
+        statuses = sorted(outcomes.values())
+        self.assertEqual(statuses, ["accepted", "refused"], outcomes)
+        # The persisted state must satisfy the invariant.
+        budgets = self.registry.get_allocations(key)
+        self.assertLessEqual(sum(budgets.values()), 1000)
+        # Reads must never raise on persisted data.
+        summary = self.registry.allocation_summary(key)
+        self.assertEqual(summary.total_budget, sum(budgets.values()))
+
+    def test_f1_corrective_write_restores_invariant_after_simulated_legacy_state(self):
+        """F1 supporting: after a (simulated, pre-fix-era) violating persisted
+        state, a corrective write that restores the invariant must succeed and
+        return a valid summary."""
+        key = _registered_key(self.registry, capacity=1000)
+        volume_id = self.registry.find_by_key(key).id
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            conn.execute(
+                "INSERT INTO allocations (volume_id, domain, budget_bytes, created_at,"
+                " updated_at) VALUES (?, 'media', 600, 'x', 'x')",
+                (volume_id,),
+            )
+            conn.execute(
+                "INSERT INTO allocations (volume_id, domain, budget_bytes, created_at,"
+                " updated_at) VALUES (?, 'backup', 600, 'x', 'x')",
+                (volume_id,),
+            )
+            conn.commit()
+        # The corrupt state is surfaced loudly, never hidden.
+        with self.assertRaises(CapacityViolation):
+            self.registry.allocation_summary(key)
+        # A corrective write that restores the invariant commits.
+        summary = self.registry.set_allocation(key, DOMAIN_MEDIA, 400, actor="admin")
+        self.assertEqual(summary.total_budget, 1000)
+        fresh = self.registry.allocation_summary(key)
+        self.assertEqual(fresh.total_budget, 1000)
+
+    # ------------------------------------------------------------------ F2
+
+    def _tables(self, path):
+        with closing(sqlite3.connect(str(path))) as conn:
+            return sorted(
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            )
+
+    def test_f2_refused_foreign_db_is_never_modified(self):
+        """F2: a truly foreign DB (unrelated table, no version stamp) must be
+        refused WITHOUT the v1 DDL touching it."""
+        path = make_test_db_path(prefix="foreign")
+        self.addCleanup(self._cleanup_db_files, path)  # F4: clean auxiliary DB too
+        with closing(sqlite3.connect(str(path))) as conn:
+            conn.execute("CREATE TABLE user_notes (id INTEGER PRIMARY KEY, note TEXT)")
+            conn.execute("INSERT INTO user_notes VALUES (1, 'keep me')")
+            conn.commit()
+        before = self._tables(path)
+        self.assertEqual(before, ["user_notes"])
+        with self.assertRaises(SchemaError):
+            StorageRegistry(path)
+        self.assertEqual(self._tables(path), before)
+        with closing(sqlite3.connect(str(path))) as conn:
+            self.assertEqual(
+                conn.execute("SELECT note FROM user_notes WHERE id = 1").fetchone()[0],
+                "keep me",
+            )
+
+    def test_f2_refused_wrong_version_db_is_never_modified(self):
+        """F2: a DB stamped with a foreign version must not gain empty v1
+        tables from a refused open."""
+        path = make_test_db_path(prefix="wrongver")
+        self.addCleanup(self._cleanup_db_files, path)  # F4: clean auxiliary DB too
+        with closing(sqlite3.connect(str(path))) as conn:
+            conn.execute(
+                "CREATE TABLE schema_version "
+                "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+            )
+            conn.execute("INSERT INTO schema_version VALUES (2, 'old')")
+            conn.commit()
+        before = self._tables(path)
+        self.assertEqual(before, ["schema_version"])
+        with self.assertRaises(SchemaError):
+            StorageRegistry(path)
+        self.assertEqual(self._tables(path), before)
+
+    def test_f2_non_database_file_refused_without_modification(self):
+        """F2: a non-SQLite file must raise SchemaError and stay byte-identical."""
+        path = make_test_db_path(prefix="notdb")
+        self.addCleanup(self._cleanup_db_files, path)  # F4: clean auxiliary file too
+        path.write_text("this is not a sqlite database", encoding="utf-8")
+        before = path.read_text(encoding="utf-8")
+        with self.assertRaises(SchemaError):
+            StorageRegistry(path)
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    # ------------------------------------------------------------------ F3
+
+    def test_f3_blkid_fallback_root_partition_cannot_be_recorded(self):
+        """F3: when mount state is unobservable (blkid fallback), the volume
+        cannot be proven NOT to be the root filesystem — recording, and hence
+        registration/approval, is refused."""
+        root_via_fallback = DiscoveredVolume(
+            identity=VolumeIdentity(
+                fs_uuid="rootfs-uuid-0001",
+                partition_uuid="cafe0001-02",
+                serial="ROOTSERIAL",
+                wwn=None,
+                fstype="ext4",
+                device_hint="/dev/nvme0n1p2",
+            ),
+            device_path="/dev/nvme0n1p2",
+            size_bytes=124520939520,
+            fstype="ext4",
+            mount_points=(),
+            mounts_root=False,  # meaningless on the fallback path
+            mount_observed=False,
+            source="blkid",
+        )
+        with self.assertRaises(ValidationError) as ctx:
+            self.registry.record_discovery(root_via_fallback, actor="scan-job")
+        message = str(ctx.exception).lower()
+        self.assertIn("unobservable", message)
+        self.assertIn("root", message)
+        # Nothing recorded → nothing can ever be approved.
+        self.assertEqual(self.registry.list_volumes(), [])
+
+    def test_f3_any_volume_with_unobservable_mount_state_is_refused(self):
+        """F3: the refusal is about observability, not just the root device."""
+        vol = make_media_volume(mount_observed=False)
+        with self.assertRaises(ValidationError) as ctx:
+            self.registry.record_discovery(vol, actor="scan-job")
+        self.assertIn("unobservable", str(ctx.exception).lower())
+        self.assertEqual(self.registry.list_volumes(), [])
+
+    # ------------------------------------------------------------------ F4
+
+    def test_f4_no_db_files_left_behind_after_cleanup(self):
+        """F4: DB and side files are actually removed by cleanup (loud on
+        failure); the README's 'deleted in tearDown' claim becomes true on
+        Windows."""
+        record = self.register_media_volume()
+        self.registry.transition(record.volume_key, "request_registration", actor="admin")
+        self.registry.transition(
+            record.volume_key, "approve", actor="admin", mount_point="/srv/media",
+            capacity_bytes=1000,
+        )
+        self._cleanup_db_files()
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            self.assertFalse(
+                Path(str(self.db_path) + suffix).exists(),
+                f"leftover file: {self.db_path}{suffix}",
+            )
+
+    # ------------------------------------------------------------------ F6
+
+    def test_f6_set_allocation_returns_post_commit_summary(self):
+        """F6: the returned summary reflects the write just committed, and
+        equals a fresh authoritative read."""
+        key = _registered_key(self.registry, capacity=1000)
+        first = self.registry.set_allocation(key, DOMAIN_MEDIA, 500, actor="admin")
+        self.assertEqual(first.media_budget, 500)
+        second = self.registry.set_allocation(key, DOMAIN_MEDIA, 200, actor="admin")
+        self.assertEqual(second.media_budget, 200)  # pre-fix: stale 500
+        self.assertEqual(second.total_budget, 200)
+        fresh = self.registry.allocation_summary(key)
+        self.assertEqual(second, fresh)
+
+    def test_f6_set_reserve_returns_post_commit_summary(self):
+        key = _registered_key(self.registry, capacity=1000)
+        summary = self.registry.set_reserve(key, 100, actor="admin")
+        self.assertEqual(summary.reserved_bytes, 100)
+        self.assertEqual(summary.usable_bytes, 900)
+        self.assertEqual(summary, self.registry.allocation_summary(key))
 
 
 if __name__ == "__main__":  # pragma: no cover
