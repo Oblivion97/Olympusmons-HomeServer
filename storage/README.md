@@ -119,6 +119,25 @@ gitignored). Schema version is stamped in `schema_version` and checked on every
 open: a mismatch raises `SchemaError` (migrations are a serialized surface — one A2
 task at a time; no silent migration).
 
+**Registry-open contract (findings N1/N2, SPR1-A2-03).** Every refused open raises
+`SchemaError` (a `RegistryError`) with **zero writes** — the database is left
+byte-identical and repeated opens stay stable:
+
+* a database stamped with a different version;
+* a database containing **any non-registry table — registry databases are
+  dedicated, with or without a v1 stamp** (finding N2);
+* a database whose registry-named tables do not match the v1 column sets: a
+  foreign table that merely *names* itself `volumes`/`allocations`/`audit_events`/
+  `schema_version` is never adopted — the column set is verified against the DDL
+  before any recovery DDL runs (finding N1);
+* a file that is not a readable SQLite database.
+
+Only an empty database, or an interrupted v1 init whose existing tables all match
+the v1 shapes, receives the recovery DDL — which runs atomically inside one
+transaction: any `sqlite3.Error` during recovery becomes `SchemaError` and the
+transaction is rolled back, so partial schema state can never persist and refused
+opens can never loop (finding N1).
+
 ```sql
 CREATE TABLE schema_version (
     version    INTEGER NOT NULL PRIMARY KEY CHECK (version = 1),
@@ -379,10 +398,11 @@ class CommandRunner(ABC):
 python -m unittest discover -s tests/storage -v
 ```
 
-* 179 unit tests, fixtures only (string fixtures shaped like real `lsblk`/`blkid`/
+* 183 unit tests, fixtures only (string fixtures shaped like real `lsblk`/`blkid`/
   `findmnt` output; no real devices, no real disks). Includes the SPR1-A2-02
   regression tests for review findings F1–F7 (class `RemediationRegressions` and
-  the F7/F3 parser tests).
+  the F7/F3 parser tests) and the SPR1-A2-03 regression tests for re-review
+  findings N1/N2 (class `ReReviewRegressions`).
 * Registry test databases are created under `tmp/spr1-a2-01-tests/` (gitignored,
   `*.sqlite3`/`*.db` excluded) or the OS temp dir, and are deleted in `tearDown`
   (explicitly closed connections; a cleanup failure raises rather than being
