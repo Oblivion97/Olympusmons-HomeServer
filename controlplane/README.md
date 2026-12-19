@@ -50,7 +50,11 @@ Fail-closed rules (all structured, never a stack trace):
 * missing env var → 503 `unavailable` ("not configured");
 * missing file or directory path → 503 `unavailable` (message names the path);
 * **zero-byte file → 503 `unavailable` ("uninitialized")** — the read-only API
-  never creates or initializes a database (the registries' constructors would);
+  never creates or initializes a database (the registries' constructors would
+  for a zero-byte file; SPR2-A8-03 LOW-1 precision: a NON-zero-byte file with
+  no tables still gets the schema created by the constructor during a plain
+  GET — package-documented recovery behavior, no user data at risk, but the
+  API does not prevent it);
 * garbage file / foreign tables / foreign shapes / wrong schema version →
   503 `schema_error` (the packages' documented zero-write open contract);
 * unknown volume key → 404 `unknown_volume` (registry exception mapped).
