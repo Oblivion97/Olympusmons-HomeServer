@@ -1,10 +1,11 @@
-# Olympus Mons — Storage Foundation (SPR1-A2-01, extended by SPR2-A2-01)
+# Olympus Mons — Storage Foundation (SPR1-A2-01, extended by SPR2-A2-01, SPR2-A2-03)
 
 Owner: **A2 Platform & Storage Engineer** · Milestones: **M2 storage foundation**,
 **M4 safe storage operations — dependency registry + safe eject + migration preflight**
-(DEVELOPMENT_PLAN §9, software track)
-Briefs: `agents/briefs/SPR1-A2-01.md`, `agents/briefs/SPR2-A2-01.md` · Architecture:
-`docs/OLYMPUS_MONs_ARCHITECTURE.md` §7, §11.2, §20
+(DEVELOPMENT_PLAN §9, software track), **M3/M4 Storage Explorer groundwork — file-to-drive
+inventory** (DEVELOPMENT_PLAN §8, software track)
+Briefs: `agents/briefs/SPR1-A2-01.md`, `agents/briefs/SPR2-A2-01.md`, `agents/briefs/SPR2-A2-03.md` ·
+Architecture: `docs/OLYMPUS_MONs_ARCHITECTURE.md` §7, §11.2, §20
 Stack: Python ≥ 3.11 (API surface), standard library only (ADR-0001).
 
 > **Status:** the logic and its contracts are implemented and unit-tested host-agnostically.
@@ -29,6 +30,7 @@ Stack: Python ≥ 3.11 (API surface), standard library only (ADR-0001).
 | `dependencies.py` *(SPR2-A2-01)* | Dependency registry (§7.9) on its OWN dedicated SQLite DB | `DependencyRegistry`, `DependencyRecord` |
 | `eject.py` *(SPR2-A2-01)* | Safe-eject coordinator: request → scan → classify → decide → authorize | `EjectCoordinator`, `EjectAuthorization` |
 | `migration.py` *(SPR2-A2-01)* | Migration preflight: capacity/identity/plan + approval-token source deletion | `MigrationPreflight`, `MigrationPlan`, `SourceDeletionAction` |
+| `inventory.py` *(SPR2-A2-03)* | File-to-drive inventory (§7.6/§7.7) on its OWN dedicated SQLite DB + pure scan reconciliation | `FileInventory`, `FileRecord`, `reconcile_scan`, `LocateResult` |
 
 **Safety invariants enforced by design:**
 
@@ -61,6 +63,15 @@ Stack: Python ≥ 3.11 (API surface), standard library only (ADR-0001).
    authorization and the source-deletion action are DATA objects. No unmount,
    flush, copy or delete capability ships in this package — execution belongs
    to future, separately gated host services (R3 remains human-only).
+9. *(SPR2-A2-03)* The file inventory never infers physical location from a
+   pathname alone (§7.6): `locate()` answers the file-to-drive question only
+   after the expected volume identity (volume_key + filesystem UUID) is
+   verified against the identity evidence recorded at scan time, and a
+   same-path/different-volume situation is reported as an explicit
+   `identity_mismatch` — with the claiming identities — never a guess
+   (DEVELOPMENT_PLAN §8 gate). Scan listings are consumed as DATA; no
+   filesystem walking ships in this package (the walker is a Pi-gated host
+   service, like the backup-policy pattern).
 
 ---
 
@@ -271,6 +282,20 @@ registry.events(volume_id=record.id, category="lifecycle")
   `allocation_summary()` read. Callers may rely on the returned summary without
   re-reading. If the write is refused, nothing is persisted and no summary is
   returned.
+* **`allocation_summary()` with NULL persisted capacity raises
+  `CapacityViolation`, never `TypeError` (SPR2-A2-03, SPR2-A8-01 backlog
+  quirk):** pre-fix, a NULL persisted capacity surfaced as `TypeError`
+  (`int(None)` inside the summary build) — flagged by SPR2-A8-01 and worked
+  around in SPR2-A2-02. Post-fix the read fails closed with a label consistent
+  with the `target_allocation_inconsistent` corruption semantics (F-5): a
+  persisted allocation row behind a NULL capacity means "persisted allocations
+  require known capacity" is violated — the stored data may be corrupt, the
+  violation is surfaced loudly (the message names the volume, the row count
+  and the invariant), and a corrective write that restores the invariant is
+  accepted. A NULL capacity with zero allocation rows also refuses (an
+  `AllocationSummary` cannot represent unknown capacity) with a plain
+  "unknown capacity" message. Regression-tested red-first in
+  `tests/storage/test_registry.py` (`BacklogQuirkRegressions`).
 
 ---
 
@@ -593,7 +618,7 @@ coordinator = EjectCoordinator(
 )
 ```
 
-* `lsof` was added to the adapter allowlist (§11) as a **read-only probe** —
+* `lsof` was added to the adapter allowlist (§12) as a **read-only probe** —
   the only allowlist change in this task. No mutating tool was added.
 * **Linux-only, documented degradation:** off-Linux (or missing binary), the
   runner raises `CommandUnavailable`; `LinuxOpenFileProbe` wraps it as
@@ -608,7 +633,7 @@ coordinator = EjectCoordinator(
   must run with **sufficient privileges** (root/sudo on the Pi; `hidepid`
   mount options hide other users' open files) and against an existing mount
   point. **"lsof privilege behavior" is a Pi target-validation checklist
-  item** (§12): verify on Debian 13 that root-run `lsof -F pcnf0 <mount>`
+  item** (§13): verify on Debian 13 that root-run `lsof -F pcnf0 <mount>`
   yields empty stderr on a healthy system and that non-root runs visibly
   degrade — the empirical behavior could not be observed on the dev host.
 * FD-mode mapping (conservative): `w`/`u` → `active_write`; `r` →
@@ -695,7 +720,204 @@ verification) is encoded structurally:
 
 ---
 
-## 11. Adapter contract
+## 11. File-to-drive inventory (SPR2-A2-03, ARCHITECTURE §7.6/§7.7)
+
+`storage/inventory.py` is the data model behind the Storage Explorer's
+*"which physical drive contains this file?"* answer and its
+reconciliation/orphan views. It is a **pure model**: scan listings are
+consumed as DATA (`ScanBatch` objects produced by a future Pi-gated
+host-service walker — the same decision-only pattern as the eject
+coordinator and the migration preflight); **no filesystem walking ships in
+this package**.
+
+### Dedicated database (file-inventory-schema v1)
+
+The inventory uses its **own SQLite database file** with its own schema
+stamp (`file-inventory-schema` v1, table `schema_version` + initialization
+audit event). It NEVER opens the volume-registry DB or the
+dependency-registry DB (dedicated-DB rule; the three stores have
+independent lifecycles and the frozen v1 schemas never grow foreign rows —
+mutual-refusal tested both ways). `volume_key` cross-references the volume
+registry with no SQL foreign key (cross-database); integrity is enforced by
+the identity rule below and at the API boundary.
+
+The open contract mirrors the volume and dependency registries: foreign
+tables, **views/triggers (F-6 parity)**, foreign versions, foreign-shaped
+own-named tables and unreadable files are refused with **zero writes**
+(`InventorySchemaError`; recovery DDL is atomic inside one transaction;
+byte-identical refusal tested via SHA-256).
+
+```sql
+CREATE TABLE schema_version (
+    version    INTEGER NOT NULL PRIMARY KEY CHECK (version = 1),
+    applied_at TEXT    NOT NULL
+);
+
+CREATE TABLE files (
+    id                   INTEGER PRIMARY KEY,
+    volume_key           TEXT    NOT NULL,   -- stable key (registry cross-ref)
+    fs_uuid_seen_at_scan TEXT    NOT NULL,   -- identity evidence at scan time
+    path                 TEXT    NOT NULL,   -- absolute POSIX path
+    size_bytes           INTEGER NOT NULL CHECK (size_bytes >= 0),
+    mtime                TEXT    NOT NULL,   -- tz-aware ISO-8601 observation
+    content_hash         TEXT,               -- optional, e.g. 'sha256:<hex>'
+    category             TEXT    NOT NULL CHECK (category IN (
+                             'media','backup','system')),   -- §7.7 filters
+    owner                TEXT    NOT NULL,   -- application/library ownership
+    last_verified        TEXT    NOT NULL,   -- last scan that verified the row
+    created_at           TEXT    NOT NULL,
+    updated_at           TEXT    NOT NULL,
+    UNIQUE (volume_key, path)
+);
+
+CREATE TABLE audit_events (   -- same style as the other storage registries
+    id INTEGER PRIMARY KEY, occurred_at TEXT NOT NULL, actor TEXT NOT NULL,
+    category TEXT NOT NULL, volume_key TEXT, event TEXT NOT NULL,
+    details TEXT NOT NULL   -- JSON
+);
+```
+
+Drive names, friendly names, mount points and partition identity are NOT
+stored here — the control-plane resolves them by `volume_key` through the
+volume registry at read time (single source of truth; no duplicated
+identity state).
+
+### `FileRecord` (immutable, JSON-serializable via `to_dict()`)
+
+Exactly the §7.6 display fields plus identity evidence: `volume_key`,
+`fs_uuid_seen_at_scan` (REQUIRED — a scan that could not observe the
+filesystem UUID carries no identity evidence and is refused, same
+philosophy as the discovery `mount_observed` rule), `path` (absolute POSIX;
+backslash, relative and `..` refused, fail closed), `size_bytes` (int ≥ 0),
+`mtime` (tz-aware ISO-8601), `content_hash` (optional opaque checksum,
+recommended `sha256:<hex>`), `category` (`media`/`backup`/`system` — the
+§7.7 filters and nothing else), `owner`, `last_verified`, plus registry
+bookkeeping (`file_id`, `created_at`, `updated_at`).
+
+### Scan classification (pure function)
+
+```python
+from storage.inventory import reconcile_scan, ScanBatch, ScanEntry
+
+report = reconcile_scan(inventory_rows, batch)   # pure: no DB, no I/O, no clock
+report.counts        # {"new": n, "changed": n, "unchanged": n, "missing": n}
+report.drift         # changed + missing, sorted by path (§7.6 drift list)
+report.verdicts      # per-file verdicts, sorted by path
+report.hash_compared / report.hash_unverified
+```
+
+Given the current inventory rows for one volume and the fresh scan batch
+for the SAME volume, every file is classified:
+
+| Verdict | Meaning | Drift? |
+|---|---|---|
+| `new` | in the scan listing, not in the inventory | no |
+| `changed` | size, mtime or (when both sides carry one) content hash differ | **yes** (changed outside the application) |
+| `unchanged` | all comparable observations equal | no |
+| `missing` | in the inventory, not in the scan listing | **yes** (orphaned/missing, §7.7) |
+
+Change detection is size-vs-hash aware: a size/mtime-equal file with a
+different content hash is `changed` (`content_hash_mismatch`) — hash
+catches what size and mtime cannot see. When either side lacks a hash, the
+size+mtime verdict stands and the pair is counted in `hash_unverified`
+(transparent, never guessed).
+
+Fail-closed rules: rows and batch must name the same `volume_key`; every
+row's `fs_uuid_seen_at_scan` must match the batch's (normalized comparison
+via the identity module) — contradictory identity evidence is never
+silently reconciled; duplicate paths (in the listing or the rows) are
+refused.
+
+### `FileInventory` — upsert, lookup, removal, audit
+
+```python
+from storage.inventory import FileInventory
+
+inventory = FileInventory("path/to/file-inventory.sqlite3")   # dedicated DB
+
+report = inventory.apply_scan(batch, actor="scan-job")  # upsert + reconcile
+inventory.locate("/srv/media/x.mkv", expectation)       # §7.6 verified answer
+inventory.find(volume_key, path)                        # raw row (browsing)
+inventory.list_by_volume(volume_key)                    # §7.7 per-volume view
+inventory.remove(volume_key, path, actor="admin")       # one bookkeeping row
+inventory.remove_volume(volume_key, actor="admin")      # bulk housekeeping
+inventory.events(volume_key=..., category="inventory")  # audit trail
+```
+
+* `apply_scan()` classifies inside one `BEGIN IMMEDIATE` transaction and
+  applies the verdicts: `new` → insert; `changed` → update;
+  `unchanged` → refresh `last_verified` only; `missing` → **row left in
+  place** (a scan never deletes — drift evidence stays visible for §7.7
+  until an explicit removal). Returns the `ScanReconciliation`. One bulk
+  audit event `inventory_scan_applied` records counts and the drift list
+  (capped at `DRIFT_AUDIT_CAP` = 100 entries with an explicit
+  `drift_truncated` flag — event-size hygiene, never a silent omission).
+* `remove()`/`remove_volume()` delete INVENTORY BOOKKEEPING only (a file
+  or volume that no longer exists, or a stale claim after reconciliation)
+  — audited with snapshots (`file_removed`, `inventory_volume_removed`).
+  They are not a data-deletion capability.
+* `actor` is required and validated for every mutating call; reads are not
+  audited (polling stays out of the audit trail).
+
+### `locate()` — the §7.6 identity rule and the §8 gate
+
+```python
+expectation = VolumeExpectation(volume_key, fs_uuid)  # from the registry
+result = inventory.locate(path, expectation)
+result.kind        # ok | not_found | identity_mismatch | identity_unknown
+result.record      # the FileRecord (kind == ok)
+result.contenders  # claiming identities (mismatch diagnostics)
+result.to_dict()   # JSON-serializable (API/UI contract)
+```
+
+`locate()` answers the file-to-drive question ONLY after the
+expected-identity verification passes: the claiming row's `volume_key`
+must equal the expected key AND its `fs_uuid_seen_at_scan` must match the
+expected filesystem UUID (normalized — case/separator variants of one
+token verify equal). Outcomes:
+
+| Kind | Meaning |
+|---|---|
+| `ok` | single claimant, identity verified → `record` + `volume_key` |
+| `not_found` | no inventory row for the path |
+| `identity_mismatch` | path claimed by a different volume than expected; or the observed fs UUID differs from the expected one (disk swapped/recreated); or the path is **contested** (claimed by 2+ distinct volume identities — the DEVELOPMENT_PLAN §8 same-path/different-volume case). `contenders` names every claimant; the lookup NEVER guesses |
+| `identity_unknown` | the expectation carries no fs UUID, so the scan evidence cannot be verified — refused (fail closed) |
+
+A contested path stays mismatched until the stale claimant's rows are
+removed explicitly (`remove_volume`) — the detection is sticky, the
+remediation is explicit. The API layer obtains the expectation from the
+volume registry (`expected_identity_for()` + state) so the inventory never
+decides alone what "should" be mounted.
+
+### Contract for the control-plane API/UI (deferred §7.7 explorer endpoints)
+
+1. **File-to-drive lookup:** resolve the path's expected volume from the
+   registry, then `locate(path, expectation)`; serve `result.to_dict()`.
+   Only `kind == "ok"` names a physical volume; every other kind maps to
+   the §7.7 "reconciliation status"/conflict UI — never to a guessed
+   answer. The physical-drive display fields (friendly name, mount point,
+   fs UUID) come from the volume registry via `volume_key`.
+2. **Folder tree / search / filters:** browse with
+   `list_by_volume(volume_key)` (+ `find()` for one row); filter by
+   `category` (`media`/`backup`/`system`), owner and path prefix
+   (client-side or SQL at the API layer — the model keeps one sorted
+   accessor by design).
+3. **Reconciliation status / orphaned files:** persist the
+   `ScanReconciliation` returned by each `apply_scan()` (or read the last
+   `inventory_scan_applied` audit event) and render `counts` + `drift`;
+   `missing` entries are the §7.7 orphaned/missing view. `last_verified`
+   staleness per row comes from `list_by_volume()`.
+4. **Ingestion:** the API accepts scan batches as DATA (validated
+   `ScanBatch`), never walks the filesystem; the walker that produces
+   batches is a separate Pi-gated host service (R1 boundary; identity
+   evidence `fs_uuid_seen_at_scan` is mandatory per batch).
+5. **Audit:** render `inventory` audit events (initialization, scans,
+   removals) with the same filter UI as the other registries'
+   (`category`, `volume_key`, limit).
+
+---
+
+## 12. Adapter contract
 
 ```python
 class CommandRunner(ABC):
@@ -720,23 +942,26 @@ class CommandRunner(ABC):
 
 ---
 
-## 12. Tests
+## 13. Tests
 
 ```bash
 # from the repository root
 python -m unittest discover -s tests/storage -v
 ```
 
-* 302 unit tests, fixtures only (string fixtures shaped like real `lsblk`/`blkid`/
+* 377 unit tests, fixtures only (string fixtures shaped like real `lsblk`/`blkid`/
   `findmnt`/`lsof` output; no real devices, no real disks). Includes the SPR1-A2-02
   regression tests for review findings F1–F7 (class `RemediationRegressions` and
   the F7/F3 parser tests), the SPR1-A2-03 regression tests for re-review
-  findings N1/N2 (class `ReReviewRegressions`), and the SPR2-A2-01 suites
+  findings N1/N2 (class `ReReviewRegressions`), the SPR2-A2-01 suites
   (`test_dependencies.py`, `test_eject.py`, `test_migration.py`, plus the lsof
-  allowlist tests in `test_adapter.py`).
-* Test databases (volume registry + dependency registry) are created under
-  `tmp/spr1-a2-01-tests/` and `tmp/spr2-a2-01-tests/` (gitignored,
-  `*.sqlite3`/`*.db` excluded) or the OS temp dir, and are deleted in `tearDown`
+  allowlist tests in `test_adapter.py`), the SPR2-A2-03 backlog-quirk
+  regressions (`BacklogQuirkRegressions`, red-first) and the SPR2-A2-03
+  inventory suite (`test_inventory.py`).
+* Test databases (volume registry + dependency registry + file inventory) are
+  created under `tmp/spr1-a2-01-tests/`, `tmp/spr2-a2-01-tests/` and
+  `tmp/spr2-a2-03-tests/` (gitignored, `*.sqlite3`/`*.db` excluded) or the OS
+  temp dir, and are deleted in `tearDown`
   (explicitly closed connections; a cleanup failure raises rather than being
   silently swallowed — finding F4).
 * Suite must pass under **both** dev runtimes (system Python 3.14.6 and the DSH
@@ -749,16 +974,19 @@ python -m unittest discover -s tests/storage -v
   empty-stderr expectation on healthy systems — F-2) and lsof's real
   exit-code/stderr semantics on Debian 13.
 
-## 13. Out of scope for this task (explicitly)
+## 14. Out of scope for this task (explicitly)
 
 * No format/partition/erase helpers; **no umount/eject execution, no flush, no
   copy, no source deletion** — the coordinator and preflight return DATA
   objects (`EjectAuthorization`, `SourceDeletionAction`) that future, separately
   gated host services execute (R3 remains human-only; none implemented here).
 * No HTTP API, no UI, no mount orchestration (Phase 5/6 tasks consume these contracts).
-* No filesystem-level quota enforcement; no file-to-drive inventory indexer and
-  no live migration/copy engine (§7.6/§7.7/§7.10 execution — later tasks; the
-  preflight plan and the manifest contract here are their inputs).
+* No filesystem-level quota enforcement; no filesystem-walking indexer and
+  no live migration/copy engine (§7.6/§7.7/§7.10 execution — later tasks). The
+  inventory MODEL ships (SPR2-A2-03: schema, scan-batch upsert, reconciliation,
+  verified `locate()`), but the walker that produces scan listings and the
+  indexer service that schedules scans are Pi-gated host-service pieces; the
+  preflight plan and the manifest contract here are their inputs.
 * No volume-registry schema change: the dependency registry lives in its own
   dedicated database (`dependency-schema` v1), and the volume-registry v1
   schema stays frozen (SPR1-A2-01 N2 rule).
