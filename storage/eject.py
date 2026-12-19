@@ -27,8 +27,9 @@ unknown … block ejection"):
 ===========================================  ===============================
 Dependency state                             Classification
 ===========================================  ===============================
+``status == "unknown"``                      UNKNOWN (blocks — fail closed;
+                                             checked FIRST — F-1 defense)
 ``resolved_at`` set                          RESOLVED (never blocks)
-``status == "unknown"``                      UNKNOWN (blocks — fail closed)
 ``status == "ok"`` with resolution_action    RESOLVABLE(action) (blocks)
 ``status == "ok"`` without action            BLOCKER (blocks)
 ``status == "stale"``, active_read/write     BLOCKER (unaccounted activity)
@@ -144,14 +145,14 @@ class ClassifiedDependency:
 
 
 def classify_dependency(record: DependencyRecord) -> ClassifiedDependency:
-    """Pure fail-closed classification (table in the module docstring)."""
-    if record.resolved_at is not None:
-        return ClassifiedDependency(
-            classification=Classification.RESOLVED,
-            dependency=record,
-            resolution_action=None,
-            detail=f"resolved at {record.resolved_at}",
-        )
+    """Pure fail-closed classification (table in the module docstring).
+
+    F-1 defense in depth (SPR2-A8-01): ``status == "unknown"`` is checked
+    BEFORE any ``resolved_at`` consideration, so even a hostile record that
+    somehow carries both (pre-fix writer, direct SQL — construction is
+    refused since the F-1 data-layer guard) still classifies UNKNOWN and
+    blocks eject.
+    """
     if record.status == "unknown":
         return ClassifiedDependency(
             classification=Classification.UNKNOWN,
@@ -162,6 +163,13 @@ def classify_dependency(record: DependencyRecord) -> ClassifiedDependency:
                 "ARCHITECTURE §7.8) — re-verify with a capable probe or remove "
                 "the entry explicitly"
             ),
+        )
+    if record.resolved_at is not None:
+        return ClassifiedDependency(
+            classification=Classification.RESOLVED,
+            dependency=record,
+            resolution_action=None,
+            detail=f"resolved at {record.resolved_at}",
         )
     if record.status == "ok":
         if record.resolution_action:
@@ -379,9 +387,14 @@ class LinuxOpenFileProbe(OpenFileProbe):
     eject stays BLOCKED (documented degradation).
 
     Exit-status rule (documented limitation): ``lsof`` exit 0/1 both count as
-    a usable run (0 = output below, 1 = its normal "no open files" status);
-    any other exit code, unparseable output, or a stray record fails the
-    probe (unknown → block).  Write intent is derived from the lsof FD mode:
+    a usable run (0 = output below, 1 = its normal "no open files" status)
+    ONLY with empty stderr — any stderr diagnostic (per-file stat errors,
+    privilege-visibility limits) fails the probe (unknown → block; finding
+    F-2, SPR2-A8-01); any other exit code, unparseable output, or a stray
+    record fails the probe too.  The probe must run with sufficient
+    privileges on the Pi (root/sudo; ``hidepid`` mounts hide other users'
+    open files) and against an existing mount point — see
+    ``storage/README.md`` §9.  Write intent is derived from the lsof FD mode:
     ``w``/``u`` (or an unknown mode) → ``active_write`` (fail closed);
     ``r`` → ``active_read``.
     """
@@ -407,6 +420,18 @@ class LinuxOpenFileProbe(OpenFileProbe):
             raise OpenFileProbeError(
                 f"lsof exited with status {result.exit_code}; treating the run "
                 "as failed (unknown open-file status — fail closed)"
+            )
+        if result.stderr and result.stderr.strip():
+            # F-2 (SPR2-A8-01): exit 0/1 with diagnostics on stderr is NOT a
+            # clean run — per-file stat errors and privilege-visibility
+            # limits (e.g. non-root vs hidepid) can coexist with a 0/1 exit
+            # and empty stdout, and must never masquerade as "no open
+            # files".  Degrade to unknown (fail closed, BLOCKS eject).
+            raise OpenFileProbeError(
+                "lsof reported diagnostics on stderr "
+                f"({result.stderr.strip()[:200]}); this indicates stat errors "
+                "or privilege-visibility limits — treating the run as failed "
+                "(unknown open-file status — fail closed)"
             )
         records, malformed = self._parse(result.stdout, volume_key)
         if malformed:

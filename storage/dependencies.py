@@ -246,6 +246,16 @@ class DependencyRecord:
         _parse_utc_timestamp(self.last_seen, "last_seen")
         if self.resolved_at is not None:
             _parse_utc_timestamp(self.resolved_at, "resolved_at")
+            if self.status == "unknown":
+                # F-1 (SPR2-A8-01): the data layer of the fail-closed
+                # "unknown blocks" invariant — a dependency whose status is
+                # unknown must NEVER carry a resolution stamp, so no such
+                # row can be stored (and later misread as RESOLVED).
+                raise ValidationError(
+                    "a dependency with status 'unknown' must never carry "
+                    "resolved_at (unknown never carries a resolution stamp — "
+                    "fail closed, SPR2-A8-01 finding F-1)"
+                )
         for field in ("created_at", "updated_at"):
             value = getattr(self, field)
             if value is not None:
