@@ -135,6 +135,16 @@ schedule, giving real version history (§10.1 "PC folder backup and version hist
 Recommended device-side folder type: send-receive, so users' edits replicate — the
 protection layer is the server's receive-only + versioned copy.
 
+> **`maxAge` unit ambiguity (upstream docs) — resolution owned by the Phase 8 config
+> emitter:** the Syncthing documentation is internally inconsistent — the versioning prose
+> states the staggered maximum age "in days" ("to keep … for an entire year, use 365")
+> while the config parameter reference on the same page states `versioning.params.maxAge`
+> is "in seconds" — so before this package's day-based `VersioningStrategy.max_age_days`
+> is ever converted into a written folder config, the Phase 8 config emitter must resolve
+> the true unit **against the pinned image's actual behavior on the Pi** (2.2.0 at authoring
+> time; Pi-gated) and only then emit a value (the fail-closed default `0` = "keep forever"
+> is unit-independent and unaffected).
+
 > **Bidirectional deletion is an explicit user choice.** A configuration where a source
 > deletion also removes the server copy is representable in `backup/policy.py` **only** with
 > `bidirectional_deletion_opt_in=True` (and a still-versioned send-receive folder) — §10.2:
