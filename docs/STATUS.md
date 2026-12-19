@@ -18,7 +18,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 
 | Agent | Task | Worktree | Branch | Expected deliverable (per brief) |
 |---|---|---|---|---|
-| a9-test | SPR1-A9-01 | `.worktrees/a9` | `task/SPR1-A9-01` | Evidence convention — **INTEGRATED into `main` (`dd3707f`); worktree idle** |
+| a9-test | SPR1-A9-01 → SPR1-A9-02 | `.worktrees/a9` | `task/SPR1-A9-01` → `task/SPR1-A9-02` | Evidence convention integrated (`dd3707f`); **SPR1-A9-02 complete — awaiting combined A8 re-review** |
 | a3-identity | SPR1-A3-01 → SPR1-A3-02 | `.worktrees/a3` | `task/SPR1-A3-02` | Identity core + fixes — **BOTH INTEGRATED (`ff4c159`, `6dfc538`); worktree idle** |
 | a4-media | SPR1-A4-01 → SPR1-A4-02 | `.worktrees/a4` | `task/SPR1-A4-01` → `task/SPR1-A4-02` | Media group integrated (`e56d052`); **SPR1-A4-02 fix+planner task running** |
 | a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Backup group integrated (`5fc56ac`); **SPR1-A5-02 complete — awaiting combined A8 re-review** |
@@ -75,7 +75,7 @@ deployment phase** — recorded, never assumed during development. See
 | SPR1-A4-01 | A4 | [agents/briefs/SPR1-A4-01.md](../agents/briefs/SPR1-A4-01.md) | **Integrated** — merged `e56d052`; post-merge 100/100 media (both runtimes) + storage/identity/monitoring regressions green; 2 Low → SPR1-A4-02 |
 | SPR1-A5-01 | A5 | [agents/briefs/SPR1-A5-01.md](../agents/briefs/SPR1-A5-01.md) | **Integrated** — merged `5fc56ac`; post-merge 135/135 both runtimes; 3 Low → SPR1-A5-02 / SPR1-A9-02 |
 | SPR1-A5-02 | A5 | [agents/briefs/SPR1-A5-02.md](../agents/briefs/SPR1-A5-02.md) | **Implementation complete — PASS** (140/140 both runtimes; shared `_validate_rel_path()` guard across 3 call sites; red evidence: 11 pre-fix failures naming each shape; L3 maxAge note added); awaiting combined A8 re-review with the other fix tasks |
-| SPR1-A9-02 | A9 | [agents/briefs/SPR1-A9-02.md](../agents/briefs/SPR1-A9-02.md) | In progress — evidence encoding convention fix (A8-09 L1: UTF-8 via `--out`) |
+| SPR1-A9-02 | A9 | [agents/briefs/SPR1-A9-02.md](../agents/briefs/SPR1-A9-02.md) | **Implementation complete — PASS** (`--out` writes atomic UTF-8 no-BOM records; 7/7 probe tests both runtimes; demonstrations byte-verified; storage 183/183 regression); awaiting combined A8 re-review with the other fix tasks. Note: A9 recommends authorizing a committed regression net `tests/test_capture_env.py` (probe ready, scope-limited out of this task) — A0 decision pending |
 | SPR1-A4-02 | A4 | [agents/briefs/SPR1-A4-02.md](../agents/briefs/SPR1-A4-02.md) | In progress — validator `..`-traversal fix + README row + pure throttling planner/transport interface |
 | SPR1-A7-02 | A7 | [agents/briefs/SPR1-A7-02.md](../agents/briefs/SPR1-A7-02.md) | **Implementation complete — PASS** (138/138 both runtimes; LOW-1/2 red evidence; LOW-4 two-layer I/O hygiene; semantics otherwise bit-identical); awaiting combined A8 re-review with the other fix tasks |
 | SPR1-A8-08 | A8 | [agents/briefs/SPR1-A8-08.md](../agents/briefs/SPR1-A8-08.md) | **Completed — APPROVE** (7/7 pins registry-re-verified; Radarr correction confirmed; validator survived all 6 mutation probes; 2 Low non-blocking); report: [docs/reviews/SPR1-A8-08.md](reviews/SPR1-A8-08.md) |
