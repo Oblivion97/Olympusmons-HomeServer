@@ -27,8 +27,9 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 |---|---|---|---|
 | SPR0-A1-01 | A1 | [agents/briefs/SPR0-A1-01.md](../agents/briefs/SPR0-A1-01.md) | **Completed — pass (2026-12-20)**; report: [docs/sprint-0-discovery.md](sprint-0-discovery.md) |
 | SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | **Integrated (2026-12-20)** — merged `dfc135a` into `develop`; suite 164/164 post-merge; review: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
-| SPR1-A2-02 | A2 | [agents/briefs/SPR1-A2-02.md](../agents/briefs/SPR1-A2-02.md) | In progress — remediation of review findings F1–F7 (branch `task/SPR1-A2-02`) |
+| SPR1-A2-02 | A2 | [agents/briefs/SPR1-A2-02.md](../agents/briefs/SPR1-A2-02.md) | **Implementation complete — PASS** (179/179 both runtimes; red evidence per finding) on `task/SPR1-A2-02` (4 commits, 7 files, +573/−57); awaiting re-review |
 | SPR1-A8-01 | A8 | [agents/briefs/SPR1-A8-01.md](../agents/briefs/SPR1-A8-01.md) | **Completed — APPROVE-WITH-CHANGES** (0 Critical/High, 3 Medium F1–F3, 5 Low F4–F7); report: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
+| SPR1-A8-02 | A8 | [agents/briefs/SPR1-A8-02.md](../agents/briefs/SPR1-A8-02.md) | In progress — re-review of `task/SPR1-A2-02` (fresh instance) |
 | SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | Briefed — queued; launches after SPR1-A2-02 integrates |
 
 ## Architecture decisions
