@@ -1,0 +1,110 @@
+# ============================================================================
+# Olympus Mons — Platform reverse proxy routing — SPR2-A0-02
+# Caddyfile TEMPLATE (deploy: copy to ./Caddyfile beside platform/compose.yaml;
+# values arrive through the container environment set in compose).
+#
+# STATUS: AUTHORING ONLY (risk class R1). Never executed. The Caddy binary is
+# ABSENT on the dev host — structural validation only (platform/
+# validate_platform.py). `caddy validate --config /etc/caddy/Caddyfile` and a
+# live routing check are PI-GATED deployment steps.
+#
+# SOURCES: ARCHITECTURE §5 (unified entry point, LAN/Tailscale only; "Keep
+# Seerr on its supported standalone port if subpath proxying is unsupported"),
+# §14 (LAN-only, no router port forwarding, HTTPS where supported, secrets
+# outside VCS), media/README.md §9 (standalone ports; Seerr 5055; Jellyfin
+# 8096), controlplane/README.md (SPR2-A0-01 endpoints: /api/v1/*,
+# /openapi.json), survey §2.10 (Caddy 2.11.9-alpine pin + rationale).
+#
+# EXPOSURE MODEL (two layers — read before editing):
+#   1. HOST-SIDE (the operative loopback control): platform/compose.yaml
+#      publishes the entry port as
+#      "${ENTRY_BIND_ADDRESS:-127.0.0.1}:${ENTRY_PORT:-8080}:80" — tunnel-only
+#      by default (SSH/Tailscale). Widening it to a LAN interface is R3.
+#   2. CONTAINER-SIDE: no site-level `bind` is used on the entry site — with a
+#      bridged compose network the container receives DNAT'd traffic on eth0,
+#      so the listener must accept container-interface traffic; the loopback
+#      discipline lives in layer 1. Any future `bind` directive must stay
+#      loopback-only (validator-enforced) and its widening is R3.
+# TLS: OFF in this authoring (auto_https off). Enabling HTTPS — e.g. the
+# Tailscale certificate lane — is a deployment-phase, R3-reviewed change that
+# must keep the `# TLS-LANE (R3)` marker on the affected block.
+# ============================================================================
+
+{
+	# ---- Global options ----------------------------------------------------
+	# No automatic HTTPS in this authoring: no certificate acquisition, no
+	# automatic HTTP→HTTPS redirects on non-loopback names (ARCHITECTURE §14
+	# HTTPS is a deployment-phase lane; see the commented TLS-LANE block).
+	auto_https off
+	# Caddy's own administration endpoint: bound to the CONTAINER loopback and
+	# never published by compose — never widen it (R3 if ever needed).
+	admin 127.0.0.1:2019
+}
+
+# ---- Unified entry point: admin UI (static) + control-plane API ------------
+http://{$PLATFORM_HOST:-localhost}:80 {
+	# --- Control-plane API (SPR2-A0-01, read-only) ---
+	# Upstream: the API is a host service (uvicorn on host loopback, see
+	# controlplane/README.md); the container reaches it via the host-gateway
+	# mapping in compose. Read-only surface: no mutating endpoint exists.
+	handle /api/v1/* {
+		reverse_proxy {$CONTROLPLANE_UPSTREAM:-host.docker.internal:8080}
+	}
+	# OpenAPI schema (ADR-0003 deliverable; consumed by the admin-UI client).
+	handle /openapi.json {
+		reverse_proxy {$CONTROLPLANE_UPSTREAM:-host.docker.internal:8080}
+	}
+	# --- Liveness probe for the compose healthcheck (information-free) ---
+	handle /healthz {
+		respond "ok" 200
+	}
+	# --- Admin UI (static build; SPR1-A6-01 scaffold) ---
+	# SPA fallback to index.html so client-side routes survive deep links.
+	handle {
+		root * {$ADMIN_UI_ROOT:-/srv/admin-ui}
+		try_files {path} /index.html
+		file_server
+	}
+	# ---- ADMIN BASIC-AUTH PLACEHOLDER (deployment-phase) ----
+	# Gateway protection IN ADDITION to each application's own authentication
+	# (ARCHITECTURE §5). The credential hash MUST come from the Pi secret
+	# store / gitignored deployment .env (AGENT_SYSTEM §11; §14 "secrets kept
+	# outside version control"): generate with `caddy hash-password` on the Pi
+	# and store as ADMIN_BASIC_AUTH_HASH in .env. NEVER commit a hash. Enable
+	# per-site only after the secret-store step exists (R2 review):
+	# basic_auth {
+	# 	admin {$ADMIN_BASIC_AUTH_HASH}
+	# }
+}
+
+# ---- SEERR STANDALONE-PORT PATTERN (ARCHITECTURE §5; media/README.md §9) ---
+# Seerr keeps its SUPPORTED STANDALONE PORT 5055: subpath/BASE_URL support is
+# an UNVERIFIED survey [U] item, so there is NO /seerr subpath route here and
+# none may be added until confirmed on the Pi. Today Seerr is published by the
+# media group itself (host loopback default, media/README.md §9). If the
+# platform group later fronts Seerr for gateway protection, that is an R2/R3
+# change AND the media group MUST stop publishing 5055 — one owner per port:
+# http://{$PLATFORM_HOST:-localhost}:5055 {
+# 	reverse_proxy {$SEERR_UPSTREAM:-127.0.0.1:5055}
+# }
+
+# ---- JELLYFIN PLACEHOLDER (future media group) -----------------------------
+# Jellyfin publishes 8096 itself (media/README.md §9, host loopback default).
+# Subpath/base-URL proxying for the pinned release is UNVERIFIED [U] — same
+# rule as Seerr: standalone port until confirmed on the Pi:
+# http://{$PLATFORM_HOST:-localhost}:8096 {
+# 	reverse_proxy {$JELLYFIN_UPSTREAM:-127.0.0.1:8096}
+# }
+
+# ---- TLS LANE (R3) — deployment-phase HTTPS / Tailscale certificate lane ---
+# ARCHITECTURE §14: "HTTPS for remote/browser access where supported"; remote
+# access is the private Tailscale network (no router port forwarding, ever).
+# Caddy can automate Tailscale certificates at deployment (cert magic via the
+# Tailscale integration) — placeholder only, NOT enabled in this authoring:
+# TLS-LANE (R3): https://{$PLATFORM_HOST}:443 {
+# 	tls {
+# 		# deployment decides the Tailscale cert lane here; no key material
+# 		# or ACME account belongs in this repository (§11 secrets).
+# 	}
+# 	reverse_proxy {$CONTROLPLANE_UPSTREAM:-host.docker.internal:8080}
+# }
