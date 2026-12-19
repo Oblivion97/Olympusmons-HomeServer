@@ -262,6 +262,55 @@ class PortTests(unittest.TestCase):
         self.assertEqual(rules(findings_for(text)), set())
 
 
+class PathTraversalTests(unittest.TestCase):
+    """SPR1-A4-02 / A8-08 LOW-1: `..` and `.` segments (and backslashes) in
+    host-side volume paths must be rejected with a clear error — a path that
+    escapes the managed root must never pass the machine check."""
+
+    def _finding_message(self, volume: str) -> str:
+        findings = [f for f in findings_for(compose(service(volumes=[volume])))
+                    if f.rule == "path-traversal"]
+        self.assertTrue(findings, f"expected a path-traversal error for {volume!r}")
+        return findings[0].message
+
+    def test_a8_08_probe_double_dot_after_root_rejected(self) -> None:
+        # The exact A8-08 probe P8 shape.
+        msg = self._finding_message("${MEDIA_ROOT:?required}/../evil:/media:ro")
+        self.assertIn("..", msg)
+
+    def test_double_dot_mid_path_rejected(self) -> None:
+        self._finding_message("${CONFIG_ROOT}/jellyfin/../seerr:/config")
+
+    def test_single_dot_segment_rejected(self) -> None:
+        self._finding_message("${MEDIA_ROOT}/./tricky:/media")
+
+    def test_trailing_double_dot_rejected(self) -> None:
+        self._finding_message("${MEDIA_ROOT}/downloads/..:/downloads")
+
+    def test_concatenated_parent_traversal_rejected(self) -> None:
+        # No slash between the env root and '..' — still escapes the root.
+        self._finding_message("${MEDIA_ROOT}..:/media")
+
+    def test_backslash_in_volume_rejected(self) -> None:
+        self._finding_message("${MEDIA_ROOT}\\evil:/media")
+
+    def test_env_root_placeholder_traversal_rejected(self) -> None:
+        env = ENV_TEMPLATE.replace("MEDIA_ROOT=/srv/media", "MEDIA_ROOT=/srv/media/../evil")
+        findings = [f for f in findings_for(compose(service()), env)
+                    if f.rule == "path-traversal"]
+        self.assertTrue(findings, "expected a path-traversal error for the placeholder")
+
+    def test_clean_nested_path_still_accepted(self) -> None:
+        # Control: deep, clean subpaths under the managed roots stay valid,
+        # including dot-directories that are not '.'/'..' segments.
+        ok = [
+            "${MEDIA_ROOT}/downloads/staging:/downloads/staging",
+            "${MEDIA_ROOT}/library/.thumbs:/thumbs:ro",
+            "${CONFIG_ROOT}/radarr:/config",
+        ]
+        self.assertEqual(rules(findings_for(compose(service(volumes=ok)))), set())
+
+
 class VolumeTests(unittest.TestCase):
     def test_env_rooted_paths_accepted(self) -> None:
         ok = ["${CONFIG_ROOT}/jellyfin:/config", "${MEDIA_ROOT}/downloads:/downloads",
