@@ -1,21 +1,31 @@
 /**
- * Olympus Mons admin UI — contract-mirrored types (SPR1-A6-01).
+ * Olympus Mons admin UI — contract-mirrored types.
  *
- * ⚠️ PRE-API-SPEC DRAFT — the Phase 5 API task must reconcile or amend.
- * See `admin-ui/api/CONTRACT.md` for the full draft with per-endpoint notes.
+ * SPR2-A6-02: RECONCILED with the integrated read-only control-plane API
+ * (SPR2-A0-01). `controlplane/README.md` §3 (route inventory) and §4
+ * (CONTRACT.md reconciliation Q1–Q13) are the binding amendment source; where
+ * this file disagreed with a UI draft assumption, the reconciliation won and
+ * the change is noted inline. See `admin-ui/api/CONTRACT.md` for the full
+ * reconciled contract document.
  *
  * Every type below mirrors a PUBLISHED contract source. The citation comment
  * above each type names the exact source (module + dataclass/DDL/README
- * section). Anything without a published source is marked `ASSUMPTION` and
- * listed in the README contract-assumptions table — nothing is invented
- * silently.
+ * section, or `controlplane/models.py` for API envelopes). Anything without a
+ * published source is marked `ASSUMPTION` and listed in the README
+ * contract-assumptions table — nothing is invented silently. Envelopes that
+ * the integrated API deliberately does NOT serve yet (explorer/search, alerts,
+ * backup/users, media/status, admission decision/policy stores) are marked
+ * `DEFERRED (mock-only)` — the mock adapter still serves them for development;
+ * against the live API they answer 404 `not_found`.
  *
- * Conventions mirrored from the Python contracts:
+ * Conventions mirrored from the Python contracts (all adopted per
+ * controlplane/README.md §4 "Convention status"):
  * - field names are snake_case, exactly as the published dataclass fields;
  * - byte counts are integers (`number` in TS; JS cannot exceed 2^53 losslessly,
- *   all fixture values stay well below that — flagged in CONTRACT.md §0);
+ *   all values stay well below that — adopted as JSON numbers, Q11);
  * - timestamps are ISO-8601 UTC strings exactly as stored by the registry;
- * - `null` maps Python's `Optional[...] = None`.
+ * - `null` maps Python's `Optional[...] = None` — unknown is `null`, never a
+ *   fabricated default (C5).
  */
 
 /* =========================================================================
@@ -351,29 +361,52 @@ export interface ScanClassificationView {
 }
 
 /* =========================================================================
- * Storage — audit events (source: registry DDL `audit_events`;
- * storage/README.md §4, §7 "Contract for Phase 5")
+ * Storage — audit events (source: both registry DDLs; controlplane/models.py
+ * VolumeRegistryAuditEventModel / DependencyRegistryAuditEventModel;
+ * controlplane/README.md §4 audit-category amendment + Q7)
  * ========================================================================= */
 
-/** Audit categories. Source: audit_events DDL comment (`discovery | lifecycle
- *  | allocation | custom`). The admin UI must render these with category
- *  filters (storage/README.md §7). */
-export type AuditCategory = 'discovery' | 'lifecycle' | 'allocation' | 'custom';
+/**
+ * RECONCILED (audit-category amendment): `category` is free-form TEXT in both
+ * DDLs, and the published registries also write `eject` (eject coordinator)
+ * and `dependency` (dependency registry) beyond the DDL comment's original
+ * `discovery | lifecycle | allocation | custom`. The API serves it as a plain
+ * string and the UI treats unknown categories as DISPLAYABLE DATA, never as
+ * contract violations. (The old closed `AuditCategory` union was a stale UI
+ * assumption — reconciliation won.)
+ */
+export type AuditCategory = string;
 
 /**
- * One audit event. Source: audit_events DDL. `details` is a JSON TEXT column
- * in the DDL; ASSUMPTION: the API parses it into a JSON object (flagged in
- * CONTRACT.md §5 Q7).
+ * Audit events from the two registries share all fields except the volume
+ * reference: the volume registry's DDL carries `volume_id`, the dependency
+ * registry's carries `volume_key`. `source` discriminates the two (the
+ * merged `/api/v1/audit` surface needs the provenance).
  */
-export interface AuditEvent {
+export interface VolumeRegistryAuditEvent {
+  source: 'volume_registry';
   id: number;
   occurred_at: string;
   actor: string;
   category: AuditCategory;
   volume_id: number | null;
   event: string;
+  /** Parsed JSON object (reconciliation Q7: adopted — registries parse the TEXT column via json.loads). */
   details: Record<string, unknown>;
 }
+
+export interface DependencyRegistryAuditEvent {
+  source: 'dependency_registry';
+  id: number;
+  occurred_at: string;
+  actor: string;
+  category: AuditCategory;
+  volume_key: string | null;
+  event: string;
+  details: Record<string, unknown>;
+}
+
+export type AuditEvent = VolumeRegistryAuditEvent | DependencyRegistryAuditEvent;
 
 /* =========================================================================
  * Identity — roles, capabilities, grants (source: identity/model.py,
@@ -388,6 +421,17 @@ export type RoleId =
   | 'general_media_user'
   | 'general_backup_user'
   | 'read_only_operator';
+
+/** Closed role-id membership list (guard input; LOW-2: role ids are now
+ *  validated, not cast). Source: identity/model.py `Role`. */
+export const ROLE_IDS: readonly RoleId[] = [
+  'platform_administrator',
+  'media_administrator',
+  'backup_administrator',
+  'general_media_user',
+  'general_backup_user',
+  'read_only_operator',
+] as const;
 
 /** Only two domains exist. Source: identity/model.py `Domain`; a host/platform
  *  domain does not exist in §6 (identity/README.md §8 Q1). */
@@ -455,15 +499,37 @@ export interface BackupAccessGrantView {
 }
 
 /**
- * Role row for UI gating. Source: identity/model.py `ROLE_CAPABILITIES` +
- * `ROLE_DISPLAY_NAMES` (capabilities are the exact per-role sets, union over
- * held roles per domain; roles never inherit, §5 of identity README).
+ * Role row for UI gating. Source: controlplane/models.py `RoleModel` (the API
+ * shape; RECONCILED — the field is `role_id`, and the API serves the per-role
+ * capability sets SORTED). `identity/model.py ROLE_CAPABILITIES` +
+ * `ROLE_DISPLAY_NAMES` remain the semantic source (capabilities are the exact
+ * per-role sets, union over held roles per domain; roles never inherit, §5 of
+ * identity README).
  */
 export interface RoleView {
-  role: RoleId;
+  role_id: RoleId;
   display_name: string;
   media_capabilities: string[];
   backup_capabilities: string[];
+}
+
+/**
+ * One verbatim §6 permission-table cell. Source: identity/model.py
+ * `MatrixCell` via controlplane/models.py `CapabilityCellModel` (served by
+ * `GET /api/v1/identity/capabilities`, table order preserved — reconciliation
+ * Q13 "answered (data served)": the UI can gate each surface against exact
+ * capability ids). `row`/`column`/`cell` are verbatim §6 table text;
+ * `capability` is null for plain "No" cells.
+ */
+export interface CapabilityCellView {
+  domain: DomainId;
+  row: string;
+  column: string;
+  cell: string;
+  capability: string | null;
+  granted_roles: RoleId[];
+  requires_explicit_grant: boolean;
+  note: string | null;
 }
 
 /* =========================================================================
@@ -777,6 +843,18 @@ export type MediaServiceName =
   | 'bazarr'
   | 'qbittorrent';
 
+/** Closed service-name membership list (guard input; LOW-2: service names are
+ *  now validated, not cast). Source: media/README.md §1/§2. */
+export const MEDIA_SERVICE_NAMES: readonly MediaServiceName[] = [
+  'jellyfin',
+  'seerr',
+  'radarr',
+  'sonarr',
+  'prowlarr',
+  'bazarr',
+  'qbittorrent',
+] as const;
+
 /**
  * Media service status row. ASSUMPTION envelope: media/README.md §1 says the
  * group is "AUTHORING ONLY — never executed", so the only honest runtime state
@@ -829,7 +907,8 @@ export interface DownloadQueueItemView {
  * docs/OLYMPUS_MONs_ARCHITECTURE.md §7.6, §7.7; storage/README.md §10)
  * ========================================================================= */
 
-/** §7.9 dependency categories (ARCHITECTURE §7.9 list, verbatim concepts). */
+/** §7.9 dependency categories. Source: storage/dependencies.py
+ *  `DEPENDENCY_CATEGORIES` (six, crosscheck-enforced server-side). */
 export type DependencyCategory =
   | 'active_read'
   | 'active_write'
@@ -838,23 +917,49 @@ export type DependencyCategory =
   | 'service_reference'
   | 'system_reference';
 
+export const DEPENDENCY_CATEGORIES: readonly DependencyCategory[] = [
+  'active_read',
+  'active_write',
+  'stored_content',
+  'application_data',
+  'service_reference',
+  'system_reference',
+] as const;
+
+/** Dependency freshness. Source: storage/dependencies.py
+ *  `DEPENDENCY_STATUSES` (`ok | stale | unknown`). */
+export type DependencyStatus = 'ok' | 'stale' | 'unknown';
+
+export const DEPENDENCY_STATUSES: readonly DependencyStatus[] = [
+  'ok',
+  'stale',
+  'unknown',
+] as const;
+
 /**
- * One dependency record. Source: ARCHITECTURE §7.9 ("Each dependency should
- * have an owner, type, volume ID, path, status, last-seen time and resolution
- * action where applicable") — the §7.9 registry schema is a later serialized
- * task (storage/README.md §10), so this view shape is a DRAFT mapping of the
- * §7.9 field list, flagged in CONTRACT.md §5 Q6.
+ * One dependency record — RECONCILED (Q6 answered: the §7.9 registry shipped
+ * in SPR2-A2-01, so the UI DRAFT mapping is replaced by the real
+ * `DependencyRecord.to_dict()` shape, served verbatim by
+ * `GET /api/v1/volumes/{key}/dependencies`): ids (`dependency_id`), `last_seen`
+ * (not `last_seen_at`), `resolution_action`, `resolved_at` and the record
+ * timestamps are the fields the draft lacked. Natural key:
+ * `(volume_key, category, owner, path)` in the dedicated dependency DB.
+ * Source: storage/dependencies.py `DependencyRecord` via
+ * controlplane/models.py `DependencyRecordModel`.
  */
 export interface DependencyRecordView {
-  id: string;
+  dependency_id: number | null;
+  volume_key: string;
   category: DependencyCategory;
   owner: string;
-  type: string;
-  volume_key: string;
   path: string | null;
-  status: string;
-  last_seen_at: string;
+  status: DependencyStatus;
+  /** ISO-8601 UTC. NOTE the reconciled field name: `last_seen` (no `_at`). */
+  last_seen: string;
   resolution_action: string | null;
+  resolved_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
 }
 
 /** Active read/write references "where detectable" (§7.6). */
@@ -937,9 +1042,14 @@ export interface AlertRecordView {
  * ========================================================================= */
 
 /**
- * Error body shape. ASSUMPTION: no HTTP API is published yet. `code` values
- * mirror the published contract exception names (see `API_ERROR_CODES`) so
- * Phase 5 can adopt or rename them deliberately. Flagged in CONTRACT.md §3.
+ * Error body shape — ADOPTED by the integrated API (controlplane/models.py
+ * `ErrorResponse`; controlplane/README.md §2 "Error envelope"). Every error
+ * response is exactly this envelope, never a stack trace. `code` values:
+ * the nine contract-mirrored codes plus the transport codes the API emits
+ * (`not_found`, `bad_request`, `unauthorized`, `forbidden`, `unavailable`,
+ * `internal`); a 405 maps to `bad_request` with an explicit "this API is
+ * read-only" message (the vocabulary has no `method_not_allowed` code —
+ * deliberate per controlplane/README.md §4 note).
  */
 export interface ApiErrorBody {
   error: {
@@ -954,9 +1064,11 @@ export interface ApiErrorBody {
  * storage — `CapacityViolation`, `IllegalTransition`, `ValidationError`,
  * `SchemaError`, `UnknownVolume`; monitoring — `SnapshotError`,
  * `AdmissionPolicyError`; backup — `PolicyError`, `PruningNotAllowed`;
- * plus transport-level codes the UI needs (not_found, bad_request,
+ * plus transport-level codes the API emits (not_found, bad_request,
  * unauthorized, forbidden, unavailable, internal). `contract_violation` is a
  * CLIENT-side guard code: a response that does not match the published shape.
+ * It is never emitted by the API (controlplane/models.py `API_ERROR_CODES`
+ * deliberately omits it).
  */
 export const API_ERROR_CODES: readonly string[] = [
   'capacity_violation',
@@ -978,24 +1090,62 @@ export const API_ERROR_CODES: readonly string[] = [
 ] as const;
 
 /* =========================================================================
- * API envelope — response payloads (ASSUMPTION: envelope shapes only; the
- * inner records are contract-mirrored above)
+ * API envelope — response payloads
+ * (source: controlplane/models.py response models, reconciled SPR2-A0-01;
+ * envelopes the API does NOT serve yet are marked DEFERRED (mock-only) and
+ * remain assumption envelopes for their later backend tasks)
  * ========================================================================= */
 
+/** `GET /api/v1/volumes[?state=]` — C8: complete array + `generated_at`. */
 export interface VolumeListResponse {
   volumes: VolumeRecord[];
   generated_at: string;
+  /** Reconciled: the API reports the array length (C8, extended). */
+  count: number;
 }
 
+/**
+ * `GET /api/v1/volumes/{key}` — RECONCILED: inline audit MOVED to
+ * `GET /api/v1/audit?volume_key=`; `allocation` is null when capacity is
+ * unknown (the registry refuses budgets on unknown capacity — C5 honest
+ * null); `thresholds`/`guard` are ALWAYS null in the integrated read-only
+ * API (no telemetry path and no mount-probe path exists — reconciliation
+ * Q4). The views render these nulls as "unknown", never fabricated data.
+ */
 export interface VolumeDetailResponse {
   volume: VolumeRecord;
   allocation: AllocationSummary | null;
   thresholds: ThresholdDecisionView | null;
   guard: MountSafetyDecisionView | null;
-  audit: AuditEvent[];
 }
 
-/** §7.7 "Search by file, movie, series, folder, owner or drive". */
+/** `GET /api/v1/volumes/{key}/dependencies` — the §7.9 dependency list for
+ *  one volume (resolved entries included). Unknown volume key → 404
+ *  `unknown_volume`. */
+export interface DependencyListResponse {
+  volume_key: string;
+  dependencies: DependencyRecordView[];
+  generated_at: string;
+  count: number;
+}
+
+/**
+ * `GET /api/v1/audit[?volume_key=&category=&limit=]` — RECONCILED: one audit
+ * surface covering BOTH registries, merged newest-first, capped
+ * (`limit` 1–500, default 50; `truncated` flags a cut). This supersedes the
+ * UI draft's `GET /volumes/{key}/audit` + `AuditEventListResponse`.
+ */
+export interface AuditResponse {
+  generated_at: string;
+  count: number;
+  limit: number;
+  truncated: boolean;
+  events: AuditEvent[];
+}
+
+/** §7.7 "Search by file, movie, series, folder, owner or drive".
+ *  DEFERRED (mock-only): the §7.6/§7.7 file-inventory indexer does not exist
+ *  yet (controlplane/README.md §4 — deferred to a later task). */
 export interface FileSearchResponse {
   query: string;
   matches: FileLocationRecord[];
@@ -1003,14 +1153,13 @@ export interface FileSearchResponse {
   generated_at: string;
 }
 
-export interface AuditEventListResponse {
-  events: AuditEvent[];
-  generated_at: string;
-}
-
 /**
- * Admission item = decision + the snapshot it was evaluated from (see the
- * ResourceSnapshotView ASSUMPTION note).
+ * Admission item = decision + the snapshot it was evaluated from
+ * (reconciliation Q5 ANSWERED: yes — `POST /api/v1/admission/evaluate`
+ * carries `snapshot` beside `decision` for evidence transparency). The
+ * decision LIST store is DEFERRED (decisions are not persisted — the
+ * monitoring engine is a pure function with no store), so this list
+ * envelope is mock-only until a decision store task lands.
  */
 export interface AdmissionDecisionItem {
   decision: AdmissionDecisionView;
@@ -1018,27 +1167,50 @@ export interface AdmissionDecisionItem {
   evaluated_at: string;
 }
 
+/** DEFERRED (mock-only): no decision store exists (§4 — amended/deferred). */
 export interface AdmissionDecisionListResponse {
   decisions: AdmissionDecisionItem[];
   generated_at: string;
 }
 
+/** DEFERRED (mock-only): no policy store exists; the active policy is always
+ *  `DEFAULT_ADMISSION_POLICY` (§9.4 conservative), documented in every
+ *  evaluate response via `policy_profile` + `policy_note` (§4 — deferred). */
 export interface AdmissionPolicyResponse {
   policy: AdmissionPolicyView;
   generated_at: string;
 }
 
+/**
+ * Documented mirror of `POST /api/v1/admission/evaluate` (the ONE non-GET
+ * route: pure §9.1 computation, no state, always the §9.4 conservative
+ * default policy). RECONCILED Q5: the normalized snapshot is echoed beside
+ * the decision, with policy provenance. The read-only UI issues no POST —
+ * this type documents the shape the later executor UI will consume.
+ */
+export interface AdmissionEvaluateResponseView {
+  generated_at: string;
+  decision: AdmissionDecisionView;
+  snapshot: ResourceSnapshotView;
+  policy_profile: 'default_conservative_9_4';
+  policy_note: string;
+}
+
+/** DEFERRED (mock-only): no notification-center contract exists (Q8). */
 export interface AlertListResponse {
   alerts: AlertRecordView[];
   generated_at: string;
 }
 
+/** DEFERRED (mock-only): needs Syncthing telemetry + a policy store (Q8/§4). */
 export interface BackupStatusListResponse {
   users: BackupUserStatusView[];
   retention: RetentionPolicyView | null;
   generated_at: string;
 }
 
+/** DEFERRED (mock-only): media group is authoring only; runtime health is
+ *  Pi-gated (Q9/Q10). */
 export interface MediaStatusResponse {
   services: MediaServiceStatusView[];
   download_queue: DownloadQueueItemView[];
@@ -1046,9 +1218,28 @@ export interface MediaStatusResponse {
   generated_at: string;
 }
 
-export interface IdentityOverviewResponse {
-  roles: RoleView[];
-  grants: BackupAccessGrantView[];
-  grant_gated_capabilities: string[];
+/**
+ * `GET /api/v1/identity/roles` — RECONCILED: `role_id` per role, the sorted
+ * per-domain capability sets, the grant-gated capability ids, and the §6
+ * normative grant rule as text. Grant RECORDS are not served (listing grants
+ * is auth-service scope, identity/README.md §6 — deferred).
+ */
+export interface IdentityRolesResponse {
   generated_at: string;
+  roles: RoleView[];
+  cross_user_grant_capabilities: string[];
+  grant_rule: string;
+}
+
+/**
+ * `GET /api/v1/identity/capabilities` — the capability ids per domain plus
+ * the full cell-by-cell §6 transcription (38 cells, table order preserved;
+ * reconciliation Q13 answered (data served)).
+ */
+export interface IdentityCapabilitiesResponse {
+  generated_at: string;
+  media_capabilities: string[];
+  backup_capabilities: string[];
+  cross_user_grant_capabilities: string[];
+  cells: CapabilityCellView[];
 }

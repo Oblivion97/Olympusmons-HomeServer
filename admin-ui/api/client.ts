@@ -1,75 +1,115 @@
 /**
- * Typed admin client (SPR1-A6-01) — READ-ONLY surface.
+ * Typed admin client — READ-ONLY surface.
  *
- * The client exposes exactly the read endpoints the scaffold's views need;
- * every method maps 1:1 to an entry in `api/CONTRACT.md`. There are NO
- * mutation methods: destructive and state-changing flows (approve, eject,
+ * SPR2-A6-02: reconciled with the integrated control-plane API
+ * (controlplane/README.md §3 route inventory). GET requests only — there are
+ * NO mutation methods: destructive and state-changing flows (approve, eject,
  * allocation changes, acknowledgement …) are later tasks with impact-preview
- * + confirmation UX, and this scaffold must not offer them at all.
- *
- * ⚠️ PRE-API-SPEC DRAFT — Phase 5 must reconcile or amend.
+ * + confirmation UX, and this client must not offer them at all. The API's
+ * one POST (`/api/v1/admission/evaluate`, pure computation) is deliberately
+ * NOT called by this client — the read-only UI consumes no admission store
+ * (see CONTRACT.md §1/§4).
  */
 
 import type {
   AdmissionDecisionListResponse,
   AdmissionPolicyResponse,
   AlertListResponse,
-  AuditEventListResponse,
+  AuditResponse,
   BackupStatusListResponse,
+  DependencyListResponse,
   FileSearchResponse,
-  IdentityOverviewResponse,
+  IdentityCapabilitiesResponse,
+  IdentityRolesResponse,
   MediaStatusResponse,
   VolumeDetailResponse,
   VolumeListResponse,
+  VolumeState,
 } from './types';
 
+/** Where a transport's data comes from — surfaced by the views so the UI
+ *  never mislabels live data as fixtures or vice versa. */
+export interface TransportSource {
+  mode: 'mock' | 'http';
+  /** One-line human description rendered in the app banner / view notices. */
+  note: string;
+}
+
 /**
- * Transport boundary: a `AdminTransport` turns a relative endpoint path into
- * a typed JSON payload. Implementations: `MockAdapter` (fixtures, default in
- * this scaffold) and `createHttpTransport` (real fetch, configurable base
- * URL — interface-only, not wired into the UI).
+ * Transport boundary: an `AdminTransport` turns a relative endpoint path into
+ * a typed JSON payload. Implementations: `MockAdapter` (fixtures, the default)
+ * and `createHttpTransport` (real fetch against the control-plane API,
+ * opt-in via `VITE_API_MODE=http`).
  */
 export interface AdminTransport {
+  readonly source: TransportSource;
   request<T>(path: string, init?: { query?: Record<string, string> }): Promise<T>;
 }
 
 /**
  * Endpoint paths (single source of truth, mirrored in api/CONTRACT.md §1).
  * Paths are relative; adapters resolve them against their base URL.
+ *
+ * Served by the integrated API (controlplane/README.md §2): volumes, volume
+ * detail, volume dependencies, merged audit, identity roles/capabilities.
+ * Mock-only (deferred server-side, §4): explorer/search, admission
+ * decisions/policy stores, alerts, backup/users, media/status.
  */
 export const ENDPOINTS = {
   volumes: '/api/v1/volumes',
   volumeDetail: '/api/v1/volumes/{volume_key}',
-  volumeAudit: '/api/v1/volumes/{volume_key}/audit',
+  volumeDependencies: '/api/v1/volumes/{volume_key}/dependencies',
+  /** Merged audit surface (both registries) — replaces the old per-volume
+   *  audit route. `volume_key`/`category`/`limit` travel as query params. */
+  audit: '/api/v1/audit',
+  identityRoles: '/api/v1/identity/roles',
+  identityCapabilities: '/api/v1/identity/capabilities',
+  // DEFERRED server-side (mock-only fixtures):
   explorerSearch: '/api/v1/explorer/search',
   admissionDecisions: '/api/v1/admission/decisions',
   admissionPolicy: '/api/v1/admission/policy',
   alerts: '/api/v1/alerts',
   backupUsers: '/api/v1/backup/users',
   mediaStatus: '/api/v1/media/status',
-  identityOverview: '/api/v1/identity/roles',
 } as const;
 
 export interface OlympusAdminClient {
-  listVolumes(): Promise<VolumeListResponse>;
+  /** Data-source metadata (mode + human note) for honest view labelling. */
+  readonly source: TransportSource;
+  listVolumes(state?: VolumeState): Promise<VolumeListResponse>;
   getVolumeDetail(volumeKey: string): Promise<VolumeDetailResponse>;
-  listVolumeAudit(volumeKey: string): Promise<AuditEventListResponse>;
+  listVolumeDependencies(volumeKey: string): Promise<DependencyListResponse>;
+  /** Audit events for one volume, merged from BOTH registries
+   *  (`GET /api/v1/audit?volume_key=…`). */
+  listVolumeAudit(volumeKey: string): Promise<AuditResponse>;
   searchFiles(query: string): Promise<FileSearchResponse>;
   listAdmissionDecisions(): Promise<AdmissionDecisionListResponse>;
   getAdmissionPolicy(): Promise<AdmissionPolicyResponse>;
   listAlerts(): Promise<AlertListResponse>;
   listBackupStatus(): Promise<BackupStatusListResponse>;
   getMediaStatus(): Promise<MediaStatusResponse>;
-  getIdentityOverview(): Promise<IdentityOverviewResponse>;
+  getIdentityRoles(): Promise<IdentityRolesResponse>;
+  getIdentityCapabilities(): Promise<IdentityCapabilitiesResponse>;
 }
 
 export function createClient(transport: AdminTransport): OlympusAdminClient {
   return {
-    listVolumes: () => transport.request<VolumeListResponse>(ENDPOINTS.volumes),
+    source: transport.source,
+    listVolumes: (state) =>
+      transport.request<VolumeListResponse>(
+        ENDPOINTS.volumes,
+        state === undefined ? undefined : { query: { state } },
+      ),
     getVolumeDetail: (volumeKey) =>
       transport.request<VolumeDetailResponse>(resolvePath(ENDPOINTS.volumeDetail, volumeKey)),
+    listVolumeDependencies: (volumeKey) =>
+      transport.request<DependencyListResponse>(
+        resolvePath(ENDPOINTS.volumeDependencies, volumeKey),
+      ),
     listVolumeAudit: (volumeKey) =>
-      transport.request<AuditEventListResponse>(resolvePath(ENDPOINTS.volumeAudit, volumeKey)),
+      transport.request<AuditResponse>(ENDPOINTS.audit, {
+        query: { volume_key: volumeKey },
+      }),
     searchFiles: (query) =>
       transport.request<FileSearchResponse>(ENDPOINTS.explorerSearch, { query: { q: query } }),
     listAdmissionDecisions: () =>
@@ -79,8 +119,9 @@ export function createClient(transport: AdminTransport): OlympusAdminClient {
     listAlerts: () => transport.request<AlertListResponse>(ENDPOINTS.alerts),
     listBackupStatus: () => transport.request<BackupStatusListResponse>(ENDPOINTS.backupUsers),
     getMediaStatus: () => transport.request<MediaStatusResponse>(ENDPOINTS.mediaStatus),
-    getIdentityOverview: () =>
-      transport.request<IdentityOverviewResponse>(ENDPOINTS.identityOverview),
+    getIdentityRoles: () => transport.request<IdentityRolesResponse>(ENDPOINTS.identityRoles),
+    getIdentityCapabilities: () =>
+      transport.request<IdentityCapabilitiesResponse>(ENDPOINTS.identityCapabilities),
   };
 }
 

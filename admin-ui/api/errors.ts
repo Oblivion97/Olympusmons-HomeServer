@@ -1,11 +1,13 @@
 import type { ApiErrorBody } from './types';
 
 /**
- * Client-side API problem. ASSUMPTION envelope: no HTTP API is published yet;
- * codes mirror the published contract exception names (api/types.ts
- * `API_ERROR_CODES`) so the Phase 5 API task can adopt or rename them
- * deliberately. The UI renders `code` + `message` verbatim — failure states
- * are never hidden (A6 role rule: "hide uncertainty" is forbidden).
+ * Client-side API problem. The wire envelope `{ error: { code, message,
+ * details } }` is ADOPTED by the integrated API (controlplane/models.py
+ * `ErrorResponse`; controlplane/README.md §2). Codes mirror the published
+ * contract exception names plus the API's transport codes (api/types.ts
+ * `API_ERROR_CODES`). The UI renders `code` + `message` verbatim — failure
+ * states are never hidden (A6 role rule: "hide uncertainty" is forbidden).
+ * `contract_violation` stays a CLIENT-side guard code: the API never emits it.
  */
 export class ApiProblem extends Error {
   readonly code: string;

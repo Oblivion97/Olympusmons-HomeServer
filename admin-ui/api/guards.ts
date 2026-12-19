@@ -1,17 +1,22 @@
 /**
- * Runtime shape guards for contract-mirrored types (SPR1-A6-01).
+ * Runtime shape guards for contract-mirrored types.
  *
  * The adapters validate every payload against the published contract shape
  * before it reaches a view — a malformed response becomes an
  * `ApiProblem('contract_violation', …)` instead of silently rendering wrong
- * state (fail closed, matching the platform's guard philosophy).
+ * state (fail closed, matching the platform's guards).
  *
  * These guards validate exactly what the published contracts define:
- * enum membership, field presence and primitive types. They deliberately do
- * NOT enforce invariants the engine owns (e.g. allocation sum rules) — the
- * UI displays, it does not re-adjudicate.
+ * enum membership, field presence and primitive types, plus the few
+ * engine-owned invariants the A8 review (SPR1-A8-02 LOW-2) required the UI to
+ * mirror (role/service id membership, backup folder policy shapes, throttling
+ * reason vocabulary, the §9.4 alternative-option invariant). They deliberately
+ * do NOT re-adjudicate other engine invariants (e.g. allocation sum rules) —
+ * the UI displays, it does not re-compute.
  *
- * ⚠️ PRE-API-SPEC DRAFT — Phase 5 must reconcile or amend.
+ * SPR2-A6-02: reconciled with the integrated control-plane API
+ * (controlplane/README.md §4) — audit categories are free-form strings
+ * (amendment), envelope-level parsers pin the reconciled response shapes.
  */
 
 import { contractViolation } from './errors';
@@ -20,38 +25,58 @@ import {
   ADMISSION_REASON_CODES,
   BACKUP_CAPABILITIES,
   CROSS_USER_GRANT_CAPABILITIES,
+  DEPENDENCY_CATEGORIES,
+  DEPENDENCY_STATUSES,
   MEDIA_CAPABILITIES,
+  MEDIA_SERVICE_NAMES,
   PROTECTION_ACTION_ORDER,
+  ROLE_IDS,
   THRESHOLD_LEVELS,
   VOLUME_STATES,
   type AdmissionDecisionItem,
+  type AdmissionDecisionListResponse,
   type AdmissionDecisionView,
+  type AdmissionPolicyResponse,
   type AdmissionPolicyView,
   type AdmissionReasonView,
   type ActiveStreamView,
+  type AlertListResponse,
   type AlertRecordView,
   type AlertSeverity,
   type AllocationSummary,
   type AlternativeOptionView,
-  type AuditCategory,
   type AuditEvent,
   type BackupAccessGrantView,
+  type BackupStatusListResponse,
   type BackupUserStatusView,
+  type CapabilityCellView,
+  type DependencyListResponse,
+  type DependencyRecordView,
+  type DependencyStatus,
   type DownloadQueueItemView,
   type FileLocationRecord,
+  type FileSearchResponse,
+  type FolderPolicyView,
+  type IdentityCapabilitiesResponse,
+  type IdentityRolesResponse,
   type InventoryCoverage,
   type MediaServiceStatusView,
+  type MediaStatusResponse,
   type MetricStatus,
   type MountSafetyDecisionView,
   type MountSafetyReason,
   type ReadingView,
   type RetentionPolicyView,
+  type RoleId,
   type RoleView,
   type ThrottlingPlanView,
   type ThrottlingStepView,
   type ThresholdBehaviors,
   type ThresholdDecisionView,
   type ThresholdLevel,
+  type VersioningStrategyView,
+  type VolumeDetailResponse,
+  type VolumeListResponse,
   type VolumeRecord,
   type VolumeState,
   type WorkloadClass,
@@ -297,25 +322,33 @@ export function parseMountSafetyDecision(raw: unknown): MountSafetyDecisionView 
 /* Storage — audit events                                             */
 /* ------------------------------------------------------------------ */
 
-const AUDIT_CATEGORIES: readonly AuditCategory[] = [
-  'discovery',
-  'lifecycle',
-  'allocation',
-  'custom',
-] as const;
-
+/**
+ * One merged audit event. `category` is FREE-FORM TEXT in both DDLs (the
+ * published registries also write `eject` and `dependency`) — the
+ * reconciliation amendment says unknown categories are displayable data, so
+ * the guard validates the category as a plain string, never a closed enum.
+ * `source` discriminates the volume registry (`volume_id`) from the
+ * dependency registry (`volume_key`).
+ */
 export function parseAuditEvent(raw: unknown): AuditEvent {
   const ctx = new GuardContext();
   const o = obj(ctx, raw, 'audit event');
-  return {
+  const source = enumOf(ctx, o['source'], 'source', [
+    'volume_registry',
+    'dependency_registry',
+  ] as const);
+  const common = {
     id: num(ctx, o, 'id'),
     occurred_at: str(ctx, o, 'occurred_at'),
     actor: str(ctx, o, 'actor'),
-    category: enumOf<AuditCategory>(ctx, o['category'], 'category', AUDIT_CATEGORIES),
-    volume_id: nullableNum(ctx, o, 'volume_id'),
+    category: str(ctx, o, 'category'),
     event: str(ctx, o, 'event'),
     details: jsonValue(ctx, o['details'], 'details'),
   };
+  if (source === 'volume_registry') {
+    return { source, ...common, volume_id: nullableNum(ctx, o, 'volume_id') };
+  }
+  return { source, ...common, volume_key: nullableStr(ctx, o, 'volume_key') };
 }
 
 /* ------------------------------------------------------------------ */
@@ -339,8 +372,11 @@ export function parseRoleView(raw: unknown): RoleView {
   const o = obj(ctx, raw, 'role');
   const displayName = str(ctx, o, 'display_name');
   if (displayName.length === 0) fail(ctx, 'display_name', 'non-empty string', displayName);
+  // LOW-2 fix: the role id is a closed six-member set (identity/model.py
+  // `Role`) — validate membership instead of casting.
+  const roleId = enumOf<RoleId>(ctx, o['role_id'], 'role_id', ROLE_IDS);
   return {
-    role: str(ctx, o, 'role') as RoleView['role'],
+    role_id: roleId,
     display_name: displayName,
     media_capabilities: capabilityList(ctx, o['media_capabilities'], 'media_capabilities', 'media'),
     backup_capabilities: capabilityList(ctx, o['backup_capabilities'], 'backup_capabilities', 'backup'),
@@ -400,10 +436,22 @@ export function parseAlternativeOption(raw: unknown): AlternativeOptionView | nu
   const o = nullableObj(ctx, raw, 'alternative');
   if (o === null) return null;
   const kind = enumOf(ctx, o['kind'], 'alternative.kind', ['direct_play', 'lower_bitrate'] as const);
+  const maxBitrate = nullableNum(ctx, o, 'max_bitrate_kbps');
+  // LOW-2 fix: mirror the engine invariant (monitoring/decision.py — §9.4):
+  // a direct_play alternative carries max_bitrate_kbps: null; a lower_bitrate
+  // alternative carries a POSITIVE ceiling.
+  if (kind === 'direct_play' && maxBitrate !== null) {
+    ctx.fail('alternative: a direct_play option carries max_bitrate_kbps: null');
+    throw contractViolation(ctx.problems.join('; '));
+  }
+  if (kind === 'lower_bitrate' && (maxBitrate === null || maxBitrate <= 0)) {
+    ctx.fail('alternative: a lower_bitrate option requires a positive max_bitrate_kbps');
+    throw contractViolation(ctx.problems.join('; '));
+  }
   return {
     kind,
     detail: str(ctx, o, 'detail'),
-    max_bitrate_kbps: nullableNum(ctx, o, 'max_bitrate_kbps'),
+    max_bitrate_kbps: maxBitrate,
   };
 }
 
@@ -550,6 +598,44 @@ export function parseAdmissionPolicy(raw: unknown): AdmissionPolicyView {
 /* Backup                                                             */
 /* ------------------------------------------------------------------ */
 
+export function parseVersioningStrategy(raw: unknown): VersioningStrategyView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'versioning');
+  const type = str(ctx, o, 'versioning_type');
+  // `''` = disabled — refused for backup folders (backup/policy.py), but the
+  // shape guard only checks the five documented values.
+  if (!['trashcan', 'simple', 'staggered', 'external', ''].includes(type)) {
+    ctx.fail(`versioning_type: '${type}' is not a documented versioning strategy`);
+    throw contractViolation(ctx.problems.join('; '));
+  }
+  return {
+    versioning_type: type as VersioningStrategyView['versioning_type'],
+    cleanout_days: num(ctx, o, 'cleanout_days'),
+    keep_versions: nullableNum(ctx, o, 'keep_versions'),
+    max_age_days: num(ctx, o, 'max_age_days'),
+    versions_path: str(ctx, o, 'versions_path'),
+    cleanup_interval_s: num(ctx, o, 'cleanup_interval_s'),
+    external_command: str(ctx, o, 'external_command'),
+  };
+}
+
+export function parseFolderPolicy(raw: unknown): FolderPolicyView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'folder');
+  return {
+    name: str(ctx, o, 'name'),
+    device_class: enumOf(ctx, o['device_class'], 'device_class', ['phone', 'pc'] as const),
+    rel_path: str(ctx, o, 'rel_path'),
+    server_folder_type: enumOf(ctx, o['server_folder_type'], 'server_folder_type', [
+      'send_receive',
+      'send_only',
+      'receive_only',
+    ] as const),
+    versioning: parseVersioningStrategy(o['versioning']),
+    bidirectional_deletion_opt_in: bool(ctx, o, 'bidirectional_deletion_opt_in'),
+  };
+}
+
 export function parseRetentionPolicy(raw: unknown): RetentionPolicyView | null {
   const ctx = new GuardContext();
   const o = nullableObj(ctx, raw, 'retention');
@@ -572,7 +658,10 @@ export function parseBackupUserStatus(raw: unknown): BackupUserStatusView {
     used_bytes: nullableNum(ctx, o, 'used_bytes'),
     state: enumOf(ctx, o['state'], 'state', ['fresh', 'stale', 'unknown'] as const),
     last_sync_at: nullableStr(ctx, o, 'last_sync_at'),
-    folders: arr(ctx, o, 'folders', (c, entry) => obj(c, entry, 'folders[]') as never),
+    // LOW-2 fix: folder entries are validated against the full
+    // FolderPolicyView shape (versioning included), not accepted as bare
+    // objects.
+    folders: arr(ctx, o, 'folders', (c, entry) => parseFolderPolicy(entry)),
   };
 }
 
@@ -584,7 +673,14 @@ export function parseMediaServiceStatus(raw: unknown): MediaServiceStatusView {
   const ctx = new GuardContext();
   const o = obj(ctx, raw, 'media service');
   return {
-    service: str(ctx, o, 'service') as MediaServiceStatusView['service'],
+    // LOW-2 fix: the service name is a closed seven-member set
+    // (media/README.md §1/§2) — validate membership instead of casting.
+    service: enumOf<MediaServiceStatusView['service']>(
+      ctx,
+      o['service'],
+      'service',
+      MEDIA_SERVICE_NAMES,
+    ),
     image: str(ctx, o, 'image'),
     ports: strArray(ctx, o['ports'], 'ports'),
     runtime_state: enumOf(ctx, o['runtime_state'], 'runtime_state', [
@@ -627,12 +723,22 @@ export function parseThrottlingStep(raw: unknown): ThrottlingStepView {
 export function parseThrottlingPlan(raw: unknown): ThrottlingPlanView {
   const ctx = new GuardContext();
   const o = obj(ctx, raw, 'throttling plan');
+  // LOW-2 fix: plan reason codes come from the same stable 30-code vocabulary
+  // as decision reasons (media/throttling.py mirrors the admission engine) —
+  // validate them instead of accepting any string.
+  const reasonCodes = strArray(ctx, o['reason_codes'], 'reason_codes');
+  for (const code of reasonCodes) {
+    if (!(ADMISSION_REASON_CODES as readonly string[]).includes(code)) {
+      ctx.fail(`reason_codes: '${code}' is not in the stable vocabulary`);
+      throw contractViolation(ctx.problems.join('; '));
+    }
+  }
   return {
     outcome: enumOf(ctx, o['outcome'], 'outcome', ADMISSION_OUTCOMES),
     steps: arr(ctx, o, 'steps', (c, entry) => parseThrottlingStep(entry)),
     alternative: parseAlternativeOption(o['alternative']),
     retry_advisable: bool(ctx, o, 'retry_advisable'),
-    reason_codes: strArray(ctx, o['reason_codes'], 'reason_codes'),
+    reason_codes: reasonCodes,
   };
 }
 
@@ -698,5 +804,218 @@ export function parseAlertRecord(raw: unknown): AlertRecordView {
     message: str(ctx, o, 'message'),
     acknowledged: bool(ctx, o, 'acknowledged'),
     references_volume_key: nullableStr(ctx, o, 'references_volume_key'),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Storage — dependencies (§7.9 registry, reconciled Q6)              */
+/* ------------------------------------------------------------------ */
+
+export function parseDependencyRecord(raw: unknown): DependencyRecordView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'dependency');
+  return {
+    dependency_id: nullableNum(ctx, o, 'dependency_id'),
+    volume_key: str(ctx, o, 'volume_key'),
+    category: enumOf<DependencyRecordView['category']>(
+      ctx,
+      o['category'],
+      'category',
+      DEPENDENCY_CATEGORIES,
+    ),
+    owner: str(ctx, o, 'owner'),
+    path: nullableStr(ctx, o, 'path'),
+    status: enumOf<DependencyStatus>(ctx, o['status'], 'status', DEPENDENCY_STATUSES),
+    last_seen: str(ctx, o, 'last_seen'),
+    resolution_action: nullableStr(ctx, o, 'resolution_action'),
+    resolved_at: nullableStr(ctx, o, 'resolved_at'),
+    created_at: nullableStr(ctx, o, 'created_at'),
+    updated_at: nullableStr(ctx, o, 'updated_at'),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Envelope parsers — one per client-called endpoint                  */
+/* ------------------------------------------------------------------ */
+/* The validating transport layer (api/adapters/validate.ts) applies these
+ * per route, so BOTH transports (mock and http) return guard-passed payloads.
+ * Envelopes marked DEFERRED are served by the mock only (fixtures); against
+ * the live API they answer the error envelope and never reach a parser. */
+
+export function parseVolumeListResponse(raw: unknown): VolumeListResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'volume list');
+  return {
+    volumes: arr(ctx, o, 'volumes', (c, entry) => parseVolumeRecord(entry)),
+    generated_at: str(ctx, o, 'generated_at'),
+    count: num(ctx, o, 'count'),
+  };
+}
+
+export function parseVolumeDetailResponse(raw: unknown): VolumeDetailResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'volume detail');
+  return {
+    volume: parseVolumeRecord(o['volume']),
+    allocation:
+      o['allocation'] === null ? null : parseAllocationSummary(o['allocation']),
+    // Reconciliation Q4: thresholds/guard are null in the integrated API
+    // (no telemetry / no mount-probe path). A non-null payload must still
+    // match the full decision shape if a later telemetry task serves one.
+    thresholds:
+      o['thresholds'] === null ? null : parseThresholdDecision(o['thresholds']),
+    guard: o['guard'] === null ? null : parseMountSafetyDecision(o['guard']),
+  };
+}
+
+export function parseDependencyListResponse(raw: unknown): DependencyListResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'dependency list');
+  return {
+    volume_key: str(ctx, o, 'volume_key'),
+    dependencies: arr(ctx, o, 'dependencies', (c, entry) => parseDependencyRecord(entry)),
+    generated_at: str(ctx, o, 'generated_at'),
+    count: num(ctx, o, 'count'),
+  };
+}
+
+export function parseAuditResponse(raw: unknown): import('./types').AuditResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'audit response');
+  return {
+    generated_at: str(ctx, o, 'generated_at'),
+    count: num(ctx, o, 'count'),
+    limit: num(ctx, o, 'limit'),
+    truncated: bool(ctx, o, 'truncated'),
+    events: arr(ctx, o, 'events', (c, entry) => parseAuditEvent(entry)),
+  };
+}
+
+export function parseIdentityRolesResponse(raw: unknown): IdentityRolesResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'identity roles');
+  const grantCaps = strArray(ctx, o['cross_user_grant_capabilities'], 'cross_user_grant_capabilities');
+  for (const cap of grantCaps) {
+    if (!CROSS_USER_GRANT_CAPABILITIES.includes(cap)) {
+      ctx.fail(`cross_user_grant_capabilities: '${cap}' is not a cross-user grant capability`);
+      throw contractViolation(ctx.problems.join('; '));
+    }
+  }
+  return {
+    generated_at: str(ctx, o, 'generated_at'),
+    roles: arr(ctx, o, 'roles', (c, entry) => parseRoleView(entry)),
+    cross_user_grant_capabilities: grantCaps,
+    grant_rule: str(ctx, o, 'grant_rule'),
+  };
+}
+
+export function parseCapabilityCell(raw: unknown): CapabilityCellView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'capability cell');
+  const grantedRoles = strArray(ctx, o['granted_roles'], 'granted_roles');
+  for (const role of grantedRoles) {
+    if (!(ROLE_IDS as readonly string[]).includes(role)) {
+      ctx.fail(`granted_roles: '${role}' is not one of the six §6 role ids`);
+      throw contractViolation(ctx.problems.join('; '));
+    }
+  }
+  const capability = nullableStr(ctx, o, 'capability');
+  return {
+    domain: enumOf(ctx, o['domain'], 'domain', ['media', 'backup'] as const),
+    row: str(ctx, o, 'row'),
+    column: str(ctx, o, 'column'),
+    cell: str(ctx, o, 'cell'),
+    capability,
+    granted_roles: grantedRoles as RoleId[],
+    requires_explicit_grant: bool(ctx, o, 'requires_explicit_grant'),
+    note: nullableStr(ctx, o, 'note'),
+  };
+}
+
+export function parseIdentityCapabilitiesResponse(raw: unknown): IdentityCapabilitiesResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'identity capabilities');
+  return {
+    generated_at: str(ctx, o, 'generated_at'),
+    media_capabilities: capabilityList(ctx, o['media_capabilities'], 'media_capabilities', 'media'),
+    backup_capabilities: capabilityList(
+      ctx,
+      o['backup_capabilities'],
+      'backup_capabilities',
+      'backup',
+    ),
+    cross_user_grant_capabilities: (() => {
+      const caps = strArray(ctx, o['cross_user_grant_capabilities'], 'cross_user_grant_capabilities');
+      for (const cap of caps) {
+        if (!CROSS_USER_GRANT_CAPABILITIES.includes(cap)) {
+          ctx.fail(`cross_user_grant_capabilities: '${cap}' is not a cross-user grant capability`);
+          throw contractViolation(ctx.problems.join('; '));
+        }
+      }
+      return caps;
+    })(),
+    cells: arr(ctx, o, 'cells', (c, entry) => parseCapabilityCell(entry)),
+  };
+}
+
+export function parseFileSearchResponse(raw: unknown): FileSearchResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'file search');
+  return {
+    query: str(ctx, o, 'query'),
+    matches: arr(ctx, o, 'matches', (c, entry) => parseFileLocationRecord(entry)),
+    coverage: parseInventoryCoverage(o['coverage']),
+    generated_at: str(ctx, o, 'generated_at'),
+  };
+}
+
+export function parseAdmissionDecisionListResponse(raw: unknown): AdmissionDecisionListResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'admission decision list');
+  return {
+    decisions: arr(ctx, o, 'decisions', (c, entry) => parseAdmissionDecisionItem(entry)),
+    generated_at: str(ctx, o, 'generated_at'),
+  };
+}
+
+export function parseAdmissionPolicyResponse(raw: unknown): AdmissionPolicyResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'admission policy');
+  return {
+    policy: parseAdmissionPolicy(o['policy']),
+    generated_at: str(ctx, o, 'generated_at'),
+  };
+}
+
+export function parseAlertListResponse(raw: unknown): AlertListResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'alert list');
+  return {
+    alerts: arr(ctx, o, 'alerts', (c, entry) => parseAlertRecord(entry)),
+    generated_at: str(ctx, o, 'generated_at'),
+  };
+}
+
+export function parseBackupStatusListResponse(raw: unknown): BackupStatusListResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'backup status list');
+  return {
+    users: arr(ctx, o, 'users', (c, entry) => parseBackupUserStatus(entry)),
+    retention: parseRetentionPolicy(o['retention']),
+    generated_at: str(ctx, o, 'generated_at'),
+  };
+}
+
+export function parseMediaStatusResponse(raw: unknown): MediaStatusResponse {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'media status');
+  return {
+    services: arr(ctx, o, 'services', (c, entry) => parseMediaServiceStatus(entry)),
+    download_queue: arr(ctx, o, 'download_queue', (c, entry) => parseDownloadQueueItem(entry)),
+    last_throttling_plan:
+      o['last_throttling_plan'] === null
+        ? null
+        : parseThrottlingPlan(o['last_throttling_plan']),
+    generated_at: str(ctx, o, 'generated_at'),
   };
 }
