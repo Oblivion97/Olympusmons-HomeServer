@@ -1,0 +1,138 @@
+# ============================================================================
+# Olympus Mons — Backup service group (Syncthing) — SPR1-A5-01
+# Owner: A5 Backup & Recovery Engineer · Milestone: M6 backup beta (groundwork)
+#
+# STATUS: AUTHORING ONLY (risk class R1). This file has never been executed.
+# Docker Compose exists only on the Pi; deployment is a separate, Pi-gated
+# task (DEVELOPMENT_PLAN §11 Phase 8; ARCHITECTURE §14; docs/STATUS.md
+# "develop first, deploy later"). Nothing here touches a live system.
+#
+# IMAGE PIN (re-verified at authoring time, 2026-12-20, via the Docker Hub
+# registry API — primary source, same method as docs/research/arm64-image-survey.md):
+#   https://hub.docker.com/v2/repositories/syncthing/syncthing/tags?page_size=5&name=2.2
+#   Tag `2.2.0` (pushed 2026-12-08 by upstream maintainer `calmh`) is an OCI
+#   manifest list (amd64 + arm64 + arm/v7):
+#     - manifest-list (index) digest pinned below:
+#         sha256:49a99e4b6c1304ecd7b726a0fc04c6481a51aa47b5b1cecfb7b595f2ef4f9078
+#     - linux/arm64 per-arch image digest (the artifact the Pi will run):
+#         sha256:3d09b72bc0452fa73560faff741e5443148cc31f8aa22c15ff965d796d7bb2d0
+#         (compressed size 20,547,119 bytes; last pushed 2026-12-08T10:10:28Z)
+#   The @sha256: pin freezes the manifest the tag pointed at on 2026-12-20.
+#   A digest-pinned pull on the Pi must be re-verified at deployment
+#   (survey §3: registry evidence ≠ local artifact). Never `:latest`.
+#   Survey row: docs/research/arm64-image-survey.md §2.8 / §4.
+#
+# IMAGE BEHAVIOUR (verified from the official Dockerfile at tag v2.2.0,
+#   https://raw.githubusercontent.com/syncthing/syncthing/v2.2.0/Dockerfile):
+#   - EXPOSE 8384 22000/tcp 22000/udp 21027/udp; VOLUME /var/syncthing.
+#   - `curl` is installed in the image (healthcheck below uses it).
+#   - Entry point runs as root, chowns HOME to PUID:PGID, then drops
+#     privileges via su-exec. Do NOT set `user:`; control the UID/GID with
+#     the BACKUP_SYNC_UID/BACKUP_SYNC_GID env vars (dedicated backup service
+#     account, ARCHITECTURE §11.1 — values are deployment decisions, see
+#     .env.example).
+#   - The bundled binary is built with `-no-upgrade`: Syncthing cannot
+#     self-upgrade inside the container. Updates flow through a reviewed
+#     `docker compose pull` per ARCHITECTURE §16 (update policy).
+#   - STHOMEDIR=/var/syncthing/config: the config volume below therefore
+#     holds `<CONFIG_ROOT>/config` inside it.
+# ============================================================================
+
+name: olympus-backup
+
+services:
+  syncthing:
+    # Tag + manifest-list digest, re-verified 2026-12-20 (see header).
+    image: syncthing/syncthing:2.2.0@sha256:49a99e4b6c1304ecd7b726a0fc04c6481a51aa47b5b1cecfb7b595f2ef4f9078
+    container_name: olympus-backup-syncthing
+    environment:
+      # Dedicated backup service account (ARCHITECTURE §11.1: separate
+      # service accounts). Deployment provisions the account and sets the
+      # UID/GID in .env; 1000 is the image default, not a decision.
+      PUID: "${BACKUP_SYNC_UID:?set BACKUP_SYNC_UID in .env - see .env.example}"
+      PGID: "${BACKUP_SYNC_GID:?set BACKUP_SYNC_GID in .env - see .env.example}"
+      # Group/other permission posture for synced data (owner rw, group r,
+      # world none). Final ownership model (service account vs per-user
+      # groups; Samba force user) is a deployment-time decision recorded
+      # with identity (A3) — see backup/README.md §3.
+      UMASK: "0027"
+      # Container-internal GUI bind. Host-side exposure is controlled by the
+      # ports block (loopback only) — never widen it to the LAN directly.
+      STGUIADDRESS: "0.0.0.0:8384"
+    ports:
+      # ---- Sync protocol: LAN-only by intent (ARCHITECTURE §14). Port
+      # exposure is an R3-gated change at deployment: host firewall rules
+      # must allowlist only the LAN/Tailscale interfaces. No router
+      # forwarding, ever (§14).
+      - "22000:22000/tcp"   # sync protocol (TCP)
+      - "22000:22000/udp"   # sync protocol (QUIC)
+      # Local device discovery broadcast (UDP). Caveat — Docker NAT does not
+      # forward subnet broadcasts, so LAN devices may not auto-discover the
+      # container; deployment should pair devices by explicit device ID
+      # (recommended) and verify discovery behaviour on target (Pi-gated).
+      - "21027:21027/udp"
+      # ---- Web GUI: bound to the Pi host loopback ONLY. Not LAN-visible.
+      # Administration reaches it via SSH/Tailscale tunnel (§14); serving it
+      # through the platform reverse proxy is a later, separately reviewed
+      # change (R2). Do not replace 127.0.0.1 with 0.0.0.0.
+      - "127.0.0.1:8384:8384"
+    volumes:
+      # Syncthing configuration + index databases live on reliable SYSTEM
+      # storage (ARCHITECTURE §11.1: keep app configs on system storage or a
+      # specifically protected volume) so config survives backup-drive loss.
+      - type: bind
+        source: ${CONFIG_ROOT:?set CONFIG_ROOT in .env - see .env.example}
+        target: /var/syncthing
+      # Per-user backup areas on the managed backup volume. BACKUP_ROOT is
+      # the env-configured managed mount point from the storage registry
+      # contract (storage/README.md §7); the `users/` subtree is the narrow
+      # slice this container needs — the container never sees the rest of
+      # the volume (least privilege, §11.1). Layout constant: one directory
+      # per user, exactly <BACKUP_ROOT>/users/<username> (backup/policy.py
+      # user_root(); backup/smb.conf.template [backup] share path %u).
+      # Deployment prereq: the storage manager must verify the volume
+      # identity (WriteGuard, storage/README.md §7) BEFORE this group starts
+      # — a vanished drive must never fall back to root-fs writes (§11.2).
+      - type: bind
+        source: ${BACKUP_ROOT:?set BACKUP_ROOT in .env - see .env.example}/users
+        target: /data/backup-users
+    healthcheck:
+      # Same endpoint the official image's own HEALTHCHECK uses
+      # (/rest/noauth/health → "OK"; curl ships in the image).
+      test: ["CMD", "curl", "-fkLsS", "-m", "2", "http://127.0.0.1:8384/rest/noauth/health"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+      start_period: 2m
+    # Controlled restart policy (§11.1): auto-restart on failure and on
+    # reboot, but a manual stop stays stopped across daemon restarts.
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      # Least privilege (§14): no privilege escalation inside the container.
+      # The image drops to PUID:PGID via su-exec, which is unaffected by
+      # no-new-privileges; confirm on target at deployment (Pi-gated).
+      - no-new-privileges:true
+    # ---- Conservative resource limits for the 8 GB Pi (§11.1). Syncthing is
+    # the lightest service in the stack (~20 MiB image; typically tens of MiB
+    # RSS at runtime — runtime figures are UNVERIFIED until target
+    # validation). 512 MiB ceiling bounds blast radius without starving
+    # versioning/index work; 0.50 CPU keeps a large sync job from crowding
+    # media workloads (§9). Re-tune only from measured Pi evidence (§9.5).
+    mem_limit: 512m
+    mem_reservation: 128m
+    cpus: 0.50
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  # Dedicated backup network (§11.1 separate service groups): this compose
+  # project shares no network with the media or platform groups, and no
+  # external network is attached. The container reaches only the LAN egress
+  # needed for device sync; everything else is isolated by construction.
+  backup-sync:
+    driver: bridge
