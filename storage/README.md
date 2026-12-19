@@ -343,7 +343,7 @@ class CommandRunner(ABC):
 python -m unittest discover -s tests/storage -v
 ```
 
-* 163 unit tests, fixtures only (string fixtures shaped like real `lsblk`/`blkid`/
+* 164 unit tests, fixtures only (string fixtures shaped like real `lsblk`/`blkid`/
   `findmnt` output; no real devices, no real disks).
 * Registry test databases are created under `tmp/spr1-a2-01-tests/` (gitignored,
   `*.sqlite3`/`*.db` excluded) or the OS temp dir, and are deleted in `tearDown`.
