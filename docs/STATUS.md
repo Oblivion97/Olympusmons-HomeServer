@@ -27,10 +27,11 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 |---|---|---|---|
 | SPR0-A1-01 | A1 | [agents/briefs/SPR0-A1-01.md](../agents/briefs/SPR0-A1-01.md) | **Completed — pass (2026-12-20)**; report: [docs/sprint-0-discovery.md](sprint-0-discovery.md) |
 | SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | **Integrated (2026-12-20)** — merged `dfc135a` into `develop`; suite 164/164 post-merge; review: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
-| SPR1-A2-02 | A2 | [agents/briefs/SPR1-A2-02.md](../agents/briefs/SPR1-A2-02.md) | **Re-reviewed — APPROVE-WITH-CHANGES (SPR1-A8-02)**: F1–F7 verified fixed, 4 new non-blocking findings (N1 Medium, N2–N4 Low); merge pending owner branch-model confirmation (risk 7) |
+| SPR1-A2-02 | A2 | [agents/briefs/SPR1-A2-02.md](../agents/briefs/SPR1-A2-02.md) | **Integrated (2026-12-20)** — merged `a3984a6` into `main`; post-merge suite 179/179 under both runtimes; re-review: [docs/reviews/SPR1-A8-02.md](reviews/SPR1-A8-02.md) |
+| SPR1-A2-03 | A2 | [agents/briefs/SPR1-A2-03.md](../agents/briefs/SPR1-A2-03.md) | In progress — N1/N2 fast-follow on branch `task/SPR1-A2-03` |
 | SPR1-A8-01 | A8 | [agents/briefs/SPR1-A8-01.md](../agents/briefs/SPR1-A8-01.md) | **Completed — APPROVE-WITH-CHANGES** (0 Critical/High, 3 Medium F1–F3, 5 Low F4–F7); report: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
 | SPR1-A8-02 | A8 | [agents/briefs/SPR1-A8-02.md](../agents/briefs/SPR1-A8-02.md) | **Completed — APPROVE-WITH-CHANGES** (F1–F7 all verified fixed; new N1 Medium, N2–N4 Low); report: [docs/reviews/SPR1-A8-02.md](reviews/SPR1-A8-02.md) |
-| SPR1-A2-03 | A2 | [agents/briefs/SPR1-A2-03.md](../agents/briefs/SPR1-A2-03.md) | Briefed — N1/N2 fast-follow; dispatch after branch-model confirmation |
+| SPR1-A8-03 | A8 | (brief pending) | Queued — re-review of SPR1-A2-03 |
 | SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | Briefed — queued; launches after SPR1-A2-02 integrates |
 
 ## Architecture decisions
