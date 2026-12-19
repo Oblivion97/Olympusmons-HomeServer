@@ -21,6 +21,34 @@ PACKAGE_DIR = pathlib.Path(__file__).resolve().parents[2] / "monitoring"
 #: ``__future__`` only enables postponed annotation evaluation.
 ALLOWED_IMPORTS = {"__future__", "dataclasses", "enum", "math", "typing"}
 
+#: Raw text tokens that must never appear in ``monitoring/`` sources
+#: (SPR1-A8-06 LOW-4): no file I/O, no process/socket/URL access, and no
+#: pathlib write APIs — even if a future import allowlist were relaxed.
+FORBIDDEN_IO_TOKENS = (
+    "open(",
+    "subprocess",
+    "socket",
+    "urllib",
+    "os.system",
+    ".write_text(",
+    ".write_bytes(",
+    ".mkdir(",
+    ".unlink(",
+    ".touch(",
+)
+
+#: AST ``Call`` shapes that constitute I/O regardless of how they are named.
+FORBIDDEN_CALL_FUNCTIONS = {"open", "system", "popen"}
+FORBIDDEN_CALL_ATTRIBUTES = {
+    "write_text",
+    "write_bytes",
+    "mkdir",
+    "unlink",
+    "touch",
+    "system",
+    "popen",
+}
+
 
 def monitoring_sources():
     return sorted(PACKAGE_DIR.glob("*.py"))
@@ -57,6 +85,41 @@ class PurityTests(unittest.TestCase):
                               feature_version=(3, 11))
                 except SyntaxError as error:  # pragma: no cover - failure path
                     self.fail(f"{path.name} uses post-3.11 syntax: {error}")
+
+    def test_no_io_call_sites(self):
+        """SPR1-A8-06 LOW-4: no I/O call sites anywhere in monitoring/.
+
+        Scans every module for forbidden I/O tokens (open(, subprocess,
+        socket, urllib, os.system, pathlib write APIs) and for AST Call
+        nodes invoking them, so the no-I/O guarantee stays mechanically
+        enforced as the package grows.
+        """
+        for path in monitoring_sources():
+            with self.subTest(file=path.name):
+                source = path.read_text(encoding="utf-8")
+                for token in FORBIDDEN_IO_TOKENS:
+                    self.assertNotIn(
+                        token,
+                        source,
+                        msg=(f"{path.name} contains forbidden I/O token "
+                             f"{token!r}"),
+                    )
+                tree = ast.parse(source, filename=str(path))
+                for node in ast.walk(tree):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    if isinstance(node.func, ast.Name):
+                        self.assertNotIn(
+                            node.func.id,
+                            FORBIDDEN_CALL_FUNCTIONS,
+                            msg=f"{path.name} calls {node.func.id}()",
+                        )
+                    elif isinstance(node.func, ast.Attribute):
+                        self.assertNotIn(
+                            node.func.attr,
+                            FORBIDDEN_CALL_ATTRIBUTES,
+                            msg=f"{path.name} calls .{node.func.attr}()",
+                        )
 
 
 class PublicSurfaceTests(unittest.TestCase):
