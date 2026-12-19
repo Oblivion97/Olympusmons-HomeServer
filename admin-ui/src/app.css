@@ -1,0 +1,87 @@
+/*
+ * Olympus Mons admin UI — global stylesheet (SPR1-A6-01).
+ * Accessibility baseline: WCAG 2.1 AA contrast targets, visible
+ * :focus-visible outlines, prefers-reduced-motion support, sr-only utility.
+ */
+
+:root {
+  --bg: #f4f5f7;
+  --panel: #ffffff;
+  --ink: #1a1c1e;        /* on --bg / --panel: ≥ 15:1 */
+  --muted: #44484d;      /* on --bg: ≥ 7:1 */
+  --line: #d4d8dd;
+  --accent: #0b5cad;
+  --accent-ink: #ffffff;
+  --focus: #0b5cad;
+
+  /* Chip tones — text on tinted backgrounds, all ≥ 4.5:1 */
+  --ok-bg: #dff3e4;      --ok-ink: #0f5c26;
+  --notice-bg: #e4e9f2;  --notice-ink: #2b3a55;
+  --warning-bg: #fdeeca; --warning-ink: #6b4b00;
+  --critical-bg: #fbdcdc; --critical-ink: #8f1d1d;
+  --unknown-bg: #e6e8ec; --unknown-ink: #3d434a;
+  --accentchip-bg: #d9e8f7; --accentchip-ink: #0b4a8f;
+
+  --radius: 8px;
+  --shadow: 0 1px 2px rgba(20, 24, 28, 0.08);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  color: var(--ink);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+h1, h2, h3 {
+  line-height: 1.2;
+  margin: 0 0 0.5rem;
+}
+
+a {
+  color: var(--accent);
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  left: -999px;
+  top: 0;
+  background: var(--panel);
+  padding: 0.5rem 1rem;
+  z-index: 10;
+}
+
+.skip-link:focus {
+  left: 0.5rem;
+  top: 0.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
