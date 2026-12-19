@@ -1,0 +1,79 @@
+"""Unit tests for the purity and portability contract of ``monitoring/``.
+
+The brief requires: pure functions only (no telemetry collection, no OS
+probing), stdlib only, a Python API surface of at most 3.11, and a decision
+type that cannot express terminating an existing stream.  These tests scan
+the package source to keep those promises true.
+"""
+
+from __future__ import annotations
+
+import ast
+import enum
+import pathlib
+import unittest
+
+import monitoring
+
+PACKAGE_DIR = pathlib.Path(__file__).resolve().parents[2] / "monitoring"
+
+#: The complete set of modules the pure decision model may import.
+#: ``__future__`` only enables postponed annotation evaluation.
+ALLOWED_IMPORTS = {"__future__", "dataclasses", "enum", "math", "typing"}
+
+
+def monitoring_sources():
+    return sorted(PACKAGE_DIR.glob("*.py"))
+
+
+class PurityTests(unittest.TestCase):
+    def test_package_sources_exist(self):
+        sources = monitoring_sources()
+        self.assertGreaterEqual(len(sources), 5)
+
+    def test_only_stdlib_data_model_imports_are_used(self):
+        """No OS probing, no I/O, no telemetry imports anywhere."""
+        for path in monitoring_sources():
+            with self.subTest(file=path.name):
+                tree = ast.parse(path.read_text(encoding="utf-8"),
+                                 filename=str(path))
+                imported = set()
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        imported.update(
+                            alias.name.split(".")[0] for alias in node.names
+                        )
+                    elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                        if node.module:
+                            imported.add(node.module.split(".")[0])
+                self.assertLessEqual(imported, ALLOWED_IMPORTS)
+
+    def test_syntax_stays_within_the_python_311_surface(self):
+        for path in monitoring_sources():
+            with self.subTest(file=path.name):
+                source = path.read_text(encoding="utf-8")
+                try:
+                    ast.parse(source, filename=str(path),
+                              feature_version=(3, 11))
+                except SyntaxError as error:  # pragma: no cover - failure path
+                    self.fail(f"{path.name} uses post-3.11 syntax: {error}")
+
+
+class PublicSurfaceTests(unittest.TestCase):
+    def test_declared_exports_resolve(self):
+        for name in monitoring.__all__:
+            with self.subTest(export=name):
+                self.assertTrue(hasattr(monitoring, name))
+
+    def test_no_enum_anywhere_expresses_terminating_an_existing_stream(self):
+        for name in monitoring.__all__:
+            value = getattr(monitoring, name)
+            if isinstance(value, type) and issubclass(value, enum.Enum):
+                with self.subTest(enum=name):
+                    values = {member.value for member in value}
+                    self.assertNotIn("terminate_existing", values)
+                    self.assertNotIn("terminate", " ".join(values))
+
+
+if __name__ == "__main__":
+    unittest.main()
