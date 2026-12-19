@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS schema_version (
 CREATE TABLE IF NOT EXISTS volumes (
     id             INTEGER PRIMARY KEY,
     volume_key     TEXT    NOT NULL UNIQUE,
-    fs_uuid        TEXT,
+    fs_uuid        TEXT    UNIQUE,
     partition_uuid TEXT,
     serial         TEXT,
     wwn            TEXT,
@@ -314,6 +314,16 @@ class StorageRegistry:
                 )
                 record = self._get_by_id(conn, int(row["id"]))
                 return record, False
+            if ident.fs_uuid:
+                clash = conn.execute(
+                    "SELECT id FROM volumes WHERE fs_uuid = ?", (ident.fs_uuid,)
+                ).fetchone()
+                if clash is not None:
+                    raise ValidationError(
+                        f"filesystem UUID {ident.fs_uuid!r} is already registered to a "
+                        f"different volume (id {clash['id']}); duplicate — owner review "
+                        "required before recording"
+                    )
             cur = conn.execute(
                 """
                 INSERT INTO volumes

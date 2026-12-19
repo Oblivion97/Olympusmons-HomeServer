@@ -115,7 +115,7 @@ CREATE TABLE schema_version (
 CREATE TABLE volumes (
     id             INTEGER PRIMARY KEY,
     volume_key     TEXT    NOT NULL UNIQUE,      -- stable identity key
-    fs_uuid        TEXT,                          -- primary identity component
+    fs_uuid        TEXT    UNIQUE,               -- primary identity component (NULL allowed)
     partition_uuid TEXT,
     serial         TEXT,
     wwn            TEXT,
@@ -156,6 +156,11 @@ CREATE TABLE audit_events (
 ```
 
 ### Volume state machine
+
+`fs_uuid` carries a UNIQUE constraint (brief criterion 3): the registry refuses to
+record a second volume with the same filesystem UUID (`ValidationError`, "duplicate —
+owner review required"). Scan-level duplicates (same stable key twice in one scan)
+are flagged by `classify_scan` before any write reaches the registry.
 
 ```
 unregistered ──request_registration──▶ pending

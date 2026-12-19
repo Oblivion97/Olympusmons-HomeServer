@@ -157,6 +157,18 @@ class SchemaTests(RegistryTestBase):
                     " VALUES ('fs:x', 'active', 'now', 'now')"
                 )
 
+    def test_fs_uuid_is_unique_across_volumes(self):
+        """Brief criterion 3: unique fs_uuid (DB-level backstop)."""
+        record = self.register_media_volume()
+        with sqlite3.connect(self.db_path) as conn:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO volumes (volume_key, fs_uuid, state, created_at, updated_at)"
+                    " VALUES ('fs:other-key', 'aaaa-1111-bbbb-2222', 'unregistered', 'now', 'now')"
+                )
+        # volume_key remains unique too
+        self.assertEqual(self.registry.get(record.volume_key).volume_key, record.volume_key)
+
 
 class DiscoveryRecordingTests(RegistryTestBase):
     def test_new_volume_recorded_as_unregistered(self):
