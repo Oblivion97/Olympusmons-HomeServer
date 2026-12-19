@@ -1,0 +1,171 @@
+test_all_seven_pin_variables_present (test_env_template.TemplateContractTests.test_all_seven_pin_variables_present) ... ok
+test_bind_address_placeholder_is_loopback (test_env_template.TemplateContractTests.test_bind_address_placeholder_is_loopback) ... ok
+test_documented_verification_sources_present (test_env_template.TemplateContractTests.test_documented_verification_sources_present) ... ok
+test_every_interpolated_variable_is_defined (test_env_template.TemplateContractTests.test_every_interpolated_variable_is_defined) ... ok
+test_media_root_and_config_root_differ (test_env_template.TemplateContractTests.test_media_root_and_config_root_differ) ... ok
+test_no_secret_shaped_keys_with_values (test_env_template.TemplateContractTests.test_no_secret_shaped_keys_with_values) ... ok
+test_pin_values_carry_exact_tag_and_list_digest (test_env_template.TemplateContractTests.test_pin_values_carry_exact_tag_and_list_digest) ... ok
+test_storage_roots_present_and_absolute_posix (test_env_template.TemplateContractTests.test_storage_roots_present_and_absolute_posix) ... ok
+test_dedicated_media_network (test_media_artifacts.AuthoredArtifactsAreValid.test_dedicated_media_network) ... ok
+test_every_service_has_policy_and_limits (test_media_artifacts.AuthoredArtifactsAreValid.test_every_service_has_policy_and_limits) ... ok
+test_exactly_the_seven_media_services (test_media_artifacts.AuthoredArtifactsAreValid.test_exactly_the_seven_media_services) ... ok
+test_files_exist (test_media_artifacts.AuthoredArtifactsAreValid.test_files_exist) ... ok
+test_jellyfin_mounts_library_read_only (test_media_artifacts.AuthoredArtifactsAreValid.test_jellyfin_mounts_library_read_only) ... ok
+test_published_ports_bind_configurable_interface (test_media_artifacts.AuthoredArtifactsAreValid.test_published_ports_bind_configurable_interface) ... ok
+test_qbittorrent_is_the_only_download_writer (test_media_artifacts.AuthoredArtifactsAreValid.test_qbittorrent_is_the_only_download_writer) ... ok
+test_seerr_keeps_standalone_port_5055 (test_media_artifacts.AuthoredArtifactsAreValid.test_seerr_keeps_standalone_port_5055) ... ok
+test_validator_reports_zero_errors_on_authored_files (test_media_artifacts.AuthoredArtifactsAreValid.test_validator_reports_zero_errors_on_authored_files) ... ok
+test_volumes_are_env_rooted_managed_paths (test_media_artifacts.AuthoredArtifactsAreValid.test_volumes_are_env_rooted_managed_paths) ... ok
+test_arm64_per_arch_digest_recorded_in_env_template (test_media_artifacts.AuthoredPinsMatchSurveyEvidence.test_arm64_per_arch_digest_recorded_in_env_template) ... ok
+test_compose_references_env_pin_variables (test_media_artifacts.AuthoredPinsMatchSurveyEvidence.test_compose_references_env_pin_variables) ... ok
+test_env_template_pins_match_verified_table (test_media_artifacts.AuthoredPinsMatchSurveyEvidence.test_env_template_pins_match_verified_table) ... ok
+test_no_latest_anywhere (test_media_artifacts.AuthoredPinsMatchSurveyEvidence.test_no_latest_anywhere) ... ok
+test_verification_urls_recorded_in_env_template (test_media_artifacts.AuthoredPinsMatchSurveyEvidence.test_verification_urls_recorded_in_env_template) ... ok
+test_main_exit_codes (test_media_artifacts.ValidatorCliBehaviour.test_main_exit_codes) ... ok
+test_missing_file_exit_code_2 (test_media_artifacts.ValidatorCliBehaviour.test_missing_file_exit_code_2) ... ERROR: cannot read inputs: [Errno 2] No such file or directory: 'C:\\Users\\mahmudu.hasan\\Documents\\Exp Work Space\\Olympusmons\\.worktrees\\a2\\tmp\\does-not-exist-compose.yaml'
+ok
+test_validate_compose_function_on_authored_text (test_media_artifacts.ValidatorCliBehaviour.test_validate_compose_function_on_authored_text) ... ok
+test_canonical_action_order_matches_monitoring (test_throttling_plan.ContractCrosscheckTests.test_canonical_action_order_matches_monitoring) ... ok
+test_default_priority_order_matches_monitoring (test_throttling_plan.ContractCrosscheckTests.test_default_priority_order_matches_monitoring) ... ok
+test_workload_classes_match_monitoring (test_throttling_plan.ContractCrosscheckTests.test_workload_classes_match_monitoring) ... ok
+test_action_names_deduplicated (test_throttling_plan.DeterminismTests.test_action_names_deduplicated) ... ok
+test_equal_inputs_produce_equal_plans (test_throttling_plan.DeterminismTests.test_equal_inputs_produce_equal_plans) ... ok
+test_plan_is_frozen_data (test_throttling_plan.DeterminismTests.test_plan_is_frozen_data) ... ok
+test_steps_for_class_filter (test_throttling_plan.DeterminismTests.test_steps_for_class_filter) ... ok
+test_custom_order_changes_download_yield_order (test_throttling_plan.PriorityOrderTests.test_custom_order_changes_download_yield_order) ... ok
+test_incomplete_permutation_rejected (test_throttling_plan.PriorityOrderTests.test_incomplete_permutation_rejected) ... ok
+test_real_policy_object_accepted (test_throttling_plan.PriorityOrderTests.test_real_policy_object_accepted) ... ok
+test_set_order_rejected (test_throttling_plan.PriorityOrderTests.test_set_order_rejected) ... ok
+test_set_priority_rejected_in_plan_build (test_throttling_plan.PriorityOrderTests.test_set_priority_rejected_in_plan_build) ... ok
+test_string_and_dict_orders_rejected (test_throttling_plan.PriorityOrderTests.test_string_and_dict_orders_rejected) ... ok
+test_unknown_class_rejected (test_throttling_plan.PriorityOrderTests.test_unknown_class_rejected) ... ok
+test_allow_outcome_yields_empty_plan (test_throttling_plan.RealDecisionPlanTests.test_allow_outcome_yields_empty_plan) ... ok
+test_alternative_and_retry_passthrough (test_throttling_plan.RealDecisionPlanTests.test_alternative_and_retry_passthrough) ... ok
+test_backup_step_only_when_permitted_and_running (test_throttling_plan.RealDecisionPlanTests.test_backup_step_only_when_permitted_and_running) ... ok
+test_download_steps_yield_seeding_before_media_downloads (test_throttling_plan.RealDecisionPlanTests.test_download_steps_yield_seeding_before_media_downloads) ... ok
+test_full_pressure_plan_follows_92_order (test_throttling_plan.RealDecisionPlanTests.test_full_pressure_plan_follows_92_order) ... ok
+test_notify_step_carries_reason_codes (test_throttling_plan.RealDecisionPlanTests.test_notify_step_carries_reason_codes) ... ok
+test_step_classes_and_ranks_annotated (test_throttling_plan.RealDecisionPlanTests.test_step_classes_and_ranks_annotated) ... ok
+test_warn_outcome_recommends_background_steps_but_not_rejection (test_throttling_plan.RealDecisionPlanTests.test_warn_outcome_recommends_background_steps_but_not_rejection) ... ok
+test_duplicated_action_rejected (test_throttling_plan.ValidationTests.test_duplicated_action_rejected) ... ok
+test_missing_decision_attribute_rejected (test_throttling_plan.ValidationTests.test_missing_decision_attribute_rejected) ... ok
+test_monitoring_enum_members_accepted (test_throttling_plan.ValidationTests.test_monitoring_enum_members_accepted) ... ok
+test_non_bool_retry_advisable_rejected (test_throttling_plan.ValidationTests.test_non_bool_retry_advisable_rejected) ... ok
+test_out_of_order_rejected (test_throttling_plan.ValidationTests.test_out_of_order_rejected) ... ok
+test_reject_new_streams_requires_rejection_outcome (test_throttling_plan.ValidationTests.test_reject_new_streams_requires_rejection_outcome) ... ok
+test_unknown_action_rejected (test_throttling_plan.ValidationTests.test_unknown_action_rejected) ... ok
+test_unknown_outcome_rejected (test_throttling_plan.ValidationTests.test_unknown_outcome_rejected) ... ok
+test_backup_step_is_delegated_not_controlled (test_transport.ApplyPlanTests.test_backup_step_is_delegated_not_controlled) ... ok
+test_identical_plan_and_mapping_identical_log (test_transport.ApplyPlanTests.test_identical_plan_and_mapping_identical_log) ... ok
+test_limit_mapping_default (test_transport.ApplyPlanTests.test_limit_mapping_default) ... ok
+test_non_plan_input_rejected (test_transport.ApplyPlanTests.test_non_plan_input_rejected) ... ok
+test_pause_mapping (test_transport.ApplyPlanTests.test_pause_mapping) ... ok
+test_preserve_active_streams_is_not_a_call (test_transport.ApplyPlanTests.test_preserve_active_streams_is_not_a_call) ... ok
+test_rejection_and_notification_carry_plan_context (test_transport.ApplyPlanTests.test_rejection_and_notification_carry_plan_context) ... ok
+test_control_transport_is_abstract (test_transport.FakeStateTests.test_control_transport_is_abstract) ... ok
+test_limit_recorded_and_cleared_on_resume (test_transport.FakeStateTests.test_limit_recorded_and_cleared_on_resume) ... ok
+test_maintenance_flags (test_transport.FakeStateTests.test_maintenance_flags) ... ok
+test_pause_and_resume_state (test_transport.FakeStateTests.test_pause_and_resume_state) ... ok
+test_bad_limit_rejected (test_transport.MappingValidationTests.test_bad_limit_rejected) ... ok
+test_unknown_command_rejected (test_transport.MappingValidationTests.test_unknown_command_rejected) ... ok
+test_non_plan_release_rejected (test_transport.ReleaseTests.test_non_plan_release_rejected) ... ok
+test_release_never_touches_rejections_or_notifications (test_transport.ReleaseTests.test_release_never_touches_rejections_or_notifications) ... ok
+test_release_of_empty_plan_is_a_noop (test_transport.ReleaseTests.test_release_of_empty_plan_is_a_noop) ... ok
+test_release_resumes_throttled_scopes_and_maintenance (test_transport.ReleaseTests.test_release_resumes_throttled_scopes_and_maintenance) ... ok
+test_known_good_template_is_valid (test_validation_rules.BaselineTests.test_known_good_template_is_valid) ... ok
+test_parser_roundtrip_of_template (test_validation_rules.BaselineTests.test_parser_roundtrip_of_template) ... ok
+test_compose_interpolating_undefined_var (test_validation_rules.ImagePinTests.test_compose_interpolating_undefined_var) ... ok
+test_env_pin_variable_missing (test_validation_rules.ImagePinTests.test_env_pin_variable_missing) ... ok
+test_latest_in_env_template_rejected (test_validation_rules.ImagePinTests.test_latest_in_env_template_rejected) ... ok
+test_latest_tag_rejected (test_validation_rules.ImagePinTests.test_latest_tag_rejected) ... ok
+test_literal_pin_must_agree_with_env (test_validation_rules.ImagePinTests.test_literal_pin_must_agree_with_env) ... ok
+test_missing_digest_rejected (test_validation_rules.ImagePinTests.test_missing_digest_rejected) ... ok
+test_missing_tag_rejected (test_validation_rules.ImagePinTests.test_missing_tag_rejected) ... ok
+test_wrong_interpolation_variable_rejected (test_validation_rules.ImagePinTests.test_wrong_interpolation_variable_rejected) ... ok
+test_missing_media_network_definition (test_validation_rules.NetworkTests.test_missing_media_network_definition) ... ok
+test_non_bridge_media_network_rejected (test_validation_rules.NetworkTests.test_non_bridge_media_network_rejected) ... ok
+test_service_must_join_media_network (test_validation_rules.NetworkTests.test_service_must_join_media_network) ... ok
+test_a8_08_probe_double_dot_after_root_rejected (test_validation_rules.PathTraversalTests.test_a8_08_probe_double_dot_after_root_rejected) ... ok
+test_backslash_in_volume_rejected (test_validation_rules.PathTraversalTests.test_backslash_in_volume_rejected) ... ok
+test_clean_nested_path_still_accepted (test_validation_rules.PathTraversalTests.test_clean_nested_path_still_accepted) ... ok
+test_concatenated_parent_traversal_rejected (test_validation_rules.PathTraversalTests.test_concatenated_parent_traversal_rejected) ... ok
+test_double_dot_mid_path_rejected (test_validation_rules.PathTraversalTests.test_double_dot_mid_path_rejected) ... ok
+test_env_root_placeholder_traversal_rejected (test_validation_rules.PathTraversalTests.test_env_root_placeholder_traversal_rejected) ... ok
+test_single_dot_segment_rejected (test_validation_rules.PathTraversalTests.test_single_dot_segment_rejected) ... ok
+test_trailing_double_dot_rejected (test_validation_rules.PathTraversalTests.test_trailing_double_dot_rejected) ... ok
+test_any_network_mode_rejected (test_validation_rules.PerServicePolicyTests.test_any_network_mode_rejected) ... ok
+test_cap_add_is_a_warning_not_an_error (test_validation_rules.PerServicePolicyTests.test_cap_add_is_a_warning_not_an_error) ... ok
+test_device_passthrough_rejected (test_validation_rules.PerServicePolicyTests.test_device_passthrough_rejected) ... ok
+test_docker_socket_rejected (test_validation_rules.PerServicePolicyTests.test_docker_socket_rejected) ... ok
+test_healthcheck_without_cmd_form (test_validation_rules.PerServicePolicyTests.test_healthcheck_without_cmd_form) ... ok
+test_host_network_rejected (test_validation_rules.PerServicePolicyTests.test_host_network_rejected) ... ok
+test_host_pid_rejected (test_validation_rules.PerServicePolicyTests.test_host_pid_rejected) ... ok
+test_logging_without_max_file_rejected (test_validation_rules.PerServicePolicyTests.test_logging_without_max_file_rejected) ... ok
+test_missing_healthcheck (test_validation_rules.PerServicePolicyTests.test_missing_healthcheck) ... ok
+test_missing_no_new_privileges (test_validation_rules.PerServicePolicyTests.test_missing_no_new_privileges) ... ok
+test_missing_restart_policy (test_validation_rules.PerServicePolicyTests.test_missing_restart_policy) ... ok
+test_privileged_rejected (test_validation_rules.PerServicePolicyTests.test_privileged_rejected) ... ok
+test_restart_always_rejected (test_validation_rules.PerServicePolicyTests.test_restart_always_rejected) ... ok
+test_unbounded_logging_rejected (test_validation_rules.PerServicePolicyTests.test_unbounded_logging_rejected) ... ok
+test_env_port_with_bind_address_accepted (test_validation_rules.PortTests.test_env_port_with_bind_address_accepted) ... ok
+test_missing_ports_section_rejected (test_validation_rules.PortTests.test_missing_ports_section_rejected) ... ok
+test_protocol_suffix_accepted (test_validation_rules.PortTests.test_protocol_suffix_accepted) ... ok
+test_unbound_port_mapping_rejected (test_validation_rules.PortTests.test_unbound_port_mapping_rejected) ... ok
+test_wildcard_bind_rejected (test_validation_rules.PortTests.test_wildcard_bind_rejected) ... ok
+test_bad_cpus_value_rejected (test_validation_rules.ResourceTests.test_bad_cpus_value_rejected) ... ok
+test_bad_memory_unit_rejected (test_validation_rules.ResourceTests.test_bad_memory_unit_rejected) ... ok
+test_missing_limits_rejected (test_validation_rules.ResourceTests.test_missing_limits_rejected) ... ok
+test_all_seven_services_accepted (test_validation_rules.ServiceSetAndEnvTests.test_all_seven_services_accepted) ... ok
+test_empty_secret_placeholder_accepted (test_validation_rules.ServiceSetAndEnvTests.test_empty_secret_placeholder_accepted) ... ok
+test_malformed_env_template_is_an_error (test_validation_rules.ServiceSetAndEnvTests.test_malformed_env_template_is_an_error) ... ok
+test_missing_required_service (test_validation_rules.ServiceSetAndEnvTests.test_missing_required_service) ... ok
+test_secret_shaped_env_key_rejected (test_validation_rules.ServiceSetAndEnvTests.test_secret_shaped_env_key_rejected) ... ok
+test_unexpected_service (test_validation_rules.ServiceSetAndEnvTests.test_unexpected_service) ... ok
+test_absolute_host_path_rejected (test_validation_rules.VolumeTests.test_absolute_host_path_rejected) ... ok
+test_device_placeholder_rejected (test_validation_rules.VolumeTests.test_device_placeholder_rejected) ... ok
+test_env_rooted_paths_accepted (test_validation_rules.VolumeTests.test_env_rooted_paths_accepted) ... ok
+test_missing_media_root_placeholder (test_validation_rules.VolumeTests.test_missing_media_root_placeholder) ... ok
+test_named_volume_rejected (test_validation_rules.VolumeTests.test_named_volume_rejected) ... ok
+test_raw_device_path_rejected (test_validation_rules.VolumeTests.test_raw_device_path_rejected) ... ok
+test_relative_media_root_placeholder_rejected (test_validation_rules.VolumeTests.test_relative_media_root_placeholder_rejected) ... ok
+test_invalid_key_raises (test_yaml_subset.EnvFileTests.test_invalid_key_raises) ... ok
+test_malformed_line_raises (test_yaml_subset.EnvFileTests.test_malformed_line_raises) ... ok
+test_parse_key_values_and_comments (test_yaml_subset.EnvFileTests.test_parse_key_values_and_comments) ... ok
+test_value_may_contain_equals_and_hash (test_yaml_subset.EnvFileTests.test_value_may_contain_equals_and_hash) ... ok
+test_extract_plain_and_required_vars (test_yaml_subset.InterpolationTests.test_extract_plain_and_required_vars) ... ok
+test_no_false_positives_in_urls (test_yaml_subset.InterpolationTests.test_no_false_positives_in_urls) ... ok
+test_comments_full_line_and_trailing (test_yaml_subset.MappingTests.test_comments_full_line_and_trailing) ... ok
+test_empty_value_is_none (test_yaml_subset.MappingTests.test_empty_value_is_none) ... ok
+test_hash_inside_quotes_is_not_a_comment (test_yaml_subset.MappingTests.test_hash_inside_quotes_is_not_a_comment) ... ok
+test_nested_mapping (test_yaml_subset.MappingTests.test_nested_mapping) ... ok
+test_quoted_scalar_keeps_colons (test_yaml_subset.MappingTests.test_quoted_scalar_keeps_colons) ... ok
+test_simple_mapping (test_yaml_subset.MappingTests.test_simple_mapping) ... ok
+test_value_with_interpolation (test_yaml_subset.MappingTests.test_value_with_interpolation) ... ok
+test_alias_rejected (test_yaml_subset.RejectionTests.test_alias_rejected) ... ok
+test_anchor_rejected (test_yaml_subset.RejectionTests.test_anchor_rejected) ... ok
+test_block_scalar_rejected (test_yaml_subset.RejectionTests.test_block_scalar_rejected) ... ok
+test_dangling_content_rejected (test_yaml_subset.RejectionTests.test_dangling_content_rejected) ... ok
+test_flow_mapping_rejected (test_yaml_subset.RejectionTests.test_flow_mapping_rejected) ... ok
+test_flow_sequence_rejected (test_yaml_subset.RejectionTests.test_flow_sequence_rejected) ... ok
+test_tab_indentation_rejected (test_yaml_subset.RejectionTests.test_tab_indentation_rejected) ... ok
+test_unexpected_deeper_indentation_rejected (test_yaml_subset.RejectionTests.test_unexpected_deeper_indentation_rejected) ... ok
+test_sequence_at_key_indent (test_yaml_subset.SequenceTests.test_sequence_at_key_indent) ... ok
+test_sequence_of_mappings (test_yaml_subset.SequenceTests.test_sequence_of_mappings) ... ok
+test_sequence_of_quoted_scalars (test_yaml_subset.SequenceTests.test_sequence_of_quoted_scalars) ... ok
+test_sequence_of_scalars (test_yaml_subset.SequenceTests.test_sequence_of_scalars) ... ok
+test_sequence_of_scalars_with_colons (test_yaml_subset.SequenceTests.test_sequence_of_scalars_with_colons) ... ok
+
+----------------------------------------------------------------------
+Ran 155 tests in 0.045s
+
+OK
+validation summary: 0 error(s), 0 warning(s) for C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a2\media\compose.yaml + C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a2\media\.env.example
+OK: media compose project satisfies the SPR1-A4-01 invariants
+ERROR   restart-policy           [bazarr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [jellyfin] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [prowlarr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [qbittorrent] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [radarr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [seerr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [sonarr] restart policy must be 'unless-stopped', got 'always'
+validation summary: 7 error(s), 0 warning(s) for C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a2\tmp\spr1-a4-01-tests\compose-always-restart.yaml + C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a2\media\.env.example

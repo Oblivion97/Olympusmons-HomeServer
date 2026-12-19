@@ -1,7 +1,10 @@
 """Unit tests for the read-only CommandRunner adapter.
 
 Safety properties under test:
-* only the read-only probing binaries (lsblk, blkid, findmnt) are allowed;
+* only the read-only probing binaries (lsblk, blkid, findmnt, lsof) are
+  allowed — ``lsof`` is the SPR2-A2-01 allowlist extension (read-only
+  open-file probe, Linux-only; off-Linux it degrades to unknown status and
+  fail-closed BLOCKS eject — tested in ``test_eject.py``);
 * mutating tools are rejected BEFORE any process is spawned;
 * paths (absolute/relative) cannot bypass the bare-name allowlist;
 * missing binaries raise CommandUnavailable (fail closed for callers).
@@ -40,10 +43,12 @@ class AllowlistTests(unittest.TestCase):
             ["lsblk", "-b", "--json", "--output", "NAME,TYPE"],
             ["blkid", "-o", "json"],
             ["findmnt", "--json", "-T", "/srv/media"],
+            # SPR2-A2-01 allowlist extension: read-only open-file probe.
+            ["lsof", "-F", "pcnf0", "/srv/media"],
         ):
             result = self.runner.run(argv)
             self.assertTrue(result.ok)
-        self.assertEqual(len(self.executor.calls), 3)
+        self.assertEqual(len(self.executor.calls), 4)
 
     def test_mutating_tools_rejected(self):
         """format/partition/mount/erase/force-eject tools never run (R3)."""
@@ -66,6 +71,29 @@ class AllowlistTests(unittest.TestCase):
             with self.assertRaises(CommandNotAllowed):
                 self.runner.run(argv)
         self.assertEqual(self.executor.calls, [])
+
+    def test_lsof_allowlist_extension_is_probe_only(self):
+        """SPR2-A2-01: lsof (read-only open-file probe) is allowlisted.
+
+        The extension must not widen the allowlist to anything mutating: the
+        eject binary itself stays forbidden (eject execution belongs to the
+        future Pi-gated host service, never to this package).
+        """
+        from storage.adapter import READONLY_BINARIES
+
+        self.assertIn("lsof", READONLY_BINARIES)
+        # The probe invocation used by storage/eject.py runs without refusal...
+        result = self.runner.run(["lsof", "-F", "pcnf0", "/srv/media"])
+        self.assertTrue(result.ok)
+        self.assertEqual(len(self.executor.calls), 1)
+        # ...but no mutating tool gained access through the extension.
+        for argv in (
+            ["umount", "/srv/media"],
+            ["eject", "/dev/sdb"],
+        ):
+            with self.assertRaises(CommandNotAllowed):
+                self.runner.run(argv)
+        self.assertEqual(len(self.executor.calls), 1)
 
     def test_absolute_path_cannot_bypass_allowlist(self):
         for argv in (
@@ -105,7 +133,10 @@ class AllowlistTests(unittest.TestCase):
     def test_allowlist_contents_documented(self):
         from storage.adapter import READONLY_BINARIES
 
-        self.assertEqual(READONLY_BINARIES, frozenset({"lsblk", "blkid", "findmnt"}))
+        # SPR2-A2-01: + lsof (read-only open-file probe; Linux-only).
+        self.assertEqual(
+            READONLY_BINARIES, frozenset({"lsblk", "blkid", "findmnt", "lsof"})
+        )
 
     def test_default_timeout_is_finite(self):
         from storage.adapter import DEFAULT_TIMEOUT_S
