@@ -25,8 +25,10 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 
 | Task ID | Role | Brief | Status |
 |---|---|---|---|
-| SPR0-A1-01 | A1 | [agents/briefs/SPR0-A1-01.md](../agents/briefs/SPR0-A1-01.md) | In progress — workspace + dev-host discovery (R0) |
-| SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | Queued — storage core after SPR0 report |
+| SPR0-A1-01 | A1 | [agents/briefs/SPR0-A1-01.md](../agents/briefs/SPR0-A1-01.md) | **Completed — pass (2026-12-20)**; report: [docs/sprint-0-discovery.md](sprint-0-discovery.md) |
+| SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | In progress — storage core on branch `task/SPR1-A2-01` |
+| SPR1-A8-01 | A8 | (brief pending) | Queued — independent review of SPR1-A2-01 before integration |
+| SPR1-A9-01 | A9 | (brief pending) | Queued — `tests/` scaffold + evidence convention (env capture) |
 
 ## Architecture decisions
 
@@ -39,6 +41,8 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 1. **Pi unreachable** — Phase 0/1/2 execution and every target-validation gate are pending. Owner must provide SSH/network access to the Pi or bring the workflow to it.
 2. **No Docker on dev host** — Compose artifacts will be authored and reviewed, not executed, until the Pi is available.
 3. **Unknown external-drive state** — per DEVELOPMENT_PLAN §3, no formatting/partitioning until the drive's identity and contents are confirmed (requires the Pi).
+4. **Python version skew** (SPR0 finding §8.3) — dev runtimes are 3.14.6 (system) and 3.12.14 (DSH-bundled); the Pi's Python (expected 3.13) is unverified. Rule: API surface ≤ 3.11; every suite runs under both dev runtimes.
+5. **No git remote; single-commit history** — the repo exists only on this disk. Owner decision pending on a private remote (ARCHITECTURE §14).
 
 ## Human approvals log
 
@@ -46,3 +50,4 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 |---|---|---|
 | 2026-12-20 | Proceed with development per the three planning documents (owner instruction) | Granted — "install the agent and carry out the development according to plan, architecture and documents" |
 | 2026-12-20 | ADR-0001 implementation stack | Pending owner review (non-blocking for host-agnostic library code) |
+| 2026-12-20 | **Owner actions requested (SPR0 report §9):** provide Pi access (unblocks M0/M1), review ADR-0001, decide on a private git remote | Pending owner |
