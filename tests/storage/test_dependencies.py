@@ -231,6 +231,14 @@ class RecordValidationTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             make_record(resolved_at="yesterday")
 
+    def test_unknown_status_never_carries_resolution_stamp(self):
+        """F-1 (SPR2-A8-01, Medium): status 'unknown' with resolved_at set
+        must be refused at construction — the DATA layer of the fail-closed
+        'unknown blocks' invariant.  Pre-fix this record was representable
+        and stored by add()'s INSERT path."""
+        with self.assertRaises(ValidationError):
+            make_record(status="unknown", resolved_at="2026-12-20T09:00:00+00:00")
+
     def test_path_must_be_absolute_posix_without_traversal(self):
         with self.assertRaises(ValidationError):
             make_record(path="relative/path")

@@ -10,6 +10,7 @@ No test spawns a real process or touches a real device.
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import unittest
 import uuid
@@ -21,6 +22,7 @@ from storage.dependencies import (
     DEPENDENCY_CATEGORIES,
     DependencyRecord,
     DependencyRegistry,
+    ValidationError,
 )
 from storage.discovery import DiscoveredVolume
 from storage.eject import (
@@ -172,6 +174,18 @@ class ClassificationTests(unittest.TestCase):
         self.assertIs(finding.classification, Classification.UNKNOWN)
         self.assertIn("fail closed", finding.detail)
 
+    def test_unknown_status_beats_resolution_stamp(self):
+        """F-1 (SPR2-A8-01, Medium) classifier defense: a hostile record
+        carrying BOTH status='unknown' and resolved_at must classify UNKNOWN
+        (blocks eject), never RESOLVED.  Built via object.__setattr__ to
+        bypass the construction guard, simulating a row written by a
+        pre-fix caller or direct SQL."""
+        hostile = make_dependency(status="unknown")
+        object.__setattr__(hostile, "resolved_at", "2026-12-20T09:00:00+00:00")
+        finding = classify_dependency(hostile)
+        self.assertIs(finding.classification, Classification.UNKNOWN)
+        self.assertIn("fail closed", finding.detail)
+
     def test_ok_with_action_is_resolvable(self):
         finding = classify_dependency(make_dependency(resolution_action="stop"))
         self.assertIs(finding.classification, Classification.RESOLVABLE)
@@ -264,6 +278,40 @@ class ScanTests(EjectTestBase):
         kinds = {f.dependency.category: f.classification for f in report.findings}
         self.assertEqual(kinds["active_write"], Classification.RESOLVABLE)
         self.assertEqual(kinds["stored_content"], Classification.RESOLVABLE)
+
+    def test_corrupted_unknown_resolved_row_fails_loudly(self):
+        """F-1 (SPR2-A8-01) end-to-end: a dependency row combining
+        status='unknown' with resolved_at (possible only from a pre-fix
+        writer or direct SQL) can never be read into a RESOLVED
+        classification — reading it fails loudly (fail closed: no scan
+        report, hence no authorization is even representable)."""
+        conn = sqlite3.connect(str(self.dep_db))
+        try:
+            conn.execute(
+                """
+                INSERT INTO dependencies
+                       (volume_key, category, owner, path, status, last_seen,
+                        resolution_action, resolved_at, created_at, updated_at)
+                VALUES (?, 'active_write', 'ghost-writer', NULL, 'unknown',
+                        '2026-12-20T09:00:00+00:00', NULL,
+                        '2026-12-20T09:30:00+00:00',
+                        '2026-12-20T09:00:00+00:00',
+                        '2026-12-20T09:30:00+00:00')
+                """,
+                (VOLUME_KEY,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        # Worst case setup: the eject workflow is otherwise clean and pending.
+        self.coordinator.request_eject(VOLUME_KEY, actor="admin")
+        # Pre-fix this scan returned a RESOLVED finding and authorize()
+        # minted a false authorization; post-fix the corrupted row fails
+        # loudly (fail closed — no scan report, no authorization).
+        with self.assertRaises(ValidationError):
+            self.coordinator.scan(VOLUME_KEY, actor="admin")
+        with self.assertRaises(ValidationError):
+            self.coordinator.authorize(VOLUME_KEY, actor="admin")
 
     def test_scan_includes_fresh_probe_findings(self):
         probe = FakeProbe(
@@ -607,6 +655,53 @@ class LsofProbeTests(unittest.TestCase):
 
         probe = LinuxOpenFileProbe(LinuxCommandRunner(executor=executor))
         self.assertEqual(probe.probe(VOLUME_KEY, "/srv/media"), ())
+
+    def test_stderr_diagnostics_fail_the_probe_on_clean_exit(self):
+        """F-2 (SPR2-A8-01, Medium): exit 0 with NON-EMPTY stderr is NOT a
+        clean run — per-file stat errors and privilege-visibility limits
+        (e.g. non-root vs hidepid) can coexist with exit 0/1 and empty
+        stdout.  The probe must degrade to unknown (fail closed), never
+        let this masquerade as 'no open files'."""
+        def executor(argv, timeout_s):
+            return CommandResult(
+                argv=argv,
+                exit_code=0,
+                stdout="",
+                stderr="lsof: warning: stat(/srv/media/x): No such file or directory",
+            )
+
+        probe = LinuxOpenFileProbe(LinuxCommandRunner(executor=executor))
+        with self.assertRaises(OpenFileProbeError):
+            probe.probe(VOLUME_KEY, "/srv/media")
+
+    def test_stderr_diagnostics_fail_the_probe_on_exit_one(self):
+        """F-2: exit 1 (lsof's 'none found') with stderr diagnostics is
+        equally untrustworthy — probe failure, unknown, BLOCK."""
+        def executor(argv, timeout_s):
+            return CommandResult(
+                argv=argv,
+                exit_code=1,
+                stdout="",
+                stderr="lsof: can't open /srv/media: Permission denied",
+            )
+
+        probe = LinuxOpenFileProbe(LinuxCommandRunner(executor=executor))
+        with self.assertRaises(OpenFileProbeError):
+            probe.probe(VOLUME_KEY, "/srv/media")
+
+    def test_empty_stderr_still_means_clean_run(self):
+        """The F-2 rule must not over-block: genuinely clean runs (empty
+        stderr) with exit 0/1 keep working."""
+        def executor(argv, timeout_s):
+            return CommandResult(
+                argv=argv, exit_code=0, stdout="p1\0cvim\0f4r\0n/srv/media/a.mkv\0",
+                stderr="   ",
+            )
+
+        probe = LinuxOpenFileProbe(LinuxCommandRunner(executor=executor))
+        findings = probe.probe(VOLUME_KEY, "/srv/media")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].category, "active_read")
 
     def test_malformed_output_fails_the_probe(self):
         def executor(argv, timeout_s):
