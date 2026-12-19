@@ -24,18 +24,28 @@ Contract (normative; mirrored in tests/README.md):
   always cite ``runtime`` for the run itself.
 * Git state is read from the repository that contains this script (works inside
   linked worktrees; on a detached HEAD ``branch`` is the literal ``"HEAD"``).
+* ``--out PATH`` writes the same record directly to PATH as UTF-8 **without
+  BOM** (parent directories are created; the payload is written once and moved
+  into place with ``os.replace``). This is the preferred capture form on
+  Windows: PowerShell 5.1 ``>`` redirection re-encodes native-command stdout as
+  UTF-16LE (review finding A8-09 Low-1). When ``--out`` is omitted, the record
+  is written to stdout exactly as before.
 
-Exit code 0 means a complete record was emitted; unusable fields degrade to the
-unverified convention instead of crashing.
+Exit code 0 means a complete record was emitted (to stdout or ``--out``);
+unusable fields degrade to the unverified convention instead of crashing. A
+``--out`` write failure exits 1 with a message on stderr.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -272,13 +282,60 @@ def build_record() -> dict:
     return record
 
 
-def main() -> int:
-    record = build_record()
+def _render(record: dict) -> str:
+    """Serialize the record exactly as stdout always carried it."""
     # ensure_ascii (the json default): the record stays pure-ASCII so it pipes
     # and redirects safely under any Windows console codepage (cp437/cp1252)
     # and any Linux locale; JSON parsers recover the Unicode on load.
-    json.dump(record, sys.stdout, indent=2, ensure_ascii=True)
-    sys.stdout.write("\n")
+    return json.dumps(record, indent=2, ensure_ascii=True) + "\n"
+
+
+def _write_out(path: Path, text: str) -> None:
+    """Write *text* to *path* as UTF-8 (no BOM), creating parent directories.
+
+    The payload is written once to a temporary sibling and moved into place with
+    ``os.replace``, so a crash mid-write can never leave a truncated evidence
+    record (atomic on POSIX and Windows for the same volume). ``utf-8`` never
+    emits a BOM; ``newline="\n"`` keeps line endings byte-deterministic.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="capture_env.py",
+        description="Emit one olympus-mons/evidence-env/1 environment evidence record (JSON).",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="write the JSON record to PATH as UTF-8 without BOM (parent directories are "
+        "created). Preferred over shell redirection: PowerShell 5.1 '>' re-encodes stdout "
+        "as UTF-16LE (A8-09 Low-1). When omitted, the record goes to stdout as before.",
+    )
+    args = parser.parse_args(argv)
+    text = _render(build_record())
+    if args.out is None:
+        sys.stdout.write(text)
+        return 0
+    try:
+        _write_out(args.out, text)
+    except OSError as exc:
+        print(f"capture_env: cannot write {args.out}: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
