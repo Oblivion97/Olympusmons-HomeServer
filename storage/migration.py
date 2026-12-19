@@ -430,7 +430,19 @@ class MigrationPreflight:
             )
         try:
             summary = self._registry.allocation_summary(target_key)
-        except (CapacityViolation, TypeError) as exc:
+        except CapacityViolation as exc:
+            # F-5 (SPR2-A8-01): a CapacityViolation on a READ means the
+            # persisted data itself violates the sum-of-budgets invariant
+            # (registry corruption) — that is not "unknown capacity"; label
+            # it precisely (still fail closed).
+            raise MigrationPreflightError(
+                "target_allocation_inconsistent",
+                f"target allocation summary violates the registry invariant "
+                f"(persisted data may be corrupt — refusing, fail closed): {exc}",
+            ) from exc
+        except TypeError as exc:
+            # Defensive: the summary could not be built from the persisted
+            # row at all (e.g. unreadable capacity) — treat as unknown.
             raise MigrationPreflightError(
                 "unknown_target_capacity",
                 f"target usable capacity is unknown; refusing migration "
@@ -604,7 +616,17 @@ class MigrationPreflight:
             )
         try:
             summary = self._registry.allocation_summary(plan.target_key)
-        except (CapacityViolation, TypeError) as exc:
+        except CapacityViolation as exc:
+            # F-5 (SPR2-A8-01): persisted invariant violation (possible
+            # corruption) is not "unknown capacity" — precise label, still
+            # fail closed.
+            raise MigrationPreflightError(
+                "target_allocation_inconsistent",
+                f"target allocation summary violates the registry invariant "
+                f"(persisted data may be corrupt — refusing approval, fail "
+                f"closed): {exc}",
+            ) from exc
+        except TypeError as exc:
             raise MigrationPreflightError(
                 "unknown_target_capacity",
                 f"target usable capacity is unknown; refusing approval ({exc})",

@@ -197,6 +197,59 @@ class SchemaTests(DependencyRegistryTestBase):
         with self.assertRaises(DependencySchemaError):
             DependencyRegistry(volume_db)
 
+    def test_foreign_view_refused_with_zero_writes(self):
+        """F-6 (SPR2-A8-01): the dedicated-DB refusal covers views — any
+        view is foreign and is refused up front with zero writes."""
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute("CREATE VIEW snooper AS SELECT 1 AS x")
+            conn.commit()
+        finally:
+            conn.close()
+        before = hashlib.sha256(self.db_path.read_bytes()).hexdigest()
+        with self.assertRaises(DependencySchemaError) as ctx:
+            DependencyRegistry(self.db_path)
+        self.assertIn("views/triggers", str(ctx.exception))
+        after = hashlib.sha256(self.db_path.read_bytes()).hexdigest()
+        self.assertEqual(before, after)
+
+    def test_own_named_view_refused_up_front(self):
+        """F-6: even a view that merely NAMES itself like an own table is
+        refused up front (previously this only surfaced later, less
+        precisely, from the recovery DDL)."""
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute("DROP TABLE dependencies")
+            conn.execute(
+                "CREATE VIEW dependencies AS SELECT 1 AS id"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaises(DependencySchemaError) as ctx:
+            DependencyRegistry(self.db_path)
+        self.assertIn("views/triggers", str(ctx.exception))
+
+    def test_foreign_trigger_refused_with_zero_writes(self):
+        """F-6: the dedicated-DB refusal covers triggers — any trigger is
+        foreign and is refused with zero writes."""
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute("CREATE TABLE base_t (x INTEGER)")
+            conn.execute(
+                "CREATE TRIGGER foreign_trigger AFTER INSERT ON base_t "
+                "BEGIN SELECT 1; END"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        before = hashlib.sha256(self.db_path.read_bytes()).hexdigest()
+        with self.assertRaises(DependencySchemaError) as ctx:
+            DependencyRegistry(self.db_path)
+        self.assertIn("views/triggers", str(ctx.exception))
+        after = hashlib.sha256(self.db_path.read_bytes()).hexdigest()
+        self.assertEqual(before, after)
+
 
 class RecordValidationTests(unittest.TestCase):
     def test_all_six_categories_accepted(self):
@@ -230,6 +283,14 @@ class RecordValidationTests(unittest.TestCase):
     def test_resolved_at_validated_when_present(self):
         with self.assertRaises(ValidationError):
             make_record(resolved_at="yesterday")
+
+    def test_unknown_status_never_carries_resolution_stamp(self):
+        """F-1 (SPR2-A8-01, Medium): status 'unknown' with resolved_at set
+        must be refused at construction — the DATA layer of the fail-closed
+        'unknown blocks' invariant.  Pre-fix this record was representable
+        and stored by add()'s INSERT path."""
+        with self.assertRaises(ValidationError):
+            make_record(status="unknown", resolved_at="2026-12-20T09:00:00+00:00")
 
     def test_path_must_be_absolute_posix_without_traversal(self):
         with self.assertRaises(ValidationError):

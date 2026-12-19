@@ -457,6 +457,12 @@ readable token, e.g. `stop`, `migrate`, `reconfigure`, or None), plus
 `resolved_at` and registry bookkeeping (`dependency_id`, `created_at`,
 `updated_at`).
 
+**Data-layer invariant (F-1, SPR2-A8-01):** a record with `status="unknown"`
+must NEVER carry `resolved_at` — construction is refused, so no such row can
+be stored and later misread as resolved. The classifier additionally checks
+`unknown` before any resolution stamp (defense in depth): "unknown blocks"
+holds at the data layer, not just at classification time.
+
 ### API and semantics
 
 ```python
@@ -513,18 +519,33 @@ with a future Pi-gated host service.
 Other paths: `cancel_eject()` (`eject_pending` → `registered`). Refusals raise
 `EjectRefused` carrying an `EjectDecision` whose `reasons` are machine-readable
 `EjectReason` objects (`code` ∈ `volume_unknown`, `state_not_permitted`,
-`blocker_present`, `resolvable_unresolved`, `unknown_dependency`,
-`probe_unavailable`); non-blocking advisories are `warnings` (code
-`stale_dependency`). Refusals and authorizations are audited in the volume
-registry (`audit_events` category `eject`: `eject_authorized`,
-`eject_refused`); per-scan polling is deliberately not audited.
+`scan_target_mismatch`, `blocker_present`, `resolvable_unresolved`,
+`unknown_dependency`, `probe_unavailable`); non-blocking advisories are
+`warnings` (code `stale_dependency`). Refusals — including `volume_unknown`,
+audited with `volume_id=NULL` and the key in the event details (F-4,
+SPR2-A8-01) — and authorizations are audited in the volume registry
+(`audit_events` category `eject`: `eject_authorized`, `eject_refused`);
+per-scan polling is deliberately not audited.
+
+**Concurrency note (F-7, SPR2-A8-01):** `request_eject`/`authorize` read the
+volume state and then transition it atomically inside the registry's
+`BEGIN IMMEDIATE` write transaction. If a concurrent actor changes the state
+between the coordinator's check and the transition, the registry raises its
+own `IllegalTransition` exception (fail closed) instead of an `EjectDecision`
+— benign under the serialized single-admin workflow. Callers must treat any
+registry exception as a refusal: no authorization exists unless `authorize()`
+returns normally.
 
 ### Classification (fail closed)
 
+`status == "unknown"` is evaluated FIRST (F-1 defense, SPR2-A8-01): a record
+that somehow carries both `unknown` and a resolution stamp classifies UNKNOWN
+and blocks — never RESOLVED.
+
 | Dependency state | Classification | Blocks? |
 |---|---|---|
+| `status == "unknown"` (checked first) | `UNKNOWN` | **yes** (fail closed) |
 | `resolved_at` set | `RESOLVED` | no |
-| `status == "unknown"` | `UNKNOWN` | **yes** (fail closed) |
 | `status == "ok"`, resolution action recorded | `RESOLVABLE(action)` | yes (until resolved) |
 | `status == "ok"`, no action recorded | `BLOCKER` | yes |
 | `status == "stale"`, `active_read`/`active_write` | `BLOCKER` | **yes** — activity that went quiet without resolution/removal is unaccounted |
@@ -569,6 +590,16 @@ coordinator = EjectCoordinator(
   open-file status) which **fail-closed BLOCKS eject**. The same degradation
   applies to unexpected `lsof` exit codes (only 0 and 1 — its normal
   "no open files" status — are accepted) and unparseable output.
+* **Probe run prerequisites (F-2, SPR2-A8-01) — for the Phase 6 host
+  service:** a 0/1 exit is trusted **only with empty stderr**. Any stderr
+  diagnostic (per-file stat errors, e.g. a vanished mount point; or
+  privilege-visibility limits) fails the probe → unknown → BLOCK. The probe
+  must run with **sufficient privileges** (root/sudo on the Pi; `hidepid`
+  mount options hide other users' open files) and against an existing mount
+  point. **"lsof privilege behavior" is a Pi target-validation checklist
+  item** (§12): verify on Debian 13 that root-run `lsof -F pcnf0 <mount>`
+  yields empty stderr on a healthy system and that non-root runs visibly
+  degrade — the empirical behavior could not be observed on the dev host.
 * FD-mode mapping (conservative): `w`/`u` → `active_write`; `r` →
   `active_read`; unknown mode, plain numbers and special handles (`cwd`,
   `txt`, `mem`) → `active_write` (an open handle that cannot be proven
@@ -619,7 +650,10 @@ plan = preflight.plan(
   `invalid_source`/`invalid_target`, `unknown_source_volume`,
   `unknown_target_volume`, `same_volume`, `source_state_not_permitted`,
   `target_state_not_permitted`, `unknown_target_capacity`,
-  `insufficient_capacity`, `missing_checksum`, `invalid_verification`,
+  `target_allocation_inconsistent` (F-5, SPR2-A8-01: a persisted
+  `CapacityViolation` on read means the stored data violates the registry
+  invariant — possible corruption; not "unknown capacity", still fail
+  closed), `insufficient_capacity`, `missing_checksum`, `invalid_verification`,
   `invalid_plan`. Plan creation is audited (`migration_plan_created`).
 * Duplicate `rel_path`s are refused; paths must be canonical relative POSIX
   paths (no leading `/`, no `..`, no backslash — same rules as the backup
@@ -699,7 +733,10 @@ python -m unittest discover -s tests/storage -v
   3.13 interpreter is unverified — SPR0 finding §8.3).
 * Real-device behavior (mount, USB disconnect, boot with/without drive, the
   actual unmount) is **target validation, pending** — Pi-gated, never
-  substituted by dev-host results.
+  substituted by dev-host results. Pi target-validation checklist items from
+  this task: **lsof privilege behavior** (root vs `hidepid` visibility;
+  empty-stderr expectation on healthy systems — F-2) and lsof's real
+  exit-code/stderr semantics on Debian 13.
 
 ## 13. Out of scope for this task (explicitly)
 

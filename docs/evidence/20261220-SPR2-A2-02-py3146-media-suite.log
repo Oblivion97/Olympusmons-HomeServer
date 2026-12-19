@@ -1,0 +1,16 @@
+........................ERROR: cannot read inputs: [Errno 2] No such file or directory: 'C:\\Users\\mahmudu.hasan\\Documents\\Exp Work Space\\Olympusmons\\.worktrees\\a2\\tmp\\does-not-exist-compose.yaml'
+...................................................................................................................................
+----------------------------------------------------------------------
+Ran 155 tests in 0.062s
+
+OK
+validation summary: 0 error(s), 0 warning(s) for C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a2\media\compose.yaml + C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a2\media\.env.example
+OK: media compose project satisfies the SPR1-A4-01 invariants
+ERROR   restart-policy           [bazarr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [jellyfin] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [prowlarr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [qbittorrent] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [radarr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [seerr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [sonarr] restart policy must be 'unless-stopped', got 'always'
+validation summary: 7 error(s), 0 warning(s) for C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a2\tmp\spr1-a4-01-tests\compose-always-restart.yaml + C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a2\media\.env.example

@@ -1,0 +1,368 @@
+test_absolute_path_cannot_bypass_allowlist (test_adapter.AllowlistTests.test_absolute_path_cannot_bypass_allowlist) ... ok
+test_allowlist_contents_documented (test_adapter.AllowlistTests.test_allowlist_contents_documented) ... ok
+test_case_tweak_cannot_bypass (test_adapter.AllowlistTests.test_case_tweak_cannot_bypass) ... ok
+test_default_timeout_is_finite (test_adapter.AllowlistTests.test_default_timeout_is_finite) ... ok
+test_empty_command_rejected (test_adapter.AllowlistTests.test_empty_command_rejected) ... ok
+test_lsof_allowlist_extension_is_probe_only (test_adapter.AllowlistTests.test_lsof_allowlist_extension_is_probe_only)
+SPR2-A2-01: lsof (read-only open-file probe) is allowlisted. ... ok
+test_mutating_tools_rejected (test_adapter.AllowlistTests.test_mutating_tools_rejected)
+format/partition/mount/erase/force-eject tools never run (R3). ... ok
+test_non_string_args_are_stringified (test_adapter.AllowlistTests.test_non_string_args_are_stringified) ... ok
+test_nonexistent_binary_raises_command_unavailable (test_adapter.AllowlistTests.test_nonexistent_binary_raises_command_unavailable) ... ok
+test_readonly_probe_commands_allowed (test_adapter.AllowlistTests.test_readonly_probe_commands_allowed) ... ok
+test_budget_for_accessor (test_allocation.BuildSummaryTests.test_budget_for_accessor) ... ok
+test_summary_fields (test_allocation.BuildSummaryTests.test_summary_fields) ... ok
+test_summary_is_frozen (test_allocation.BuildSummaryTests.test_summary_is_frozen) ... ok
+test_summary_refuses_violating_input (test_allocation.BuildSummaryTests.test_summary_refuses_violating_input) ... ok
+test_simple_arithmetic (test_allocation.ComputeUnallocatedTests.test_simple_arithmetic) ... ok
+test_unallocated_can_be_zero (test_allocation.ComputeUnallocatedTests.test_unallocated_can_be_zero) ... ok
+test_violation_propagates (test_allocation.ComputeUnallocatedTests.test_violation_propagates) ... ok
+test_budget_exactly_equal_to_usable_is_allowed (test_allocation.ValidateAllocationTests.test_budget_exactly_equal_to_usable_is_allowed) ... ok
+test_empty_budgets_always_valid (test_allocation.ValidateAllocationTests.test_empty_budgets_always_valid) ... ok
+test_invalid_budget_values (test_allocation.ValidateAllocationTests.test_invalid_budget_values) ... ok
+test_invalid_capacity_values (test_allocation.ValidateAllocationTests.test_invalid_capacity_values) ... ok
+test_invalid_reserve_values (test_allocation.ValidateAllocationTests.test_invalid_reserve_values) ... ok
+test_unknown_capacity_refuses_everything (test_allocation.ValidateAllocationTests.test_unknown_capacity_refuses_everything) ... ok
+test_violation_refused (test_allocation.ValidateAllocationTests.test_violation_refused) ... ok
+test_within_capacity (test_allocation.ValidateAllocationTests.test_within_capacity) ... ok
+test_empty_actor_refused (test_dependencies.ActorValidationTests.test_empty_actor_refused) ... ok
+test_add_rejects_non_record (test_dependencies.CrudTests.test_add_rejects_non_record) ... ok
+test_add_returns_created_record_with_id_and_audits (test_dependencies.CrudTests.test_add_returns_created_record_with_id_and_audits) ... ok
+test_dependencies_of_other_volumes_are_isolated (test_dependencies.CrudTests.test_dependencies_of_other_volumes_are_isolated) ... ok
+test_events_filter_and_limit (test_dependencies.CrudTests.test_events_filter_and_limit) ... ok
+test_expire_marks_stale_ok_rows_before_cutoff (test_dependencies.CrudTests.test_expire_marks_stale_ok_rows_before_cutoff) ... ok
+test_expire_rejects_bad_cutoff (test_dependencies.CrudTests.test_expire_rejects_bad_cutoff) ... ok
+test_find_by_natural_key (test_dependencies.CrudTests.test_find_by_natural_key) ... ok
+test_get_unknown_id_raises (test_dependencies.CrudTests.test_get_unknown_id_raises) ... ok
+test_list_by_volume_exclude_resolved (test_dependencies.CrudTests.test_list_by_volume_exclude_resolved) ... ok
+test_list_by_volume_validates_key (test_dependencies.CrudTests.test_list_by_volume_validates_key) ... ok
+test_none_path_and_explicit_paths_are_distinct (test_dependencies.CrudTests.test_none_path_and_explicit_paths_are_distinct) ... ok
+test_readd_after_resolution_voids_the_resolution (test_dependencies.CrudTests.test_readd_after_resolution_voids_the_resolution) ... ok
+test_readd_keeps_resolution_action_when_new_record_has_none (test_dependencies.CrudTests.test_readd_keeps_resolution_action_when_new_record_has_none) ... ok
+test_readd_same_natural_key_refreshes_without_new_row (test_dependencies.CrudTests.test_readd_same_natural_key_refreshes_without_new_row) ... ok
+test_remove_deletes_row_and_audits_snapshot (test_dependencies.CrudTests.test_remove_deletes_row_and_audits_snapshot) ... ok
+test_remove_unknown_id_raises (test_dependencies.CrudTests.test_remove_unknown_id_raises) ... ok
+test_resolve_is_idempotent_without_duplicate_audit (test_dependencies.CrudTests.test_resolve_is_idempotent_without_duplicate_audit) ... ok
+test_resolve_sets_resolved_at_and_audits (test_dependencies.CrudTests.test_resolve_sets_resolved_at_and_audits) ... ok
+test_resolve_unknown_id_raises (test_dependencies.CrudTests.test_resolve_unknown_id_raises) ... ok
+test_resolve_unknown_status_is_refused_fail_closed (test_dependencies.CrudTests.test_resolve_unknown_status_is_refused_fail_closed) ... ok
+test_same_owner_different_path_is_a_different_dependency (test_dependencies.CrudTests.test_same_owner_different_path_is_a_different_dependency) ... ok
+test_all_six_categories_accepted (test_dependencies.RecordValidationTests.test_all_six_categories_accepted) ... ok
+test_foreign_category_rejected (test_dependencies.RecordValidationTests.test_foreign_category_rejected) ... ok
+test_last_seen_must_be_tz_aware_iso (test_dependencies.RecordValidationTests.test_last_seen_must_be_tz_aware_iso) ... ok
+test_owner_and_volume_key_required (test_dependencies.RecordValidationTests.test_owner_and_volume_key_required) ... ok
+test_path_must_be_absolute_posix_without_traversal (test_dependencies.RecordValidationTests.test_path_must_be_absolute_posix_without_traversal) ... ok
+test_record_is_frozen (test_dependencies.RecordValidationTests.test_record_is_frozen) ... ok
+test_resolution_action_validated (test_dependencies.RecordValidationTests.test_resolution_action_validated) ... ok
+test_resolved_at_validated_when_present (test_dependencies.RecordValidationTests.test_resolved_at_validated_when_present) ... ok
+test_status_whitelist (test_dependencies.RecordValidationTests.test_status_whitelist) ... ok
+test_to_dict_is_json_safe (test_dependencies.RecordValidationTests.test_to_dict_is_json_safe) ... ok
+test_unknown_status_never_carries_resolution_stamp (test_dependencies.RecordValidationTests.test_unknown_status_never_carries_resolution_stamp)
+F-1 (SPR2-A8-01, Medium): status 'unknown' with resolved_at set ... ok
+test_foreign_shape_with_own_table_names_refused (test_dependencies.SchemaTests.test_foreign_shape_with_own_table_names_refused) ... ok
+test_foreign_table_refused_with_zero_writes (test_dependencies.SchemaTests.test_foreign_table_refused_with_zero_writes) ... ok
+test_foreign_trigger_refused_with_zero_writes (test_dependencies.SchemaTests.test_foreign_trigger_refused_with_zero_writes)
+F-6: the dedicated-DB refusal covers triggers — any trigger is ... ok
+test_foreign_view_refused_with_zero_writes (test_dependencies.SchemaTests.test_foreign_view_refused_with_zero_writes)
+F-6 (SPR2-A8-01): the dedicated-DB refusal covers views — any ... ok
+test_fresh_database_records_initialization_audit_with_stamp (test_dependencies.SchemaTests.test_fresh_database_records_initialization_audit_with_stamp) ... ok
+test_fresh_database_stamps_dependency_schema_v1 (test_dependencies.SchemaTests.test_fresh_database_stamps_dependency_schema_v1) ... ok
+test_own_named_view_refused_up_front (test_dependencies.SchemaTests.test_own_named_view_refused_up_front)
+F-6: even a view that merely NAMES itself like an own table is ... ok
+test_reopening_existing_database_does_not_reaudit_initialization (test_dependencies.SchemaTests.test_reopening_existing_database_does_not_reaudit_initialization) ... ok
+test_unreadable_file_refused (test_dependencies.SchemaTests.test_unreadable_file_refused) ... ok
+test_volume_registry_database_is_never_adopted (test_dependencies.SchemaTests.test_volume_registry_database_is_never_adopted)
+The dedicated-DB rule: a volume-registry file is a foreign DB here. ... ok
+test_wrong_version_stamp_refused (test_dependencies.SchemaTests.test_wrong_version_stamp_refused) ... ok
+test_blkid_fallback_cannot_observe_mount_state (test_discovery.BlkidParsingTests.test_blkid_fallback_cannot_observe_mount_state)
+F3: blkid fallback carries no mount information — mount state is ... ok
+test_entry_without_uuid_is_flagged_not_crash (test_discovery.BlkidParsingTests.test_entry_without_uuid_is_flagged_not_crash) ... ok
+test_invalid_json_raises (test_discovery.BlkidParsingTests.test_invalid_json_raises) ... ok
+test_lsblk_scan_observes_mount_state (test_discovery.BlkidParsingTests.test_lsblk_scan_observes_mount_state)
+F3: the lsblk path observes mount state (root registration can be ... ok
+test_missing_array_raises (test_discovery.BlkidParsingTests.test_missing_array_raises) ... ok
+test_parse_and_skip_swap (test_discovery.BlkidParsingTests.test_parse_and_skip_swap) ... ok
+test_duplicate_keys_within_one_scan (test_discovery.ClassificationTests.test_duplicate_keys_within_one_scan)
+Two probed nodes with the same fs UUID (clone) → duplicate. ... ok
+test_duplicate_takes_precedence_over_known (test_discovery.ClassificationTests.test_duplicate_takes_precedence_over_known) ... ok
+test_new_and_known_against_registry (test_discovery.ClassificationTests.test_new_and_known_against_registry) ... ok
+test_unknown_when_no_stable_identity (test_discovery.ClassificationTests.test_unknown_when_no_stable_identity) ... ok
+test_both_probes_error_fails_closed (test_discovery.DiscoverScanTests.test_both_probes_error_fails_closed) ... ok
+test_both_probes_missing_fails_closed (test_discovery.DiscoverScanTests.test_both_probes_missing_fails_closed) ... ok
+test_commands_are_allowlisted_probe_commands (test_discovery.DiscoverScanTests.test_commands_are_allowlisted_probe_commands) ... ok
+test_fallback_to_blkid_when_lsblk_fails (test_discovery.DiscoverScanTests.test_fallback_to_blkid_when_lsblk_fails) ... ok
+test_fallback_when_lsblk_binary_missing (test_discovery.DiscoverScanTests.test_fallback_when_lsblk_binary_missing) ... ok
+test_fallback_when_lsblk_output_is_garbage (test_discovery.DiscoverScanTests.test_fallback_when_lsblk_output_is_garbage) ... ok
+test_primary_lsblk_scan (test_discovery.DiscoverScanTests.test_primary_lsblk_scan) ... ok
+test_device_renaming_preserves_identity (test_discovery.LsblkParsingTests.test_device_renaming_preserves_identity)
+sda → sdb remap must not change any identity key (§7.2). ... ok
+test_devices_partitions_and_volumes (test_discovery.LsblkParsingTests.test_devices_partitions_and_volumes) ... ok
+test_human_size_not_mistaken_for_bytes (test_discovery.LsblkParsingTests.test_human_size_not_mistaken_for_bytes) ... ok
+test_invalid_json_raises_discovery_error (test_discovery.LsblkParsingTests.test_invalid_json_raises_discovery_error) ... ok
+test_luks_crypt_child_with_mountpoint_list (test_discovery.LsblkParsingTests.test_luks_crypt_child_with_mountpoint_list) ... ok
+test_missing_blockdevices_array_raises (test_discovery.LsblkParsingTests.test_missing_blockdevices_array_raises) ... ok
+test_mountpoint_fallback_when_path_missing (test_discovery.LsblkParsingTests.test_mountpoint_fallback_when_path_missing) ... ok
+test_unformatted_partition_is_not_a_volume (test_discovery.LsblkParsingTests.test_unformatted_partition_is_not_a_volume) ... ok
+test_whole_disk_filesystem_is_a_volume (test_discovery.LsblkParsingTests.test_whole_disk_filesystem_is_a_volume) ... ok
+test_authorization_is_not_representable_outside_the_coordinator (test_eject.AuthorizeTests.test_authorization_is_not_representable_outside_the_coordinator) ... ok
+test_authorization_to_dict_excludes_token_and_is_json_safe (test_eject.AuthorizeTests.test_authorization_to_dict_excludes_token_and_is_json_safe) ... ok
+test_authorize_requires_pending_state (test_eject.AuthorizeTests.test_authorize_requires_pending_state) ... ok
+test_final_scan_blocks_authorization_and_audits_refusal (test_eject.AuthorizeTests.test_final_scan_blocks_authorization_and_audits_refusal) ... ok
+test_happy_path_resolvable_resolved_authorized (test_eject.AuthorizeTests.test_happy_path_resolvable_resolved_authorized) ... ok
+test_off_linux_probe_degrades_to_fail_closed_block (test_eject.AuthorizeTests.test_off_linux_probe_degrades_to_fail_closed_block)
+Documented degradation: lsof missing (off-Linux) → probe failure → ... ok
+test_every_category_blocks_eject_then_resolves_to_authorized (test_eject.CategoryBlockingTests.test_every_category_blocks_eject_then_resolves_to_authorized)
+§7.9: each of the six categories must block while active and ... ok
+test_ok_with_action_is_resolvable (test_eject.ClassificationTests.test_ok_with_action_is_resolvable) ... ok
+test_ok_without_action_is_blocker (test_eject.ClassificationTests.test_ok_without_action_is_blocker) ... ok
+test_resolved_dependency_never_blocks (test_eject.ClassificationTests.test_resolved_dependency_never_blocks) ... ok
+test_stale_activity_dependency_still_blocks (test_eject.ClassificationTests.test_stale_activity_dependency_still_blocks) ... ok
+test_stale_passive_dependency_warns_only (test_eject.ClassificationTests.test_stale_passive_dependency_warns_only) ... ok
+test_unknown_status_beats_resolution_stamp (test_eject.ClassificationTests.test_unknown_status_beats_resolution_stamp)
+F-1 (SPR2-A8-01, Medium) classifier defense: a hostile record ... ok
+test_unknown_status_classifies_unknown_fail_closed (test_eject.ClassificationTests.test_unknown_status_classifies_unknown_fail_closed) ... ok
+test_rejects_non_probe_objects (test_eject.CoordinatorConstructionTests.test_rejects_non_probe_objects) ... ok
+test_rejects_wrong_registry_types (test_eject.CoordinatorConstructionTests.test_rejects_wrong_registry_types) ... ok
+test_authorized_when_pending_and_nothing_blocks (test_eject.DecideTests.test_authorized_when_pending_and_nothing_blocks) ... ok
+test_blocker_blocks_with_machine_readable_reason (test_eject.DecideTests.test_blocker_blocks_with_machine_readable_reason) ... ok
+test_decide_refuses_mismatched_scan_report (test_eject.DecideTests.test_decide_refuses_mismatched_scan_report)
+F-3 (SPR2-A8-01): decide() cross-checks scan.volume_key against ... ok
+test_decide_unknown_volume (test_eject.DecideTests.test_decide_unknown_volume) ... ok
+test_decision_is_json_serializable (test_eject.DecideTests.test_decision_is_json_serializable) ... ok
+test_not_authorized_when_volume_not_pending (test_eject.DecideTests.test_not_authorized_when_volume_not_pending) ... ok
+test_stale_passive_dependency_warns_but_does_not_block (test_eject.DecideTests.test_stale_passive_dependency_warns_but_does_not_block) ... ok
+test_unknown_dependency_blocks (test_eject.DecideTests.test_unknown_dependency_blocks) ... ok
+test_unresolved_resolvable_blocks (test_eject.DecideTests.test_unresolved_resolvable_blocks) ... ok
+test_volume_unknown_refusals_are_audited (test_eject.DecideTests.test_volume_unknown_refusals_are_audited)
+F-4 (SPR2-A8-01): volume_unknown refusals leave an eject_refused ... ok
+test_empty_stderr_still_means_clean_run (test_eject.LsofProbeTests.test_empty_stderr_still_means_clean_run)
+The F-2 rule must not over-block: genuinely clean runs (empty ... ok
+test_exit_one_with_empty_output_means_no_open_files (test_eject.LsofProbeTests.test_exit_one_with_empty_output_means_no_open_files) ... ok
+test_malformed_output_fails_the_probe (test_eject.LsofProbeTests.test_malformed_output_fails_the_probe) ... ok
+test_missing_binary_degrades_to_probe_error (test_eject.LsofProbeTests.test_missing_binary_degrades_to_probe_error) ... ok
+test_non_zero_unexpected_exit_fails_the_probe (test_eject.LsofProbeTests.test_non_zero_unexpected_exit_fails_the_probe) ... ok
+test_off_linux_runner_wraps_command_unavailable (test_eject.LsofProbeTests.test_off_linux_runner_wraps_command_unavailable) ... ok
+test_probe_parses_lsof_fixture_into_findings (test_eject.LsofProbeTests.test_probe_parses_lsof_fixture_into_findings) ... ok
+test_relative_mount_point_rejected (test_eject.LsofProbeTests.test_relative_mount_point_rejected) ... ok
+test_special_handles_fail_closed_as_writers (test_eject.LsofProbeTests.test_special_handles_fail_closed_as_writers) ... ok
+test_stderr_diagnostics_fail_the_probe_on_clean_exit (test_eject.LsofProbeTests.test_stderr_diagnostics_fail_the_probe_on_clean_exit)
+F-2 (SPR2-A8-01, Medium): exit 0 with NON-EMPTY stderr is NOT a ... ok
+test_stderr_diagnostics_fail_the_probe_on_exit_one (test_eject.LsofProbeTests.test_stderr_diagnostics_fail_the_probe_on_exit_one)
+F-2: exit 1 (lsof's 'none found') with stderr diagnostics is ... ok
+test_cancel_returns_volume_to_registered (test_eject.RequestEjectTests.test_cancel_returns_volume_to_registered) ... ok
+test_cancel_without_pending_state_refused (test_eject.RequestEjectTests.test_cancel_without_pending_state_refused) ... ok
+test_request_is_idempotent_when_already_pending (test_eject.RequestEjectTests.test_request_is_idempotent_when_already_pending) ... ok
+test_request_marks_volume_eject_pending (test_eject.RequestEjectTests.test_request_marks_volume_eject_pending) ... ok
+test_request_refused_for_unknown_volume (test_eject.RequestEjectTests.test_request_refused_for_unknown_volume) ... ok
+test_request_refused_for_unregistered_volume_state (test_eject.RequestEjectTests.test_request_refused_for_unregistered_volume_state) ... ok
+test_corrupted_unknown_resolved_row_fails_loudly (test_eject.ScanTests.test_corrupted_unknown_resolved_row_fails_loudly)
+F-1 (SPR2-A8-01) end-to-end: a dependency row combining ... ok
+test_probe_failure_degrades_to_unknown_blocking (test_eject.ScanTests.test_probe_failure_degrades_to_unknown_blocking) ... ok
+test_probes_without_mount_point_fail_closed (test_eject.ScanTests.test_probes_without_mount_point_fail_closed)
+A registered volume with no recorded mount point: probes cannot ... ok
+test_scan_classifies_registry_dependencies (test_eject.ScanTests.test_scan_classifies_registry_dependencies) ... ok
+test_scan_includes_fresh_probe_findings (test_eject.ScanTests.test_scan_includes_fresh_probe_findings) ... ok
+test_scan_of_unknown_volume_refused (test_eject.ScanTests.test_scan_of_unknown_volume_refused) ... ok
+test_scan_without_dependencies_is_empty (test_eject.ScanTests.test_scan_without_dependencies_is_empty) ... ok
+test_device_hint_is_documented_nonidentity (test_identity.DescriptiveFieldsExcludedFromKeyTests.test_device_hint_is_documented_nonidentity)
+device_hint metadata marks it as runtime-only. ... ok
+test_fstype_label_hint_do_not_change_key (test_identity.DescriptiveFieldsExcludedFromKeyTests.test_fstype_label_hint_do_not_change_key) ... ok
+test_key_fields_exclude_device_hint (test_identity.DescriptiveFieldsExcludedFromKeyTests.test_key_fields_exclude_device_hint) ... ok
+test_expected_without_any_uuid_cannot_be_verified (test_identity.MatchesObservationTests.test_expected_without_any_uuid_cannot_be_verified) ... ok
+test_matching_fs_uuid (test_identity.MatchesObservationTests.test_matching_fs_uuid) ... ok
+test_mismatched_fs_uuid_fails_even_if_partition_matches (test_identity.MatchesObservationTests.test_mismatched_fs_uuid_fails_even_if_partition_matches)
+A recreated filesystem on the same partition is a different volume. ... ok
+test_partition_uuid_fallback_refuses_wrong_partition (test_identity.MatchesObservationTests.test_partition_uuid_fallback_refuses_wrong_partition) ... ok
+test_partition_uuid_fallback_when_expected_has_no_fs_uuid (test_identity.MatchesObservationTests.test_partition_uuid_fallback_when_expected_has_no_fs_uuid) ... ok
+test_unknown_observed_identity_fails (test_identity.MatchesObservationTests.test_unknown_observed_identity_fails) ... ok
+test_empty_and_none (test_identity.NormalizeTokenTests.test_empty_and_none) ... ok
+test_repeated_prefix_chains_normalize (test_identity.NormalizeTokenTests.test_repeated_prefix_chains_normalize)
+F7: pathological repeated prefixes still collapse to the token. ... ok
+test_separators_and_prefixes_dropped (test_identity.NormalizeTokenTests.test_separators_and_prefixes_dropped) ... ok
+test_uuid_case_and_whitespace_normalized (test_identity.NormalizeTokenTests.test_uuid_case_and_whitespace_normalized) ... ok
+test_wwn_prefix_forms_normalize_to_one_token (test_identity.NormalizeTokenTests.test_wwn_prefix_forms_normalize_to_one_token)
+F7: 0x-prefixed, bare-hex, and wwn=0x-prefixed forms of the same ... ok
+test_wwn_prefix_forms_yield_one_stable_key (test_identity.NormalizeTokenTests.test_wwn_prefix_forms_yield_one_stable_key)
+F7: same hardware, two presentation forms → one stable key. ... ok
+test_device_name_never_in_key (test_identity.StableKeyTests.test_device_name_never_in_key)
+sda → sdb remap keeps the key identical (never /dev/sdX). ... ok
+test_different_uuids_never_match (test_identity.StableKeyTests.test_different_uuids_never_match) ... ok
+test_fs_uuid_is_primary (test_identity.StableKeyTests.test_fs_uuid_is_primary) ... ok
+test_no_stable_identifier_gives_none (test_identity.StableKeyTests.test_no_stable_identifier_gives_none) ... ok
+test_partition_uuid_is_second_priority (test_identity.StableKeyTests.test_partition_uuid_is_second_priority) ... ok
+test_serial_before_wwn (test_identity.StableKeyTests.test_serial_before_wwn) ... ok
+test_unknown_identity_never_matches_anything (test_identity.StableKeyTests.test_unknown_identity_never_matches_anything) ... ok
+test_wwn_when_no_serial (test_identity.StableKeyTests.test_wwn_when_no_serial) ... ok
+test_action_to_dict_excludes_token_and_is_json_safe (test_migration.ApprovalTokenTests.test_action_to_dict_excludes_token_and_is_json_safe) ... ok
+test_approval_attaches_action_with_attribution (test_migration.ApprovalTokenTests.test_approval_attaches_action_with_attribution) ... ok
+test_approval_audits_event (test_migration.ApprovalTokenTests.test_approval_audits_event) ... ok
+test_approval_refused_when_target_leaves_registered_state (test_migration.ApprovalTokenTests.test_approval_refused_when_target_leaves_registered_state) ... ok
+test_approval_requires_attribution (test_migration.ApprovalTokenTests.test_approval_requires_attribution) ... ok
+test_approval_requires_checksum_verification_policy (test_migration.ApprovalTokenTests.test_approval_requires_checksum_verification_policy) ... ok
+test_approval_reverifies_against_current_registry_state (test_migration.ApprovalTokenTests.test_approval_reverifies_against_current_registry_state) ... ok
+test_double_approval_refused (test_migration.ApprovalTokenTests.test_double_approval_refused) ... ok
+test_plan_always_starts_without_source_deletion (test_migration.ApprovalTokenTests.test_plan_always_starts_without_source_deletion) ... ok
+test_plan_to_dict_is_json_safe_with_and_without_deletion (test_migration.ApprovalTokenTests.test_plan_to_dict_is_json_safe_with_and_without_deletion) ... ok
+test_source_deletion_action_is_not_representable_without_token (test_migration.ApprovalTokenTests.test_source_deletion_action_is_not_representable_without_token) ... ok
+test_capacity_boundary_is_inclusive (test_migration.CapacityTests.test_capacity_boundary_is_inclusive) ... ok
+test_capacity_fits_within_unallocated (test_migration.CapacityTests.test_capacity_fits_within_unallocated) ... ok
+test_corrupted_target_summary_gets_precise_reason (test_migration.CapacityTests.test_corrupted_target_summary_gets_precise_reason)
+F-5 (SPR2-A8-01): a persisted CapacityViolation (registry ... ok
+test_corrupted_target_summary_relabelled_on_approval_too (test_migration.CapacityTests.test_corrupted_target_summary_relabelled_on_approval_too)
+F-5: the same precise label applies when re-verification on the ... ok
+test_registry_reserve_and_budgets_count_against_capacity (test_migration.CapacityTests.test_registry_reserve_and_budgets_count_against_capacity) ... ok
+test_unknown_target_capacity_refused (test_migration.CapacityTests.test_unknown_target_capacity_refused) ... ok
+test_checksum_flag_can_be_relaxed_but_is_recorded (test_migration.ChecksumPolicyTests.test_checksum_flag_can_be_relaxed_but_is_recorded) ... ok
+test_count_and_size_can_never_be_disabled (test_migration.ChecksumPolicyTests.test_count_and_size_can_never_be_disabled) ... ok
+test_critical_with_checksum_passes_when_required (test_migration.ChecksumPolicyTests.test_critical_with_checksum_passes_when_required) ... ok
+test_critical_without_checksum_refused_when_required (test_migration.ChecksumPolicyTests.test_critical_without_checksum_refused_when_required) ... ok
+test_item_to_dict_json_safe (test_migration.ItemValidationTests.test_item_to_dict_json_safe) ... ok
+test_rejects_absolute_traversal_backslash_empty (test_migration.ItemValidationTests.test_rejects_absolute_traversal_backslash_empty) ... ok
+test_rejects_bad_size_and_checksum_and_critical (test_migration.ItemValidationTests.test_rejects_bad_size_and_checksum_and_critical) ... ok
+test_valid_item (test_migration.ItemValidationTests.test_valid_item) ... ok
+test_plan_rejects_foreign_source_deletion_object (test_migration.PlanIntegrityTests.test_plan_rejects_foreign_source_deletion_object) ... ok
+test_preflight_rejects_foreign_registry (test_migration.PlanIntegrityTests.test_preflight_rejects_foreign_registry) ... ok
+test_tampered_plan_totals_refused (test_migration.PlanIntegrityTests.test_tampered_plan_totals_refused) ... ok
+test_plan_audits_migration_plan_created (test_migration.PlanTests.test_plan_audits_migration_plan_created) ... ok
+test_plan_happy_path_records_policy_and_no_deletion (test_migration.PlanTests.test_plan_happy_path_records_policy_and_no_deletion) ... ok
+test_plan_preserves_caller_item_order (test_migration.PlanTests.test_plan_preserves_caller_item_order) ... ok
+test_rejects_empty_selection_and_duplicates (test_migration.PlanTests.test_rejects_empty_selection_and_duplicates) ... ok
+test_rejects_non_item_and_bad_reserve (test_migration.PlanTests.test_rejects_non_item_and_bad_reserve) ... ok
+test_rejects_same_volume (test_migration.PlanTests.test_rejects_same_volume) ... ok
+test_rejects_target_state_not_registered (test_migration.PlanTests.test_rejects_target_state_not_registered) ... ok
+test_rejects_unknown_source_and_target (test_migration.PlanTests.test_rejects_unknown_source_and_target) ... ok
+test_rejects_unregistered_states (test_migration.PlanTests.test_rejects_unregistered_states) ... ok
+test_btrfs_subvolume_source_stripped_for_blkid (test_mount_guard.LinuxMountProbeTests.test_btrfs_subvolume_source_stripped_for_blkid) ... ok
+test_command_unavailable_raises_probe_unavailable (test_mount_guard.LinuxMountProbeTests.test_command_unavailable_raises_probe_unavailable) ... ok
+test_findmnt_garbage_json_raises_probe_unavailable (test_mount_guard.LinuxMountProbeTests.test_findmnt_garbage_json_raises_probe_unavailable) ... ok
+test_findmnt_then_blkid_sequence (test_mount_guard.LinuxMountProbeTests.test_findmnt_then_blkid_sequence) ... ok
+test_nested_children_resolved (test_mount_guard.LinuxMountProbeTests.test_nested_children_resolved) ... ok
+test_path_not_mounted_reports_unobserved (test_mount_guard.LinuxMountProbeTests.test_path_not_mounted_reports_unobserved) ... ok
+test_uuid_prefixed_source_skips_blkid (test_mount_guard.LinuxMountProbeTests.test_uuid_prefixed_source_skips_blkid) ... ok
+test_module_level_convenience (test_mount_guard.MountSafetyGuardTests.test_module_level_convenience) ... ok
+test_non_identity_argument_refused (test_mount_guard.MountSafetyGuardTests.test_non_identity_argument_refused) ... ok
+test_probe_unavailable_refused_fail_closed (test_mount_guard.MountSafetyGuardTests.test_probe_unavailable_refused_fail_closed) ... ok
+test_relative_path_refused (test_mount_guard.MountSafetyGuardTests.test_relative_path_refused) ... ok
+test_root_fallback_refused_by_full_guard (test_mount_guard.MountSafetyGuardTests.test_root_fallback_refused_by_full_guard) ... ok
+test_verify_expected_volume_allows_match (test_mount_guard.MountSafetyGuardTests.test_verify_expected_volume_allows_match) ... ok
+test_verify_expected_volume_trailing_slash_normalized (test_mount_guard.MountSafetyGuardTests.test_verify_expected_volume_trailing_slash_normalized) ... ok
+test_absent_mount_refused (test_mount_guard.PureDecisionTests.test_absent_mount_refused) ... ok
+test_decision_is_frozen (test_mount_guard.PureDecisionTests.test_decision_is_frozen) ... ok
+test_matching_identity_allows (test_mount_guard.PureDecisionTests.test_matching_identity_allows) ... ok
+test_partuuid_only_expected_volume (test_mount_guard.PureDecisionTests.test_partuuid_only_expected_volume) ... ok
+test_root_fallback_scenario_refused (test_mount_guard.PureDecisionTests.test_root_fallback_scenario_refused)
+§11.2: drive gone; the bare directory resolves to the root fs. ... ok
+test_same_path_different_device_refused (test_mount_guard.PureDecisionTests.test_same_path_different_device_refused)
+§7.6: a different disk mounted at the same path is a mismatch. ... ok
+test_unknown_observed_identity_refused (test_mount_guard.PureDecisionTests.test_unknown_observed_identity_refused) ... ok
+test_uuid_case_normalization (test_mount_guard.PureDecisionTests.test_uuid_case_normalization) ... ok
+test_allowed_write_returns_decision (test_mount_guard.WriteGuardTests.test_allowed_write_returns_decision) ... ok
+test_identity_mismatch_raises (test_mount_guard.WriteGuardTests.test_identity_mismatch_raises) ... ok
+test_mount_absent_raises_mount_absent_error (test_mount_guard.WriteGuardTests.test_mount_absent_raises_mount_absent_error) ... ok
+test_no_silent_fallback_documented_in_decisions (test_mount_guard.WriteGuardTests.test_no_silent_fallback_documented_in_decisions)
+Every refusal text must state the no-fallback rule. ... ok
+test_probe_unavailable_raises (test_mount_guard.WriteGuardTests.test_probe_unavailable_raises) ... ok
+test_unknown_identity_raises (test_mount_guard.WriteGuardTests.test_unknown_identity_raises) ... ok
+test_allocation_requires_registered_state (test_registry.AllocationTests.test_allocation_requires_registered_state) ... ok
+test_budget_within_capacity_and_reserve (test_registry.AllocationTests.test_budget_within_capacity_and_reserve) ... ok
+test_capacity_reduction_that_breaks_budgets_refused (test_registry.AllocationTests.test_capacity_reduction_that_breaks_budgets_refused) ... ok
+test_invalid_values_refused (test_registry.AllocationTests.test_invalid_values_refused) ... ok
+test_reserve_increase_that_breaks_budgets_refused (test_registry.AllocationTests.test_reserve_increase_that_breaks_budgets_refused) ... ok
+test_sum_of_budgets_exceeding_usable_capacity_refused (test_registry.AllocationTests.test_sum_of_budgets_exceeding_usable_capacity_refused) ... ok
+test_unknown_capacity_refuses_allocations (test_registry.AllocationTests.test_unknown_capacity_refuses_allocations) ... ok
+test_updating_a_budget_replaces_it (test_registry.AllocationTests.test_updating_a_budget_replaces_it) ... ok
+test_zero_budgets_and_zero_reserve_allowed (test_registry.AllocationTests.test_zero_budgets_and_zero_reserve_allowed) ... ok
+test_identity_fields_stored_not_device_names (test_registry.DiscoveryRecordingTests.test_identity_fields_stored_not_device_names) ... ok
+test_identityless_volume_refused (test_registry.DiscoveryRecordingTests.test_identityless_volume_refused) ... ok
+test_new_volume_recorded_as_unregistered (test_registry.DiscoveryRecordingTests.test_new_volume_recorded_as_unregistered) ... ok
+test_root_filesystem_volume_refused (test_registry.DiscoveryRecordingTests.test_root_filesystem_volume_refused) ... ok
+test_same_volume_seen_again_is_idempotent (test_registry.DiscoveryRecordingTests.test_same_volume_seen_again_is_idempotent) ... ok
+test_scan_classifies_against_real_registry (test_registry.DiscoveryRegistryIntegrationTests.test_scan_classifies_against_real_registry) ... ok
+test_actor_required_for_events (test_registry.LookupAndAuditTests.test_actor_required_for_events) ... ok
+test_events_filtering_and_ordering (test_registry.LookupAndAuditTests.test_events_filtering_and_ordering) ... ok
+test_find_by_mount_and_expected_identity (test_registry.LookupAndAuditTests.test_find_by_mount_and_expected_identity) ... ok
+test_list_volumes_by_state (test_registry.LookupAndAuditTests.test_list_volumes_by_state) ... ok
+test_mount_point_must_be_absolute_posix_path (test_registry.LookupAndAuditTests.test_mount_point_must_be_absolute_posix_path) ... ok
+test_sql_injection_safety_via_parameters (test_registry.LookupAndAuditTests.test_sql_injection_safety_via_parameters) ... ok
+test_volume_record_is_frozen (test_registry.LookupAndAuditTests.test_volume_record_is_frozen) ... ok
+test_n1_failed_recovery_is_atomic_and_raises_schema_error (test_registry.ReReviewRegressions.test_n1_failed_recovery_is_atomic_and_raises_schema_error)
+N1(b)+(c): a sqlite3.Error during recovery DDL becomes SchemaError ... ok
+test_n1_interrupted_v1_init_recovery_still_completes (test_registry.ReReviewRegressions.test_n1_interrupted_v1_init_recovery_still_completes)
+N1 positive control: a legit interrupted v1 init (correct-shaped ... ok
+test_n1_name_colliding_wrong_shape_tables_refused_byte_identical_stable (test_registry.ReReviewRegressions.test_n1_name_colliding_wrong_shape_tables_refused_byte_identical_stable)
+N1: a foreign DB whose table merely NAMES itself ``volumes`` with an ... ok
+test_n2_v1_stamped_db_with_foreign_tables_refused (test_registry.ReReviewRegressions.test_n2_v1_stamped_db_with_foreign_tables_refused)
+N2: registry databases are dedicated — a v1 stamp plus foreign ... ok
+test_f1_concurrent_writers_cannot_persist_violating_budgets (test_registry.RemediationRegressions.test_f1_concurrent_writers_cannot_persist_violating_budgets)
+F1: two racing writers must serialize; sum-of-budgets never persists ... ok
+test_f1_corrective_write_restores_invariant_after_simulated_legacy_state (test_registry.RemediationRegressions.test_f1_corrective_write_restores_invariant_after_simulated_legacy_state)
+F1 supporting: after a (simulated, pre-fix-era) violating persisted ... ok
+test_f2_non_database_file_refused_without_modification (test_registry.RemediationRegressions.test_f2_non_database_file_refused_without_modification)
+F2: a non-SQLite file must raise SchemaError and stay byte-identical. ... ok
+test_f2_refused_foreign_db_is_never_modified (test_registry.RemediationRegressions.test_f2_refused_foreign_db_is_never_modified)
+F2: a truly foreign DB (unrelated table, no version stamp) must be ... ok
+test_f2_refused_wrong_version_db_is_never_modified (test_registry.RemediationRegressions.test_f2_refused_wrong_version_db_is_never_modified)
+F2: a DB stamped with a foreign version must not gain empty v1 ... ok
+test_f3_any_volume_with_unobservable_mount_state_is_refused (test_registry.RemediationRegressions.test_f3_any_volume_with_unobservable_mount_state_is_refused)
+F3: the refusal is about observability, not just the root device. ... ok
+test_f3_blkid_fallback_root_partition_cannot_be_recorded (test_registry.RemediationRegressions.test_f3_blkid_fallback_root_partition_cannot_be_recorded)
+F3: when mount state is unobservable (blkid fallback), the volume ... ok
+test_f4_no_db_files_left_behind_after_cleanup (test_registry.RemediationRegressions.test_f4_no_db_files_left_behind_after_cleanup)
+F4: DB and side files are actually removed by cleanup (loud on ... ok
+test_f6_set_allocation_returns_post_commit_summary (test_registry.RemediationRegressions.test_f6_set_allocation_returns_post_commit_summary)
+F6: the returned summary reflects the write just committed, and ... ok
+test_f6_set_reserve_returns_post_commit_summary (test_registry.RemediationRegressions.test_f6_set_reserve_returns_post_commit_summary) ... ok
+test_foreign_database_version_is_refused (test_registry.SchemaTests.test_foreign_database_version_is_refused) ... ok
+test_fs_uuid_is_unique_across_volumes (test_registry.SchemaTests.test_fs_uuid_is_unique_across_volumes)
+Brief criterion 3: unique fs_uuid (DB-level backstop). ... ok
+test_reopening_is_idempotent (test_registry.SchemaTests.test_reopening_is_idempotent) ... ok
+test_schema_version_is_one (test_registry.SchemaTests.test_schema_version_is_one) ... ok
+test_state_check_constraint_enforced (test_registry.SchemaTests.test_state_check_constraint_enforced) ... ok
+test_tables_and_constraints_exist (test_registry.SchemaTests.test_tables_and_constraints_exist) ... ok
+test_complete_eject_deregister_back_to_unregistered (test_registry.StateMachineTests.test_complete_eject_deregister_back_to_unregistered) ... ok
+test_eject_pending_lifecycle (test_registry.StateMachineTests.test_eject_pending_lifecycle) ... ok
+test_full_happy_path_to_registered (test_registry.StateMachineTests.test_full_happy_path_to_registered) ... ok
+test_illegal_transitions_refused (test_registry.StateMachineTests.test_illegal_transitions_refused) ... ok
+test_registered_unavailable_cycle (test_registry.StateMachineTests.test_registered_unavailable_cycle) ... ok
+test_rejection_returns_to_unregistered (test_registry.StateMachineTests.test_rejection_returns_to_unregistered) ... ok
+test_unexpected_update_field_refused (test_registry.StateMachineTests.test_unexpected_update_field_refused) ... ok
+test_unknown_key_raises (test_registry.StateMachineTests.test_unknown_key_raises) ... ok
+test_critical_requires_reserve_check (test_thresholds.BehaviorSemanticsTests.test_critical_requires_reserve_check) ... ok
+test_emergency_stops_nonessential_writes (test_thresholds.BehaviorSemanticsTests.test_emergency_stops_nonessential_writes) ... ok
+test_engine_never_proposes_data_deletion (test_thresholds.BehaviorSemanticsTests.test_engine_never_proposes_data_deletion)
+No threshold may suggest deleting data (media vs backup conflict). ... ok
+test_existing_streams_never_stopped_by_threshold (test_thresholds.BehaviorSemanticsTests.test_existing_streams_never_stopped_by_threshold)
+§7.4: never stop an existing read-only stream due to a threshold. ... ok
+test_notice_shows_trend_only (test_thresholds.BehaviorSemanticsTests.test_notice_shows_trend_only) ... ok
+test_ok_level_has_no_blocking_behaviors (test_thresholds.BehaviorSemanticsTests.test_ok_level_has_no_blocking_behaviors) ... ok
+test_protection_pauses_downloads_blocks_allocations (test_thresholds.BehaviorSemanticsTests.test_protection_pauses_downloads_blocks_allocations) ... ok
+test_warning_notifies_and_forecasts (test_thresholds.BehaviorSemanticsTests.test_warning_notifies_and_forecasts) ... ok
+test_inconsistent_inode_inputs_refused (test_thresholds.InodeTests.test_inconsistent_inode_inputs_refused) ... ok
+test_inode_exhaustion_drives_level (test_thresholds.InodeTests.test_inode_exhaustion_drives_level) ... ok
+test_inode_monitoring_absent_is_explicit (test_thresholds.InodeTests.test_inode_monitoring_absent_is_explicit) ... ok
+test_severe_dimension_wins (test_thresholds.InodeTests.test_severe_dimension_wins) ... ok
+test_zero_total_inodes_refused (test_thresholds.InodeTests.test_zero_total_inodes_refused) ... ok
+test_below_notice_is_ok (test_thresholds.LevelBoundaryTests.test_below_notice_is_ok) ... ok
+test_critical_at_85_percent (test_thresholds.LevelBoundaryTests.test_critical_at_85_percent) ... ok
+test_emergency_at_95_percent (test_thresholds.LevelBoundaryTests.test_emergency_at_95_percent) ... ok
+test_levels_between_boundaries (test_thresholds.LevelBoundaryTests.test_levels_between_boundaries) ... ok
+test_notice_at_70_percent (test_thresholds.LevelBoundaryTests.test_notice_at_70_percent) ... ok
+test_overfull_is_emergency (test_thresholds.LevelBoundaryTests.test_overfull_is_emergency) ... ok
+test_protection_at_90_percent (test_thresholds.LevelBoundaryTests.test_protection_at_90_percent) ... ok
+test_warning_at_80_percent (test_thresholds.LevelBoundaryTests.test_warning_at_80_percent) ... ok
+test_custom_policy_respected (test_thresholds.PolicyConfigurationTests.test_custom_policy_respected) ... ok
+test_default_policy_values (test_thresholds.PolicyConfigurationTests.test_default_policy_values) ... ok
+test_misordered_policy_refused (test_thresholds.PolicyConfigurationTests.test_misordered_policy_refused) ... ok
+test_non_numeric_policy_refused (test_thresholds.PolicyConfigurationTests.test_non_numeric_policy_refused) ... ok
+test_out_of_range_policy_refused (test_thresholds.PolicyConfigurationTests.test_out_of_range_policy_refused) ... ok
+test_decision_and_snapshot_are_frozen (test_thresholds.PurityTests.test_decision_and_snapshot_are_frozen) ... ok
+test_same_inputs_same_outputs (test_thresholds.PurityTests.test_same_inputs_same_outputs) ... ok
+test_negative_used_refused (test_thresholds.ReadOnlyAndInputValidationTests.test_negative_used_refused) ... ok
+test_non_snapshot_input_refused (test_thresholds.ReadOnlyAndInputValidationTests.test_non_snapshot_input_refused) ... ok
+test_read_only_is_surfaced_not_silently_ignored (test_thresholds.ReadOnlyAndInputValidationTests.test_read_only_is_surfaced_not_silently_ignored) ... ok
+test_zero_or_negative_capacity_refused (test_thresholds.ReadOnlyAndInputValidationTests.test_zero_or_negative_capacity_refused) ... ok
+
+----------------------------------------------------------------------
+Ran 315 tests in 3.974s
+
+OK
