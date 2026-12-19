@@ -1,0 +1,91 @@
+"""Olympus Mons resource admission model (SPR1-A7-01).
+
+Pure decision logic for multi-resource stream admission, existing-session
+protection ordering and workload priority (ARCHITECTURE §9.1–§9.5).  The
+package collects no telemetry and probes no OS: all evidence arrives in a
+caller-provided :class:`ResourceSnapshot` (telemetry adapters are Pi-gated
+later work).
+
+Published contracts, consumed later by A4 (media throttling) and the
+Phase 5 admin API, are documented in ``monitoring/README.md``:
+
+* ``evaluate_admission(snapshot, policy) -> Decision`` — allow /
+  allow_with_warning / temporarily_reject, every decision carrying
+  machine-readable reasons; ``terminate_existing`` is not an expressible
+  outcome (§9.2).
+* :class:`AdmissionPolicy` — every threshold externalized, with §9.4
+  conservative defaults locked behind ``requires_benchmark_evidence``.
+* :class:`WorkloadPriorityPolicy` — the §9.3 priority order as data.
+"""
+
+from __future__ import annotations
+
+from .admission import evaluate_admission
+from .decision import (
+    AdmissionOutcome,
+    AlternativeKind,
+    AlternativeOption,
+    Decision,
+    PROTECTION_ACTION_ORDER,
+    ProtectionAction,
+    Reason,
+    protection_index,
+    protection_sequence,
+)
+from .policy import (
+    CONSERVATIVE_MAX_DIRECT_PLAY_STREAMS,
+    CONSERVATIVE_MAX_TOTAL_STREAMS,
+    CONSERVATIVE_MAX_TRANSCODE_STREAMS,
+    AdmissionPolicy,
+    AdmissionPolicyError,
+    DEFAULT_ADMISSION_POLICY,
+    DEFAULT_WORKLOAD_PRIORITY_ORDER,
+    FailClosedAction,
+    WorkloadClass,
+    WorkloadPriorityPolicy,
+)
+from .readings import MetricStatus, Reading, Trend
+from .snapshot import (
+    ActiveStream,
+    BackgroundWorkload,
+    ResourceSnapshot,
+    SnapshotError,
+)
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "__version__",
+    # admission
+    "evaluate_admission",
+    # decision
+    "AdmissionOutcome",
+    "AlternativeKind",
+    "AlternativeOption",
+    "Decision",
+    "PROTECTION_ACTION_ORDER",
+    "ProtectionAction",
+    "Reason",
+    "protection_index",
+    "protection_sequence",
+    # policy
+    "CONSERVATIVE_MAX_DIRECT_PLAY_STREAMS",
+    "CONSERVATIVE_MAX_TOTAL_STREAMS",
+    "CONSERVATIVE_MAX_TRANSCODE_STREAMS",
+    "AdmissionPolicy",
+    "AdmissionPolicyError",
+    "DEFAULT_ADMISSION_POLICY",
+    "DEFAULT_WORKLOAD_PRIORITY_ORDER",
+    "FailClosedAction",
+    "WorkloadClass",
+    "WorkloadPriorityPolicy",
+    # readings
+    "MetricStatus",
+    "Reading",
+    "Trend",
+    # snapshot
+    "ActiveStream",
+    "BackgroundWorkload",
+    "ResourceSnapshot",
+    "SnapshotError",
+]
