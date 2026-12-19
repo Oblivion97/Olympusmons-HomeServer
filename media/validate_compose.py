@@ -566,6 +566,43 @@ def _check_ports(errs: _Errors, name: str, svc: dict) -> None:
             )
 
 
+def _split_volume_spec(text: str) -> str:
+    """Host-side part of a volume spec: text before the first ``:`` that is
+    not inside a ``${...}`` interpolation span (the A8-08 LOW-1 host/path
+    checks must ignore the colons inside ``${VAR:?message}``)."""
+    depth = 0
+    for idx, ch in enumerate(text):
+        if ch == "$" and idx + 1 < len(text) and text[idx + 1] == "{":
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+        elif ch == ":" and depth == 0:
+            return text[:idx]
+    return text
+
+
+ENV_TOKEN_RE = re.compile(r"\$\{[^}]*\}")
+
+
+def _path_traversal_segment(host_part: str) -> str | None:
+    """Return the offending path segment, or None if the host path is clean.
+
+    A8-08 LOW-1: ``..``/``.`` segments in the host-side path could mount a
+    directory OUTSIDE the managed root while still passing the env-rooted
+    shape check.  ``${...}`` spans are replaced by a token first, so a
+    placeholder never contributes dots; any remaining ``..`` (a whole segment
+    or concatenated, e.g. ``${MEDIA_ROOT}..``) and any bare ``.`` segment are
+    traversal.
+    """
+    reduced = ENV_TOKEN_RE.sub("ENVROOT", host_part)
+    if ".." in reduced:
+        return ".."
+    for segment in reduced.split("/"):
+        if segment == ".":
+            return "."
+    return None
+
+
 def _check_volumes(errs: _Errors, name: str, svc: dict) -> None:
     volumes = svc.get("volumes")
     if volumes is None:
@@ -575,6 +612,25 @@ def _check_volumes(errs: _Errors, name: str, svc: dict) -> None:
         return
     for vol in volumes:
         text = str(vol)
+        if "\\" in text:
+            errs.error(
+                "path-traversal",
+                f"volume {text!r} contains a backslash — POSIX paths only "
+                "(A8-08 LOW-1)",
+                name,
+            )
+            continue
+        host_part = _split_volume_spec(text)
+        offender = _path_traversal_segment(host_part)
+        if offender is not None:
+            errs.error(
+                "path-traversal",
+                f"volume {text!r} host path contains a {offender!r} segment — "
+                "a path escaping the managed root must never be mounted "
+                "(A8-08 LOW-1)",
+                name,
+            )
+            continue
         if "/dev/" in text:
             errs.error("raw-device-path", f"volume {text!r} contains a raw device path", name)
             continue
@@ -639,6 +695,15 @@ def _check_env_contract(errs: _Errors, compose_text: str, env: dict[str, str]) -
             )
         elif value.startswith("/dev/"):
             errs.error("raw-device-path", f"{var} placeholder {value!r} is a raw device path")
+        else:
+            offender = _path_traversal_segment(value)
+            if offender is not None:
+                errs.error(
+                    "path-traversal",
+                    f"{var} placeholder {value!r} contains a {offender!r} segment — "
+                    "the managed root must be a real mount point, not a path that "
+                    "escapes it (A8-08 LOW-1)",
+                )
 
 
 # ---------------------------------------------------------------------------

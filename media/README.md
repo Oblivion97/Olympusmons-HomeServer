@@ -20,6 +20,8 @@ Brief: `agents/briefs/SPR1-A4-01.md` · Architecture: `docs/OLYMPUS_MONs_ARCHITE
 | `compose.yaml` | 7-service media group: Jellyfin, Seerr, Radarr, Sonarr, Prowlarr, Bazarr, qBittorrent-nox. Dedicated `olympus-media` bridge network, healthchecks, `unless-stopped`, bounded logging, resource limits, `no-new-privileges`, loopback-bound ports, env-rooted volumes. |
 | `.env.example` | Configuration template: storage roots, service account, ports, and the pinned image references (`repo:tag@sha256:<manifest-list digest>` with the linux/arm64 per-arch digest + verification URL in comments). Copy to `.env` (gitignored) on the deployment host. |
 | `validate_compose.py` | Stdlib-only static validator asserting the brief's invariants (see §10). |
+| `throttling.py` | Pure throttling planner (SPR1-A4-02): admission `Decision` (+ §9.3 priority data) → ordered, validated `ThrottlingPlan`. No I/O, no execution. |
+| `transport.py` | Abstract control-transport interface + in-memory `FakeTransport` mapping plan actions onto transport calls (SPR1-A4-02). The real qBittorrent/*arr wiring is Pi-gated deployment work implementing this interface. |
 
 Everything in `compose.yaml` interpolates from the env template with fail-closed
 `${VAR:?...}` syntax: an unset variable aborts the Compose invocation instead of silently
@@ -167,6 +169,33 @@ executor calls `monitoring.evaluate_admission(snapshot, policy)` and acts on the
 credential wiring and any qBittorrent API call are later tasks (Phase 9 / brief SPR1-A7-01
 consumers). This task authors the interface contract only.
 
+**E. Planner layer (`media/throttling.py`, SPR1-A4-02).** A pure, I/O-free planner turns the
+admission `Decision` into an ordered, validated `ThrottlingPlan`: §9.2 order enforced as a
+subsequence of the canonical sequence (unknown, duplicated, out-of-order actions and
+`reject_new_streams` outside a rejection outcome are rejected, never coerced); the
+§9.2 #2 download step is expanded per §9.3 priority into deterministic per-class steps
+(default yield order: `seeding` before `media_downloads`); every step carries the workload
+class and its 1-based §9.3 priority rank. Priority input must be a SEQUENCE of the eight
+workload classes (a documented `WorkloadPriorityPolicy` or an equivalent list/tuple) — sets
+and other unordered iterables are rejected (A8-06 LOW-1). Plans are data: no execution, no
+I/O, identical inputs produce identical plans. The planner is written against the DOCUMENTED
+Decision contract shapes and does not import `monitoring`; while SPR1-A7-02 hardens the
+`monitoring` package in parallel it inherits those hardened behaviors automatically once
+integrated, and `tests/media/test_throttling_plan.py::ContractCrosscheckTests` pins the
+planner's documented constants against the live package so any shape drift fails the build.
+
+**F. Transport interface (`media/transport.py`, no real client — SPR1-A4-02).** The executor
+boundary: abstract `ControlTransport` (pause/resume/limit downloads per workload class,
+defer/resume library maintenance, backup-delegation hand-off, surface rejection, notify
+admin), `TransportMapping` (deployment-tunable limit-vs-pause choice; conservative
+placeholder rate 2048 kbps — not a measured value, §9.5 replaces it), and `apply_plan` /
+`apply_release` mapping validated plan steps onto transport calls with a deterministic call
+log (in-memory `FakeTransport` for tests). §9.2 #1 (`preserve_active_streams`) is a
+guarantee, never a control call; §9.2 #4 is recorded as a hand-off — **the media transport
+never controls backup services**. The real qBittorrent WebUI / *arr API wiring (credentials,
+endpoints, retries) is Pi-gated deployment work that implements this interface and consumes
+`apply_plan` unchanged.
+
 ## 7. Request-to-playback workflow (ARCHITECTURE §8.2)
 
 1. User submits a movie/series request in Seerr (general users have no access to automation
@@ -230,6 +259,7 @@ application's own authentication in addition to gateway protection"):
 | Bazarr | Media Administrators (admin/service account) | `change_quality_profiles` (subtitle policy) — write scope in UI terms |
 | qBittorrent WebUI | Media Administrators (admin/service account) | `manage_download_queue` |
 | Delete/move library files (any surface) | Media Administrators only | `delete_or_move_library_files` |
+| User administration | Media Administrators — via the Phase 5 platform/identity admin surface (no media-service UI in this compose group) | `manage_media_users` |
 | Resource/status details | Media Administrators (full), general users limited | `view_system_resource_details` vs `view_limited_system_status` |
 
 The Phase 5 API/gateway must check the exact capability per surface (no implicit subsumption —
