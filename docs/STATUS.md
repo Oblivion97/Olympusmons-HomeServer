@@ -6,8 +6,8 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 
 | Milestone | Scope | Status | Evidence / notes |
 |---|---|---|---|
-| M0 | Discovery (host + drive inventory) | **BLOCKED — needs Pi access** | Dev host is a Windows machine; the Raspberry Pi 5 is not reachable from this environment. No hardware facts gathered; none claimed. |
-| M1 | Safe platform (OS, network, container baseline) | BLOCKED — needs Pi access | — |
+| M0 | Discovery (host + drive inventory) | **Deferred — deployment phase** | Hardware facts are screenshot-derived [D] only; verified when deployment starts (DEVELOPMENT_PLAN §3). Development does not depend on it. |
+| M1 | Safe platform (OS, network, container baseline) | **Deferred — deployment phase** | Executed on the Pi at deployment; Compose artifacts are authored in-repo meanwhile. |
 | M2 | Storage foundation | **IN PROGRESS (software track)** | Code + unit tests developed host-agnostically per ADR-0001; the acceptance gate itself requires the Pi. |
 | M3 | Admin foundation | pending | Starts after storage + identity contracts stabilize. |
 | M4 | Safe storage operations | pending | — |
@@ -17,9 +17,13 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | M8 | Reliability candidate | pending | — |
 | M9 | Production | pending | — |
 
-**Operating mode:** the owner instructed development to proceed per the documents. Hardware-gated
-phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assumed. See
-`docs/adr/ADR-0001-implementation-stack.md` for the software-track approach.
+**Operating mode (owner direction, 2026-12-20): DEVELOP FIRST, DEPLOY LATER.** All development —
+code, unit tests, Compose authoring, documentation — proceeds in this workspace without the
+Raspberry Pi. The Pi is required only when **deployment begins**: Phase 0 host/drive discovery,
+Phase 1–2 host hardening and container platform, and every target-validation/benchmark gate
+(AGENT_SYSTEM §5 step 8; DEVELOPMENT_PLAN Phases 0–2 and 11). Those items are **deferred to the
+deployment phase** — recorded, never assumed during development. See
+`docs/adr/ADR-0001-implementation-stack.md`.
 
 ## Active tasks
 
@@ -42,7 +46,7 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 
 ## Risks and blockers
 
-1. **Pi unreachable** — Phase 0/1/2 execution and every target-validation gate are pending. Owner must provide SSH/network access to the Pi or bring the workflow to it.
+1. **Pi not connected (by design until deployment)** — development is **not** blocked. Real-device behavior, target-validation gates and benchmarks (DEVELOPMENT_PLAN Phases 0–2 and 11; ARCHITECTURE §9.5) execute when the owner starts deployment; until then they are recorded as deferred, never assumed.
 2. **No Docker on dev host** — Compose artifacts will be authored and reviewed, not executed, until the Pi is available.
 3. **Unknown external-drive state** — per DEVELOPMENT_PLAN §3, no formatting/partitioning until the drive's identity and contents are confirmed (requires the Pi).
 4. **Python version skew** (SPR0 finding §8.3) — dev runtimes are 3.14.6 (system) and 3.12.14 (DSH-bundled); the Pi's Python (expected 3.13) is unverified. Rule: API surface ≤ 3.11; every suite runs under both dev runtimes.
@@ -56,5 +60,5 @@ phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assu
 |---|---|---|
 | 2026-12-20 | Proceed with development per the three planning documents (owner instruction) | Granted — "install the agent and carry out the development according to plan, architecture and documents" |
 | 2026-12-20 | ADR-0001 implementation stack | Pending owner review (non-blocking for host-agnostic library code) |
-| 2026-12-20 | **Owner actions requested (SPR0 report §9):** provide Pi access (unblocks M0/M1), review ADR-0001, decide on a private git remote | Pi access and ADR-0001 review still pending; owner performed the remote setup themselves |
+| 2026-12-20 | **Owner actions requested (SPR0 report §9)** | Remote: done by owner (ADR-0002). **Owner direction: develop first, deploy later** — the Pi is only needed at deployment time, never for development. ADR-0001 review still pending |
 | 2026-12-20 | Branch model + remote policy (external repo change reported per AGENT_SYSTEM §14) | **Confirmed by owner:** keep `main` as primary; push only on owner request → [ADR-0002](adr/ADR-0002-branch-model-and-remote-policy.md) |
