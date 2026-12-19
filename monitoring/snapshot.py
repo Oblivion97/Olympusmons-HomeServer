@@ -126,7 +126,10 @@ class ResourceSnapshot:
     """Everything §9.1 requires the admission decision to consider.
 
     Every field defaults to "unknown"; a bare ``ResourceSnapshot()`` is a
-    valid, fully-degraded snapshot whose decision fails closed.
+    valid, fully-degraded snapshot whose decision fails closed.  Sequence
+    fields are strict: ``active_streams``/``background_workloads`` must be
+    ordered sequences — ``None`` (or any non-iterable) is rejected with
+    :class:`SnapshotError`, never coerced to an empty sequence.
     """
 
     # --- CPU (§9.1: current load and recent trend) ---
@@ -200,11 +203,27 @@ class ResourceSnapshot:
 
 
 def _as_tuple(
-    items: Optional[Iterable[object]], name: str, item_type: type
+    items: Iterable[object], name: str, item_type: type
 ) -> Tuple[object, ...]:
+    """Normalize an ordered sequence field to a tuple.
+
+    ``None`` is rejected, never coerced to an empty sequence: a telemetry
+    adapter that fails to report its state must surface an error instead of
+    silently reading as "nothing active" (SPR1-A8-06 LOW-2; the documented
+    contract is that malformed snapshots are rejected, not coerced).
+    """
     if items is None:
-        return ()
-    converted = tuple(items)
+        raise SnapshotError(
+            f"{name} must be a sequence of {item_type.__name__} items, "
+            "not None; pass an empty tuple when nothing is active"
+        )
+    try:
+        converted = tuple(items)
+    except TypeError:
+        raise SnapshotError(
+            f"{name} must be a list or tuple of {item_type.__name__} items, "
+            f"got {type(items).__name__}"
+        ) from None
     for item in converted:
         if not isinstance(item, item_type):
             raise SnapshotError(f"{name} entries must be {item_type.__name__} items")
