@@ -24,7 +24,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Both **INTEGRATED** (`5fc56ac`, `f9278a8`); worktree idle |
 | a7-reliability | SPR1-A7-01 → SPR1-A7-02 | `.worktrees/a7` | `task/SPR1-A7-01` → `task/SPR1-A7-02` | Both **INTEGRATED** (`7ce5b7e`, `b0585aa`); worktree idle |
 | a2-storage-2 | SPR2-A2-01 | `.worktrees/a2` | `task/SPR2-A2-01` | Dependency registry + safe-eject core — **complete; A8 review in progress in this worktree** |
-| a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **implementation running (first A6 activation, §15)** |
+| a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **complete; A8-02 review in progress in this worktree** |
 | a1-scout | SPR1-A1-02 | main worktree (report-only, no branch) | — | ARM64 image survey — **COMPLETE; report committed by A0; worktree idle** |
 | a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | Admission policy — **INTEGRATED into `main` (`7ce5b7e`); worktree idle** |
 
@@ -84,7 +84,8 @@ deployment phase** — recorded, never assumed during development. See
 | SPR1-A9-02 | A9 | [agents/briefs/SPR1-A9-02.md](../agents/briefs/SPR1-A9-02.md) | **Integrated** — merged `95ff8af`; probe committed as `tests/test_capture_env.py` (7/7 both runtimes, A8-10-verified path fix) |
 | SPR1-A9-03 | A9 | (micro: tests/README pointer fix) | **Implementation complete — PASS** (single commit `79d89b8`; drift-tolerant phrasing); integration ORDERED after SPR2-A2-01 (forward §12/302 reference becomes true at that merge) |
 | SPR1-A4-02 | A4 | [agents/briefs/SPR1-A4-02.md](../agents/briefs/SPR1-A4-02.md) | **Integrated** — merged `bb5a60c`; post-merge media 155/155 |
-| SPR1-A6-01 | A6 | [agents/briefs/SPR1-A6-01.md](../agents/briefs/SPR1-A6-01.md) | In progress — admin-UI scaffold (worktree `.worktrees/a6`, branch `task/SPR1-A6-01`) |
+| SPR1-A6-01 | A6 | [agents/briefs/SPR1-A6-01.md](../agents/briefs/SPR1-A6-01.md) | **Implementation complete — PASS** (Svelte 5 + Vite scaffold; 51/51 vitest + 0 svelte-check errors, bundled runtime; read-only, mock adapter; CONTRACT.md draft with 8 assumptions + 13 open questions) on `task/SPR1-A6-01` (5 commits); awaiting A8-02 |
+| SPR1-A8-02 | A8 | [agents/briefs/SPR1-A8-02.md](../agents/briefs/SPR1-A8-02.md) | In progress — review of SPR1-A6-01 (fresh instance, in `.worktrees/a6`) |
 | SPR2-A2-01 | A2 | [agents/briefs/SPR2-A2-01.md](../agents/briefs/SPR2-A2-01.md) | **Implementation complete — PASS** (302/302 both runtimes; no destructive capability, grep-verifiable; lsof allowlist extension documented; interpretations flagged for A8) on `task/SPR2-A2-01` (6 commits); awaiting A8-01 review |
 | SPR2-A8-01 | A8 | [agents/briefs/SPR2-A8-01.md](../agents/briefs/SPR2-A8-01.md) | In progress — review of SPR2-A2-01 (fresh instance, in `.worktrees/a2`) |
 | SPR1-A8-10 | A8 | [docs/reviews/SPR1-A8-10.md](reviews/SPR1-A8-10.md) | **Completed — APPROVE ALL FOUR** (combined-tree suites proven under both runtimes; red evidence regenerated independently; 6 pairwise merges clean; 5 Low non-blocking) |
