@@ -1,0 +1,607 @@
+"""Pydantic v2 mirrors of the PUBLISHED Olympus Mons contracts (SPR2-A0-01).
+
+Server-side version of the admin-UI drift-pinning philosophy (ADR-0003 §5):
+every shape here mirrors a published contract, and
+``tests/controlplane/test_contract_crosscheck.py`` compares these models —
+field names, vocabularies and behavior matrices — against the live Python
+packages (``storage``, ``identity``, ``monitoring``) cell by cell, so drift
+fails the build.
+
+Conventions (reconciled with ``admin-ui/api/CONTRACT.md``):
+
+* C2 — field names are snake_case, exactly the published Python fields.
+* C3 — byte counts are non-negative JSON integers (all fixtures « 2^53).
+* C4/C5 — timestamps are ISO-8601 UTC strings; ``None`` serializes as JSON
+  ``null``. Unknown is ``null``, never a fabricated default.
+* Error envelope (CONTRACT.md §3): ``{"error": {"code", "message", "details"}}``.
+
+Differences from the UI draft are reconciliation decisions, documented in
+``controlplane/README.md`` (questions Q1–Q13) — nothing is invented silently.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
+
+from pydantic import BaseModel, ConfigDict, Field
+
+API_VERSION = "v1"
+API_PREFIX = "/api/v1"
+SERVICE_NAME = "olympus-control-plane"
+SOFTWARE_VERSION = "0.1.0"
+
+# ---------------------------------------------------------------------------
+# Mirrored vocabularies (each crosschecked against its published source)
+# ---------------------------------------------------------------------------
+
+#: storage.registry.VOLUME_STATES (schema v1 DDL CHECK).
+VOLUME_STATES: tuple = (
+    "unregistered",
+    "pending",
+    "registered",
+    "unavailable",
+    "eject_pending",
+)
+
+#: storage.registry.TRANSITIONS (the nine legal transitions).
+VOLUME_TRANSITIONS: tuple = (
+    {"from_state": "unregistered", "action": "request_registration", "to_state": "pending"},
+    {"from_state": "pending", "action": "approve", "to_state": "registered"},
+    {"from_state": "pending", "action": "reject", "to_state": "unregistered"},
+    {"from_state": "registered", "action": "mark_unavailable", "to_state": "unavailable"},
+    {"from_state": "unavailable", "action": "mark_reavailable", "to_state": "registered"},
+    {"from_state": "registered", "action": "request_eject", "to_state": "eject_pending"},
+    {"from_state": "eject_pending", "action": "cancel_eject", "to_state": "registered"},
+    {"from_state": "eject_pending", "action": "mark_unavailable", "to_state": "unavailable"},
+    {"from_state": "eject_pending", "action": "complete_eject_deregister", "to_state": "unregistered"},
+)
+
+#: storage.allocation DOMAINS.
+ALLOCATION_DOMAINS: tuple = ("media", "backup")
+
+#: storage.thresholds ThresholdLevel values.
+THRESHOLD_LEVELS: tuple = ("ok", "notice", "warning", "critical", "protection", "emergency")
+
+#: storage.thresholds ThresholdBehaviors field names (``as_dict()`` keys).
+THRESHOLD_BEHAVIOR_FIELDS: tuple = (
+    "show_capacity_trend",
+    "notify_admins",
+    "forecast_exhaustion",
+    "require_reserve_check",
+    "pause_new_downloads",
+    "block_new_allocations",
+    "stop_nonessential_writes",
+    "protect_headroom",
+    "allow_existing_streams",
+)
+
+#: storage.dependencies DEPENDENCY_CATEGORIES (§7.9, exactly).
+DEPENDENCY_CATEGORIES: tuple = (
+    "active_read",
+    "active_write",
+    "stored_content",
+    "application_data",
+    "service_reference",
+    "system_reference",
+)
+
+#: storage.dependencies DEPENDENCY_STATUSES.
+DEPENDENCY_STATUSES: tuple = ("ok", "stale", "unknown")
+
+#: storage.eject Classification values.
+EJECT_CLASSIFICATIONS: tuple = ("blocker", "resolvable", "unknown", "warn", "resolved")
+
+#: monitoring.decision AdmissionOutcome (closed three-member set).
+ADMISSION_OUTCOMES: tuple = ("allow", "allow_with_warning", "temporarily_reject")
+
+#: monitoring.decision PROTECTION_ACTION_ORDER (§9.2 order).
+PROTECTION_ACTION_ORDER: tuple = (
+    "preserve_active_streams",
+    "throttle_pause_background_downloads",
+    "defer_library_and_maintenance",
+    "throttle_non_critical_backup",
+    "reject_new_streams",
+    "notify_admin_sustained_pressure",
+)
+
+#: The 30-code stable reason vocabulary (monitoring/README.md, "Reason-code
+#: vocabulary (stable)"). Crosschecked against codes the engine actually emits.
+ADMISSION_REASON_CODES: tuple = (
+    "within_envelope",
+    "policy_defaults_require_benchmark_evidence",
+    "stream_cap_reached",
+    "total_stream_cap_reached",
+    "transcode_not_permitted_by_policy",
+    "transcode_cap_reached",
+    "transcode_4k_not_planned",
+    "software_transcode_discouraged",
+    "direct_play_4k_conditional",
+    "cpu_load_high",
+    "cpu_load_critical",
+    "cpu_trend_rising",
+    "memory_pressure_high",
+    "memory_pressure_critical",
+    "temperature_high",
+    "temperature_critical",
+    "thermal_throttling_active",
+    "network_bandwidth_insufficient",
+    "network_reserve_below_floor",
+    "disk_read_latency_high",
+    "disk_read_latency_critical",
+    "disk_queue_depth_high",
+    "disk_queue_depth_critical",
+    "metric_unknown",
+    "metric_degraded",
+    "snapshot_inconsistent_direct_play",
+    "active_streams_reported",
+    "background_workload_active",
+    "backup_throttling_forbidden_by_policy",
+    "sustained_pressure_reported",
+)
+
+#: monitoring.policy WorkloadClass values (§9.3).
+WORKLOAD_CLASSES: tuple = (
+    "host_storage_safety",
+    "existing_playback",
+    "critical_backup",
+    "new_playback_admission",
+    "normal_backup",
+    "media_downloads",
+    "seeding",
+    "maintenance",
+)
+
+#: monitoring.policy DEFAULT_WORKLOAD_PRIORITY_ORDER (§9.3 exact order).
+DEFAULT_WORKLOAD_PRIORITY_ORDER: tuple = (
+    "host_storage_safety",
+    "existing_playback",
+    "critical_backup",
+    "new_playback_admission",
+    "normal_backup",
+    "media_downloads",
+    "seeding",
+    "maintenance",
+)
+
+#: monitoring.readings MetricStatus values.
+METRIC_STATUSES: tuple = ("ok", "degraded", "unknown")
+
+#: monitoring.readings Trend values.
+TREND_VALUES: tuple = ("falling", "stable", "rising", "unknown")
+
+#: Error-code vocabulary (CONTRACT.md §3): the nine contract-mirrored codes
+#: plus the transport-level codes this API emits. ``contract_violation`` is a
+#: CLIENT-side guard code and is deliberately not emitted here.
+API_ERROR_CODES: tuple = (
+    "capacity_violation",
+    "illegal_transition",
+    "validation_error",
+    "schema_error",
+    "unknown_volume",
+    "snapshot_error",
+    "admission_policy_error",
+    "policy_error",
+    "pruning_not_allowed",
+    "not_found",
+    "bad_request",
+    "unauthorized",
+    "forbidden",
+    "unavailable",
+    "internal",
+)
+
+# ---------------------------------------------------------------------------
+# Base model
+# ---------------------------------------------------------------------------
+
+
+class _ApiModel(BaseModel):
+    """Common config: unknown fields are refused (fail closed, both ways)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+# ---------------------------------------------------------------------------
+# Storage — volume registry (storage.registry VolumeRecord, schema v1 DDL)
+# ---------------------------------------------------------------------------
+
+
+class VolumeRecordModel(_ApiModel):
+    """Mirror of ``storage.registry.VolumeRecord`` (17 fields, DDL v1)."""
+
+    id: int
+    volume_key: str
+    fs_uuid: Optional[str] = None
+    partition_uuid: Optional[str] = None
+    serial: Optional[str] = None
+    wwn: Optional[str] = None
+    fstype: Optional[str] = None
+    label: Optional[str] = None
+    friendly_name: Optional[str] = None
+    mount_point: Optional[str] = None
+    capacity_bytes: Optional[int] = None
+    reserved_bytes: int = 0
+    state: Literal[
+        "unregistered", "pending", "registered", "unavailable", "eject_pending"
+    ]
+    device_hint: Optional[str] = None
+    created_at: str
+    updated_at: str
+    last_seen_at: Optional[str] = None
+
+
+class AllocationSummaryModel(_ApiModel):
+    """Mirror of ``storage.allocation.AllocationSummary`` (derived, immutable)."""
+
+    capacity_bytes: int
+    reserved_bytes: int
+    media_budget: int
+    backup_budget: int
+    total_budget: int
+    usable_bytes: int
+    unallocated_bytes: int
+
+
+class VolumeListResponse(_ApiModel):
+    """CONTRACT.md C8: complete array + ``generated_at`` stamp (no pagination)."""
+
+    volumes: List[VolumeRecordModel]
+    generated_at: str
+    count: int
+
+
+class VolumeDetailResponse(_ApiModel):
+    """One volume + its allocation summary.
+
+    ``allocation`` is ``null`` for volumes with UNKNOWN capacity (the registry
+    refuses budgets on unknown capacity — ``null`` is the honest encoding, C5).
+    ``thresholds``/``guard`` are always ``null`` in this read-only task: the
+    API has no telemetry or mount-probe path (reconciliation Q4).
+    """
+
+    volume: VolumeRecordModel
+    allocation: Optional[AllocationSummaryModel] = None
+    thresholds: None = None
+    guard: None = None
+
+
+# ---------------------------------------------------------------------------
+# Storage — dependency registry (storage.dependencies DependencyRecord, §7.9)
+# ---------------------------------------------------------------------------
+
+
+class DependencyRecordModel(_ApiModel):
+    """Mirror of ``storage.dependencies.DependencyRecord.to_dict()``."""
+
+    dependency_id: Optional[int] = None
+    volume_key: str
+    category: Literal[
+        "active_read",
+        "active_write",
+        "stored_content",
+        "application_data",
+        "service_reference",
+        "system_reference",
+    ]
+    owner: str
+    path: Optional[str] = None
+    status: Literal["ok", "stale", "unknown"]
+    last_seen: str
+    resolution_action: Optional[str] = None
+    resolved_at: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class DependencyListResponse(_ApiModel):
+    """All dependencies recorded for one volume (resolved entries included)."""
+
+    volume_key: str
+    dependencies: List[DependencyRecordModel]
+    count: int
+    generated_at: str
+
+
+# ---------------------------------------------------------------------------
+# Storage — eject preview (storage.eject scan + decide; NO state change)
+# ---------------------------------------------------------------------------
+
+
+class ClassifiedDependencyModel(_ApiModel):
+    """Mirror of ``storage.eject.ClassifiedDependency.to_dict()``."""
+
+    classification: Literal["blocker", "resolvable", "unknown", "warn", "resolved"]
+    dependency: DependencyRecordModel
+    resolution_action: Optional[str] = None
+    detail: str
+
+
+class ProbeFailureModel(_ApiModel):
+    """Mirror of ``storage.eject.ProbeFailure.to_dict()`` (always empty here:
+    the preview runs no OS probes)."""
+
+    probe: str
+    detail: str
+
+
+class EjectScanReportModel(_ApiModel):
+    """Mirror of ``storage.eject.EjectScanReport.to_dict()``."""
+
+    volume_key: str
+    mount_point: Optional[str] = None
+    findings: List[ClassifiedDependencyModel] = Field(default_factory=list)
+    probe_failures: List[ProbeFailureModel] = Field(default_factory=list)
+
+
+class EjectReasonModel(_ApiModel):
+    """Mirror of ``storage.eject.EjectReason.to_dict()``."""
+
+    code: str
+    detail: str
+    category: Optional[str] = None
+    owner: Optional[str] = None
+    path: Optional[str] = None
+
+
+class EjectDecisionModel(_ApiModel):
+    """Mirror of ``storage.eject.EjectDecision.to_dict()``."""
+
+    authorized: bool
+    volume_key: str
+    state: Optional[str] = None
+    reasons: List[EjectReasonModel] = Field(default_factory=list)
+    warnings: List[EjectReasonModel] = Field(default_factory=list)
+
+
+class EjectPreviewResponse(_ApiModel):
+    """Eject PREVIEW: scan + classify without any state change.
+
+    ``preview_only`` is always ``true`` and ``probes_run`` always ``false``
+    (the API issues no OS commands); the real eject flow (request → probe-
+    backed scan → authorize → host unmount steps) is a later owner-gated task.
+    """
+
+    generated_at: str
+    volume_key: str
+    state: Optional[str] = None
+    preview_only: bool = True
+    probes_run: bool = False
+    note: str
+    scan: EjectScanReportModel
+    decision: EjectDecisionModel
+
+
+# ---------------------------------------------------------------------------
+# Audit (both registries, capped; CONTRACT.md §2.3 + §4.3, amended)
+# ---------------------------------------------------------------------------
+
+
+class VolumeRegistryAuditEventModel(_ApiModel):
+    """Audit event from the volume registry (``audit_events`` DDL v1)."""
+
+    source: Literal["volume_registry"] = "volume_registry"
+    id: int
+    occurred_at: str
+    actor: str
+    category: str
+    volume_id: Optional[int] = None
+    event: str
+    details: Dict[str, Any]
+
+
+class DependencyRegistryAuditEventModel(_ApiModel):
+    """Audit event from the dependency registry (dedicated DB, same style)."""
+
+    source: Literal["dependency_registry"] = "dependency_registry"
+    id: int
+    occurred_at: str
+    actor: str
+    category: str
+    volume_key: Optional[str] = None
+    event: str
+    details: Dict[str, Any]
+
+
+AuditEventModel = Annotated[
+    Union[VolumeRegistryAuditEventModel, DependencyRegistryAuditEventModel],
+    Field(discriminator="source"),
+]
+
+
+class AuditResponse(_ApiModel):
+    """Recent events from BOTH registries, merged newest-first, capped.
+
+    ``truncated`` is true when the merged result was cut to ``limit``.
+    ``details`` is a parsed JSON object (reconciliation Q7) — the registries
+    already parse the TEXT column via ``json.loads``.
+    """
+
+    generated_at: str
+    count: int
+    limit: int
+    truncated: bool
+    events: List[AuditEventModel]
+
+
+# ---------------------------------------------------------------------------
+# Monitoring — admission (pure evaluation; CONTRACT.md §2.5)
+# ---------------------------------------------------------------------------
+
+
+class ReadingModel(_ApiModel):
+    """Mirror of ``monitoring.readings.Reading``: an unknown reading never
+    carries a value (guard-enforced; the value invariant is re-checked by the
+    engine at conversion time)."""
+
+    status: Literal["ok", "degraded", "unknown"] = "unknown"
+    value: Optional[float] = None
+
+
+class ActiveStreamModel(_ApiModel):
+    """Mirror of ``monitoring.snapshot.ActiveStream``."""
+
+    bitrate_kbps: Optional[float] = None
+    is_direct_play: bool = True
+    label: str = ""
+
+
+class BackgroundWorkloadModel(_ApiModel):
+    """Mirror of ``monitoring.snapshot.BackgroundWorkload`` (§9.3 class)."""
+
+    kind: str
+    label: str = ""
+
+
+class ResourceSnapshotModel(_ApiModel):
+    """Mirror of ``monitoring.snapshot.ResourceSnapshot`` (all §9.1 inputs).
+
+    Every field defaults to unknown: a bare snapshot is a valid, fully
+    degraded input whose decision fails closed. Sequence fields are strict
+    lists — ``null`` is rejected (SPR1-A8-06 LOW-2 semantics).
+    """
+
+    cpu_percent: ReadingModel = Field(default_factory=ReadingModel)
+    cpu_load_trend: Literal["falling", "stable", "rising", "unknown"] = "unknown"
+    memory_percent: ReadingModel = Field(default_factory=ReadingModel)
+    temperature_c: ReadingModel = Field(default_factory=ReadingModel)
+    thermal_throttling: ReadingModel = Field(default_factory=ReadingModel)
+    network_available_kbps: ReadingModel = Field(default_factory=ReadingModel)
+    disk_read_latency_ms: ReadingModel = Field(default_factory=ReadingModel)
+    disk_queue_depth: ReadingModel = Field(default_factory=ReadingModel)
+    active_streams: List[ActiveStreamModel] = Field(default_factory=list)
+    requested_bitrate_kbps: Optional[float] = None
+    requires_transcode: bool = False
+    direct_play_possible: Optional[bool] = None
+    lower_bitrate_available: bool = False
+    media_is_4k: Optional[bool] = None
+    background_workloads: List[BackgroundWorkloadModel] = Field(default_factory=list)
+    backup_throttling_permitted: Optional[bool] = None
+    pressure_sustained: bool = False
+
+
+class AdmissionEvaluateRequest(_ApiModel):
+    """Body of the one POST endpoint: a snapshot to evaluate (pure computation,
+    no state)."""
+
+    snapshot: ResourceSnapshotModel
+
+
+class AdmissionReasonModel(_ApiModel):
+    """Mirror of ``monitoring.decision.Reason``."""
+
+    code: str
+    detail: str = ""
+    subject: Optional[str] = None
+
+
+class AlternativeOptionModel(_ApiModel):
+    """Mirror of ``monitoring.decision.AlternativeOption`` (§9.4: Direct Play
+    alternatives carry ``max_bitrate_kbps: null``; lower-bitrate ones a
+    positive ceiling — invariant enforced by the engine)."""
+
+    kind: Literal["direct_play", "lower_bitrate"]
+    detail: str = ""
+    max_bitrate_kbps: Optional[float] = None
+
+
+class AdmissionDecisionModel(_ApiModel):
+    """Mirror of ``monitoring.decision.Decision``: closed three-member outcome,
+    non-empty machine-readable reasons, §9.2-ordered recommended actions."""
+
+    outcome: Literal["allow", "allow_with_warning", "temporarily_reject"]
+    reasons: List[AdmissionReasonModel]
+    recommended_actions: List[str] = Field(default_factory=list)
+    alternative: Optional[AlternativeOptionModel] = None
+    retry_advisable: bool = False
+
+
+class AdmissionEvaluateResponse(_ApiModel):
+    """Decision + the snapshot it was evaluated from (reconciliation Q5:
+    snapshot carried beside the decision for evidence transparency) + the
+    policy provenance (no policy store exists; the §9.4 conservative default
+    profile is used)."""
+
+    generated_at: str
+    decision: AdmissionDecisionModel
+    snapshot: ResourceSnapshotModel
+    policy_profile: Literal["default_conservative_9_4"]
+    policy_note: str
+
+
+# ---------------------------------------------------------------------------
+# Identity (identity.model; CONTRACT.md §2.4)
+# ---------------------------------------------------------------------------
+
+
+class RoleModel(_ApiModel):
+    """One role: id, verbatim §6 display name, per-domain capability sets."""
+
+    role_id: str
+    display_name: str
+    media_capabilities: List[str]
+    backup_capabilities: List[str]
+
+
+class IdentityRolesResponse(_ApiModel):
+    """Six §6 roles + the grant-gated capabilities + the §6 normative rule."""
+
+    generated_at: str
+    roles: List[RoleModel]
+    cross_user_grant_capabilities: List[str]
+    grant_rule: str
+
+
+class CapabilityCellModel(_ApiModel):
+    """One verbatim §6 permission-table cell (identity.model.MatrixCell)."""
+
+    domain: Literal["media", "backup"]
+    row: str
+    column: str
+    cell: str
+    capability: Optional[str] = None
+    granted_roles: List[str] = Field(default_factory=list)
+    requires_explicit_grant: bool = False
+    note: Optional[str] = None
+
+
+class IdentityCapabilitiesResponse(_ApiModel):
+    """Capability ids per domain + the full cell-by-cell §6 transcription
+    (``identity.model.CAPABILITY_CELLS``, table order preserved)."""
+
+    generated_at: str
+    media_capabilities: List[str]
+    backup_capabilities: List[str]
+    cross_user_grant_capabilities: List[str]
+    cells: List[CapabilityCellModel]
+
+
+# ---------------------------------------------------------------------------
+# Health + errors
+# ---------------------------------------------------------------------------
+
+
+class HealthResponse(_ApiModel):
+    """Service health: registry dependencies are opened read-only to verify
+    configuration; any failure is a structured 503 (fail closed)."""
+
+    service: str
+    api_version: str
+    status: Literal["ok"]
+    read_only: bool = True
+    checks: Dict[str, str]
+    time: str
+
+
+class ErrorBody(_ApiModel):
+    """CONTRACT.md §3 error body (ASSUMPTION adopted)."""
+
+    code: str
+    message: str
+    details: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ErrorResponse(_ApiModel):
+    """Every error response: ``{"error": {"code", "message", "details"}}`` —
+    never a stack trace."""
+
+    error: ErrorBody
