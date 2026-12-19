@@ -161,7 +161,10 @@ class VersioningStrategy:
             deleted for being "too many") — the fail-closed default.
         max_age_days: ``maxAge`` (in days) — maximum age of a kept version
             (staggered only). **0 keeps versions forever** — the fail-closed
-            default.
+            default. NOTE: upstream Syncthing docs are ambiguous about the
+            CONFIG-level unit (prose: days; config reference: seconds) — the
+            Phase 8 config emitter must resolve it on the Pi before writing
+            any non-zero value (backup/README.md §5.2).
         versions_path: ``fsPath`` — where versions are stored; empty means
             the default ``.stversions`` folder inside the synced folder,
             which keeps the restore surface visible through the user's own
@@ -289,6 +292,31 @@ RECOMMENDED_DEVICE_FOLDER_TYPE: Mapping[str, str] = {
 _REL_PATH_RE = re.compile(r"^[^/\\][^\\]*$")
 
 
+def _validate_rel_path(rel_path: object, field_name: str) -> None:
+    """Traversal guards shared by EVERY rel_path input in this module.
+
+    One source of truth for the invariant FolderPolicy, PruneCandidate and
+    the exported :func:`user_folder_path` helper all enforce (review
+    SPR1-A8-09 finding L2): reject absolute paths, backslashes, and empty,
+    blank, ``.`` or ``..`` components, so no caller can bypass validation
+    through a different entry point. Non-blank components may contain
+    spaces (legitimate folder names such as ``my photos`` still resolve).
+    """
+    if not isinstance(rel_path, str) or not rel_path:
+        raise PolicyError(f"{field_name} must be a non-empty string")
+    if not _REL_PATH_RE.match(rel_path):
+        raise PolicyError(
+            f"{field_name} {rel_path!r} is not a safe relative path "
+            "(no leading slash, no backslashes, no '..' segments allowed)"
+        )
+    for part in rel_path.split("/"):
+        if part == "" or not part.strip() or part.strip() in (".", ".."):
+            raise PolicyError(
+                f"{field_name} {rel_path!r} must not contain empty, blank, "
+                "'.' or '..' segments"
+            )
+
+
 @dataclass(frozen=True)
 class FolderPolicy:
     """Server-side policy for ONE synced folder of one user (pure data).
@@ -332,18 +360,7 @@ class FolderPolicy:
                 f"device_class must be '{DEVICE_CLASS_PHONE}' or "
                 f"'{DEVICE_CLASS_PC}', got {self.device_class!r}"
             )
-        if not isinstance(self.rel_path, str) or not self.rel_path:
-            raise PolicyError("rel_path must be a non-empty string")
-        if not _REL_PATH_RE.match(self.rel_path):
-            raise PolicyError(
-                f"rel_path {self.rel_path!r} is not a safe relative path "
-                "(no leading slash, no backslashes, no '..' segments allowed)"
-            )
-        parts = self.rel_path.split("/")
-        if any(part in ("", ".", "..") for part in parts):
-            raise PolicyError(
-                f"rel_path {self.rel_path!r} must not contain '', '.' or '..' segments"
-            )
+        _validate_rel_path(self.rel_path, "rel_path")
         if self.server_folder_type not in _FOLDER_TYPES:
             raise PolicyError(
                 f"unknown server_folder_type {self.server_folder_type!r}"
@@ -477,9 +494,15 @@ def user_root(backup_root: str, username: str) -> str:
 
 
 def user_folder_path(backup_root: str, username: str, rel_path: str) -> str:
-    """``<BACKUP_ROOT>/users/<username>/<rel_path>`` for one synced folder."""
-    if not isinstance(rel_path, str) or not rel_path:
-        raise PolicyError("rel_path must be a non-empty string")
+    """``<BACKUP_ROOT>/users/<username>/<rel_path>`` for one synced folder.
+
+    Applies the same rel_path traversal guards as :class:`FolderPolicy`
+    (review SPR1-A8-09 finding L2, defense-in-depth): absolute paths,
+    backslashes and empty, blank, ``.`` or ``..`` components are refused,
+    so the exported helper can never be used to bypass the validation the
+    policy objects perform.
+    """
+    _validate_rel_path(rel_path, "rel_path")
     return f"{user_root(backup_root, username)}/{rel_path}"
 
 
@@ -556,18 +579,7 @@ class PruneCandidate:
     def __post_init__(self) -> None:
         if not isinstance(self.folder, str) or not self.folder.strip():
             raise PolicyError("PruneCandidate.folder must be a non-empty string")
-        if not isinstance(self.rel_path, str) or not self.rel_path:
-            raise PolicyError("PruneCandidate.rel_path must be a non-empty string")
-        if not _REL_PATH_RE.match(self.rel_path):
-            raise PolicyError(
-                f"PruneCandidate.rel_path {self.rel_path!r} is not a safe "
-                "relative path"
-            )
-        if any(part in ("", ".", "..") for part in self.rel_path.split("/")):
-            raise PolicyError(
-                f"PruneCandidate.rel_path {self.rel_path!r} must not contain "
-                "'', '.' or '..' segments"
-            )
+        _validate_rel_path(self.rel_path, "PruneCandidate.rel_path")
         _parse_utc_timestamp(self.archived_at, "archived_at")
         _require_non_negative_int("size_bytes", self.size_bytes)
 

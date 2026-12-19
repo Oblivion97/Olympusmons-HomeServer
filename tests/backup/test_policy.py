@@ -551,5 +551,74 @@ class LayoutContractTests(unittest.TestCase):
         self.assertEqual(user_root("/srv/backup/", "alice"), "/srv/backup/users/alice")
 
 
+class UserFolderPathGuardRegressionTests(unittest.TestCase):
+    """SPR1-A8-09 finding L2 (defense-in-depth): the EXPORTED helper
+    ``user_folder_path()`` must apply the same rel_path traversal guards as
+    ``FolderPolicy`` — no caller may bypass validation via the helper.
+
+    Rejected shapes: absolute paths, backslashes, ``..``/``.`` segments,
+    empty and blank components. Legitimate nested/spaced names keep working.
+    """
+
+    REJECTED_SHAPES = (
+        "/abs/photos",        # absolute path
+        "../bob",             # first-segment traversal (escapes the user area)
+        "photos/../../bob",   # embedded traversal (escapes two levels)
+        "a/../b",             # dot-dot inside the tree
+        "./photos",           # dot segment
+        "photos//x",          # empty component (double slash)
+        "photos/   /x",       # blank (whitespace-only) component
+        "photos\\win",        # backslash (Windows-shaped escape)
+        "   ",                # blank-only rel_path
+    )
+
+    def test_rejected_shapes_raise_policy_error(self):
+        for bad in self.REJECTED_SHAPES:
+            with self.assertRaises(PolicyError, msg=f"rel_path {bad!r} must be refused"):
+                user_folder_path("/srv/backup", "alice", bad)
+
+    def test_each_rejected_shape_is_refused_individually(self):
+        # One assertion per shape so a red run names the exact offender.
+        cases = {
+            "absolute": "/abs/photos",
+            "first_segment_traversal": "../bob",
+            "embedded_traversal": "photos/../../bob",
+            "dot_dot_segment": "a/../b",
+            "dot_segment": "./photos",
+            "empty_component": "photos//x",
+            "blank_component": "photos/   /x",
+            "backslash": "photos\\win",
+            "blank_only": "   ",
+        }
+        for shape, bad in cases.items():
+            with self.subTest(shape=shape):
+                with self.assertRaises(PolicyError):
+                    user_folder_path("/srv/backup", "alice", bad)
+
+    def test_legitimate_paths_still_resolve(self):
+        self.assertEqual(
+            user_folder_path("/srv/backup", "alice", "phone-photos"),
+            "/srv/backup/users/alice/phone-photos",
+        )
+        self.assertEqual(
+            user_folder_path("/srv/backup", "bob", "docs/2026"),
+            "/srv/backup/users/bob/docs/2026",
+        )
+        self.assertEqual(
+            user_folder_path("/srv/backup", "carol", "my photos"),
+            "/srv/backup/users/carol/my photos",
+        )
+
+    def test_non_string_rel_path_still_refused(self):
+        for bad in (None, 123, b"photos"):
+            with self.assertRaises(PolicyError):
+                user_folder_path("/srv/backup", "alice", bad)
+
+    def test_trailing_slash_component_is_refused(self):
+        # "photos/" splits into a trailing empty component.
+        with self.assertRaises(PolicyError):
+            user_folder_path("/srv/backup", "alice", "photos/")
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
