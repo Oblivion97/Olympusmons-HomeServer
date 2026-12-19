@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { createClient, type OlympusAdminClient } from '../api/client';
-  import { MockAdapter } from '../api/adapters/mock';
+  import type { OlympusAdminClient } from '../api/client';
+  import { createDefaultClient } from '../api/config';
   import VolumesView from './views/VolumesView.svelte';
   import ExplorerView from './views/ExplorerView.svelte';
   import AdmissionView from './views/AdmissionView.svelte';
@@ -29,10 +29,11 @@
   ];
 
   let {
-    client = createClient(new MockAdapter({ delayMs: 0 })),
+    client = createDefaultClient(import.meta.env),
   }: { client?: OlympusAdminClient } = $props();
 
   let active: ViewId = $state('volumes');
+  const source = $derived(client.source);
 
   const views: Record<ViewId, typeof VolumesView> = {
     volumes: VolumesView,
@@ -52,10 +53,18 @@
 <div class="shell">
   <header class="masthead">
     <h1>Olympus Mons — Admin Command Center</h1>
-    <p class="scaffold-banner" role="note">
-      <strong>Read-only scaffold.</strong> All data is mock, seeded from contract-shaped
-      fixtures — nothing here reflects a real server, and no mutation is offered.
-      Destructive workflows arrive only in a later task with impact preview + confirmation.
+    <p class="scaffold-banner" role="note" data-testid="source-banner">
+      {#if source.mode === 'http'}
+        <strong>Read-only console — live control-plane data.</strong>
+        {source.note}. No authentication exists yet: this is safe only on a
+        trusted loopback/admin path (API caveat, reconciliation Q1).
+      {:else}
+        <strong>Read-only console — mock fixture data.</strong>
+        {source.note}; set <code>VITE_API_MODE=http</code> (+ base URL) to
+        consume the live control-plane API (README §5).
+      {/if}
+      No mutation is offered anywhere; destructive workflows arrive only in a
+      later task with impact preview + confirmation.
     </p>
   </header>
 

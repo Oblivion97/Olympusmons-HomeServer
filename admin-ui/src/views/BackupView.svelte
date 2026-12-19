@@ -6,18 +6,23 @@
   import CapacityBar from '../lib/components/CapacityBar.svelte';
   import DisabledAction from '../lib/components/DisabledAction.svelte';
   import Notice from '../lib/components/Notice.svelte';
+  import ProblemNotice from '../lib/components/ProblemNotice.svelte';
   import { formatBytes, formatTimestamp } from '../lib/format';
 
   /**
    * Backup status stub (ARCHITECTURE §13 §7; backup/policy.py contracts).
    * Read-only: quotas, folder versioning, retention attribution, staleness.
    * Pruning is R3 (owner-gated) — never offered here, not even as a stub.
+   * RECONCILED: `/api/v1/backup/users` is DEFERRED server-side (needs
+   * Syncthing telemetry + a policy store — controlplane/README.md §4); the
+   * live API answers 404 and the degraded banner renders.
    */
   let { client }: { client: OlympusAdminClient } = $props();
 
   let status: BackupStatusListResponse | null = $state(null);
   let problem: ApiProblem | null = $state(null);
   let loading = $state(true);
+  const live = $derived(client.source.mode === 'http');
 
   onMount(async () => {
     try {
@@ -44,16 +49,28 @@
 
 <h2>Backup status</h2>
 
+{#if live}
+  <Notice tone="warning" title="Surface deferred (live API)">
+    <code>/api/v1/backup/users</code> is deferred server-side: it needs
+    Syncthing telemetry (Pi-gated) and a policy store
+    (controlplane/README.md §4) — a live request answers
+    <code>404 not_found</code> and the degraded banner below is the expected
+    honest state. Seeing fixture data instead means the client is NOT in http
+    mode.
+  </Notice>
+{:else}
+  <Notice tone="info" title="Status stub (dev fixtures)">
+    Per-folder sync state, staleness and quota usage mirror backup/README.md
+    §7–§8 (policy model + stale-detection plan). No live Syncthing data —
+    nothing is deployed yet (Pi-gated).
+  </Notice>
+{/if}
+
 {#if loading}
   <p role="status">Loading backup status…</p>
 {:else if problem}
-  <Notice tone="critical" title={`Data unavailable (${problem.code})`}>{problem.message}</Notice>
+  <ProblemNotice {problem} />
 {:else if status}
-  <Notice tone="info" title="Status stub (scaffold)">
-    Per-folder sync state, staleness and quota usage mirror backup/README.md §7–§8
-    (policy model + stale-detection plan). No live Syncthing data — nothing is
-    deployed yet (Pi-gated).
-  </Notice>
 
   {#if status.retention}
     <section aria-labelledby="retention-heading">

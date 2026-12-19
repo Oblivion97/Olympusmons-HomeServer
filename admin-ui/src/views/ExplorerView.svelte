@@ -3,12 +3,17 @@
   import type { FileSearchResponse } from '../../api/types';
   import { ApiProblem, isApiProblem } from '../../api/errors';
   import Notice from '../lib/components/Notice.svelte';
+  import ProblemNotice from '../lib/components/ProblemNotice.svelte';
   import { formatBytes, formatTimestamp } from '../lib/format';
 
   /**
    * Storage Explorer placeholder (ARCHITECTURE §7.6, §7.7).
    * Search-by-file → drive lookup against contract-shaped mock inventory.
    * §7.6: physical location is answered by volume identity, never by path.
+   * RECONCILED: `/api/v1/explorer/search` is DEFERRED server-side (the
+   * §7.6/§7.7 file-inventory indexer does not exist yet — controlplane
+   * README §4); the mock serves fixtures, the live API answers 404 and this
+   * view renders the typed degraded banner.
    */
   let { client }: { client: OlympusAdminClient } = $props();
 
@@ -16,6 +21,7 @@
   let result: FileSearchResponse | null = $state(null);
   let problem: ApiProblem | null = $state(null);
   let searching = $state(false);
+  const live = $derived(client.source.mode === 'http');
 
   async function onsubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
@@ -33,10 +39,17 @@
 
 <h2>Storage Explorer</h2>
 
-<Notice tone="info" title="Placeholder (scaffold)">
-  Searches run against a mock inventory seeded from the §7.6 field list — the
-  real indexed file inventory is a later storage task (storage/README.md §10).
-  Until it exists, coverage state is shown as <code>unknown</code>.
+<Notice tone="info" title={live ? 'Surface deferred (live API)' : 'Placeholder (dev fixtures)'}>
+  {#if live}
+    This surface is <strong>deferred server-side</strong>: the §7.6/§7.7
+    file-inventory indexer does not exist yet (controlplane/README.md §4), so
+    a live search answers <code>404 not_found</code> and the degraded banner
+    below is the expected honest state.
+  {:else}
+    Searches run against mock fixtures seeded from the §7.6 field list — the
+    real indexed file inventory is a later storage task (storage/README.md
+    §10). Until it exists, coverage state is shown as <code>unknown</code>.
+  {/if}
 </Notice>
 
 <form role="search" onsubmit={onsubmit}>
@@ -53,7 +66,7 @@
 </form>
 
 {#if problem}
-  <Notice tone="critical" title={`Search failed (${problem.code})`}>{problem.message}</Notice>
+  <ProblemNotice {problem} />
 {/if}
 
 {#if result}
