@@ -293,6 +293,48 @@ class CapacityTests(MigrationTestBase):
             )
         self.assertEqual(ctx.exception.reason, "unknown_target_capacity")
 
+    def test_corrupted_target_summary_gets_precise_reason(self):
+        """F-5 (SPR2-A8-01): a persisted CapacityViolation (registry
+        corruption — invariant violated by the stored data) is NOT
+        'unknown capacity'; it is refused with the precise
+        target_allocation_inconsistent reason (still fail closed)."""
+        import sqlite3
+
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute(
+                "UPDATE volumes SET reserved_bytes = capacity_bytes + 1 "
+                "WHERE volume_key = ?",
+                (TARGET_KEY,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaises(MigrationPreflightError) as ctx:
+            self._plan()
+        self.assertEqual(ctx.exception.reason, "target_allocation_inconsistent")
+
+    def test_corrupted_target_summary_relabelled_on_approval_too(self):
+        """F-5: the same precise label applies when re-verification on the
+        approval path hits the corrupted summary (plan was clean when
+        created; the registry was corrupted afterwards)."""
+        import sqlite3
+
+        plan = self._plan()
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute(
+                "UPDATE volumes SET reserved_bytes = capacity_bytes + 1 "
+                "WHERE volume_key = ?",
+                (TARGET_KEY,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaises(MigrationPreflightError) as ctx:
+            self._approve(plan)
+        self.assertEqual(ctx.exception.reason, "target_allocation_inconsistent")
+
 
 class ChecksumPolicyTests(MigrationTestBase):
     def test_critical_without_checksum_refused_when_required(self):

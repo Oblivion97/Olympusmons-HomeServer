@@ -445,6 +445,46 @@ class DecideTests(EjectTestBase):
         self.assertFalse(decision.authorized)
         self.assertEqual(decision.reasons[0].code, "volume_unknown")
 
+    def test_decide_refuses_mismatched_scan_report(self):
+        """F-3 (SPR2-A8-01): decide() cross-checks scan.volume_key against
+        the eject target; a report from another volume never decides an
+        eject (fail closed, machine-readable reason)."""
+        self._request()
+        foreign_scan = EjectScanReport(
+            volume_key="fs:some-other-volume", mount_point="/elsewhere"
+        )
+        decision = self.coordinator.decide(VOLUME_KEY, foreign_scan)
+        self.assertFalse(decision.authorized)
+        self.assertIn(
+            "scan_target_mismatch", [r.code for r in decision.reasons]
+        )
+        # a matching report still decides normally
+        own_scan = self.coordinator.scan(VOLUME_KEY, actor="admin")
+        self.assertTrue(self.coordinator.decide(VOLUME_KEY, own_scan).authorized)
+
+    def test_volume_unknown_refusals_are_audited(self):
+        """F-4 (SPR2-A8-01): volume_unknown refusals leave an eject_refused
+        audit event, consistent with all other refusals (no volume row
+        exists, so volume_id is None and the key travels in details)."""
+        for step in (
+            self.coordinator.request_eject,
+            self.coordinator.cancel_eject,
+            self.coordinator.scan,
+            self.coordinator.authorize,
+        ):
+            with self.assertRaises(EjectRefused):
+                step("fs:does-not-exist", actor="admin")
+        events = self.registry.events(category="eject")
+        refusals = [e for e in events if e["event"] == "eject_refused"]
+        self.assertEqual(len(refusals), 4)
+        for event in refusals:
+            self.assertIsNone(event["volume_id"])
+            self.assertEqual(event["details"]["volume_key"], "fs:does-not-exist")
+            self.assertEqual(
+                event["details"]["decision"]["reasons"][0]["code"],
+                "volume_unknown",
+            )
+
 
 class CategoryBlockingTests(EjectTestBase):
     def test_every_category_blocks_eject_then_resolves_to_authorized(self):

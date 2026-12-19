@@ -564,7 +564,7 @@ class EjectCoordinator:
         contract in ``storage/README.md``).  Refusals raise
         :class:`EjectRefused` with machine-readable reasons.
         """
-        record = self._require_volume(volume_key)
+        record = self._require_volume(volume_key, actor=actor)
         if record.state == "eject_pending":
             return record
         if record.state != "registered":
@@ -591,7 +591,7 @@ class EjectCoordinator:
         note: Optional[str] = None,
     ) -> VolumeRecord:
         """§7.8 abort path: ``eject_pending`` → ``registered``."""
-        record = self._require_volume(volume_key)
+        record = self._require_volume(volume_key, actor=actor)
         if record.state != "eject_pending":
             raise self._refused(
                 record,
@@ -619,7 +619,7 @@ class EjectCoordinator:
         :class:`ProbeFailure` (unknown status → blocks, fail closed) — this
         is the documented off-Linux degradation for the ``lsof`` probe.
         """
-        record = self._require_volume(volume_key)
+        record = self._require_volume(volume_key, actor=actor)
         mount_point = record.mount_point
         findings = tuple(
             classify_dependency(dep)
@@ -682,6 +682,19 @@ class EjectCoordinator:
                 ),
             )
         reasons: list = []
+        if scan.volume_key != volume_key:
+            # F-3 (SPR2-A8-01): the decision may only rest on a scan of the
+            # same volume — a mismatched report is a fail-closed refusal.
+            reasons.append(
+                EjectReason(
+                    code="scan_target_mismatch",
+                    detail=(
+                        f"scan report covers volume {scan.volume_key!r}, not "
+                        f"the requested eject target {volume_key!r}; refusing "
+                        "(fail closed)"
+                    ),
+                )
+            )
         if record.state != "eject_pending":
             reasons.append(
                 EjectReason(
@@ -731,7 +744,7 @@ class EjectCoordinator:
         (including the final scan finding anything) raise
         :class:`EjectRefused` and are audited.
         """
-        record = self._require_volume(volume_key)
+        record = self._require_volume(volume_key, actor=actor)
         if record.state != "eject_pending":
             raise self._refused(
                 record,
@@ -776,24 +789,34 @@ class EjectCoordinator:
 
     # ----------------------------------------------------------- internals
 
-    def _require_volume(self, volume_key: str) -> VolumeRecord:
+    def _require_volume(self, volume_key: str, actor: str) -> VolumeRecord:
         record = self._registry.find_by_key(volume_key)
         if record is None:
-            raise EjectRefused(
-                EjectDecision(
-                    authorized=False,
-                    volume_key=volume_key,
-                    state=None,
-                    reasons=(
-                        EjectReason(
-                            code="volume_unknown",
-                            detail=(
-                                f"no volume with key {volume_key!r} is registered"
-                            ),
+            decision = EjectDecision(
+                authorized=False,
+                volume_key=volume_key,
+                state=None,
+                reasons=(
+                    EjectReason(
+                        code="volume_unknown",
+                        detail=(
+                            f"no volume with key {volume_key!r} is registered"
                         ),
                     ),
-                )
+                ),
             )
+            # F-4 (SPR2-A8-01): volume_unknown refusals are audited like every
+            # other eject refusal (no volume row exists -> volume_id is None;
+            # the key travels in the details payload).
+            self._registry.record_event(
+                actor=actor,
+                category="eject",
+                event="eject_refused",
+                volume_id=None,
+                details={"volume_key": volume_key,
+                         "decision": decision.to_dict()},
+            )
+            raise EjectRefused(decision)
         return record
 
     def _refused(

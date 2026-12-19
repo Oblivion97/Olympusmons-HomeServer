@@ -310,14 +310,27 @@ def _expected_table_shapes() -> dict:
         conn.close()
 
 
-def _user_tables(conn: sqlite3.Connection) -> set:
-    return {
-        str(row[0])
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table'"
-        )
-        if not str(row[0]).startswith("sqlite_")
-    }
+def _user_objects(conn: sqlite3.Connection) -> tuple:
+    """User-visible tables, views and triggers (engine-internal ``sqlite_*``
+    excluded), as ``(tables, views, triggers)`` sets.
+
+    F-6 (SPR2-A8-01): the dedicated-database refusal covers ALL persistent
+    object kinds, not only tables — a dependency database contains no views
+    and no triggers, so any of them is foreign and is refused up front with
+    zero writes (previously a conflicting view only failed later, less
+    precisely, inside the recovery DDL).
+    """
+    tables, views, triggers = set(), set(), set()
+    buckets = {"table": tables, "view": views, "trigger": triggers}
+    for row in conn.execute(
+        "SELECT name, type FROM sqlite_master "
+        "WHERE type IN ('table', 'view', 'trigger')"
+    ):
+        name = str(row["name"])
+        if name.startswith("sqlite_"):
+            continue
+        buckets[str(row["type"])].add(name)
+    return tables, views, triggers
 
 
 class DependencyRegistry:
@@ -374,8 +387,10 @@ class DependencyRegistry:
         Mirrors the registry open contract (findings F2/N1/N2, adapted):
         every refusal raises :class:`DependencySchemaError` with zero
         writes — a foreign-stamp database, a database containing any
-        non-dependency table (dedicated databases only), a registry-named
-        table with a foreign shape, or an unreadable file is never touched.
+        non-dependency table, view or trigger (dedicated databases only;
+        views/triggers refused up front since F-6, SPR2-A8-01), a
+        registry-named table with a foreign shape, or an unreadable file
+        is never touched.
         """
         conn = sqlite3.connect(self._db_path, isolation_level=None)
         try:
@@ -397,8 +412,18 @@ class DependencyRegistry:
                 raise DependencySchemaError(
                     f"not a readable SQLite database (refusing to touch it): {exc}"
                 ) from exc
-            tables = _user_tables(conn)
+            tables, views, triggers = _user_objects(conn)
             foreign = tables - _OWN_TABLES
+            if views or triggers:
+                # F-6 (SPR2-A8-01): dedicated dependency databases carry no
+                # views or triggers — any of them is foreign, refused with
+                # zero writes (also covers own-table-named views up front).
+                raise DependencySchemaError(
+                    f"database contains non-dependency views/triggers "
+                    f"{sorted(views | triggers)}; dependency databases are "
+                    "dedicated (dependency-schema v1, no views or triggers) "
+                    "— refusing to touch it"
+                )
             if foreign:
                 raise DependencySchemaError(
                     f"database contains non-dependency tables {sorted(foreign)}; "
