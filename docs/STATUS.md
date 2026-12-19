@@ -18,11 +18,11 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 
 | Agent | Task | Worktree | Branch | Expected deliverable (per brief) |
 |---|---|---|---|---|
-| a9-test | SPR1-A9-01 → SPR1-A9-02 | `.worktrees/a9` | `task/SPR1-A9-01` → `task/SPR1-A9-02` | Evidence convention integrated (`dd3707f`); **SPR1-A9-02 complete — awaiting combined A8 re-review** |
+| a9-test | SPR1-A9-01 → SPR1-A9-02 | `.worktrees/a9` | `task/SPR1-A9-01` → `task/SPR1-A9-02` | Both **INTEGRATED** (`dd3707f`, `95ff8af`); worktree idle |
 | a3-identity | SPR1-A3-01 → SPR1-A3-02 | `.worktrees/a3` | `task/SPR1-A3-02` | Identity core + fixes — **BOTH INTEGRATED (`ff4c159`, `6dfc538`); worktree idle** |
-| a4-media | SPR1-A4-01 → SPR1-A4-02 | `.worktrees/a4` | `task/SPR1-A4-01` → `task/SPR1-A4-02` | Media group integrated (`e56d052`); **SPR1-A4-02 complete — awaiting combined A8 re-review** |
-| a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Backup group integrated (`5fc56ac`); **SPR1-A5-02 complete — awaiting combined A8 re-review** |
-| a7-reliability | SPR1-A7-01 → SPR1-A7-02 | `.worktrees/a7` | `task/SPR1-A7-01` → `task/SPR1-A7-02` | Admission policy integrated (`7ce5b7e`); **SPR1-A7-02 complete — awaiting combined A8 re-review** |
+| a4-media | SPR1-A4-01 → SPR1-A4-02 | `.worktrees/a4` | `task/SPR1-A4-01` → `task/SPR1-A4-02` | Both **INTEGRATED** (`e56d052`, `bb5a60c`); worktree idle |
+| a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Both **INTEGRATED** (`5fc56ac`, `f9278a8`); worktree idle |
+| a7-reliability | SPR1-A7-01 → SPR1-A7-02 | `.worktrees/a7` | `task/SPR1-A7-01` → `task/SPR1-A7-02` | Both **INTEGRATED** (`7ce5b7e`, `b0585aa`); worktree idle |
 | a1-scout | SPR1-A1-02 | main worktree (report-only, no branch) | — | ARM64 image survey — **COMPLETE; report committed by A0; worktree idle** |
 | a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | Admission policy — **INTEGRATED into `main` (`7ce5b7e`); worktree idle** |
 
@@ -36,6 +36,10 @@ If a session ended while these ran: inspect each branch (`git log main..<branch>
 3. Follow the in-flight table above; then work the queue. One implementation specialist per module at a time; every task needs a written brief and an A8 gate before integration.
 4. Never claim hardware facts. Pi phases stay deferred until the owner starts deployment.
 5. R3 operations remain owner-only. All work happens in this workspace; no production improvisation.
+
+**Sprint 1 — COMPLETE (software track), tagged `v0.3-sprint1-baseline`.** 722 tests green under both
+dev runtimes; 11 A8 review gates passed; next: deployment-phase tasks (Pi-gated) or further
+development waves per owner direction.
 
 ## Delivery milestone tracker (DEVELOPMENT_PLAN §17)
 
@@ -74,11 +78,11 @@ deployment phase** — recorded, never assumed during development. See
 | SPR1-A3-02 | A3 | [agents/briefs/SPR1-A3-02.md](../agents/briefs/SPR1-A3-02.md) | **Integrated** — merged `6dfc538`; post-merge identity 99/99 both runtimes + regressions green; tagged `v0.2-sprint1-core` |
 | SPR1-A4-01 | A4 | [agents/briefs/SPR1-A4-01.md](../agents/briefs/SPR1-A4-01.md) | **Integrated** — merged `e56d052`; post-merge 100/100 media (both runtimes) + storage/identity/monitoring regressions green; 2 Low → SPR1-A4-02 |
 | SPR1-A5-01 | A5 | [agents/briefs/SPR1-A5-01.md](../agents/briefs/SPR1-A5-01.md) | **Integrated** — merged `5fc56ac`; post-merge 135/135 both runtimes; 3 Low → SPR1-A5-02 / SPR1-A9-02 |
-| SPR1-A5-02 | A5 | [agents/briefs/SPR1-A5-02.md](../agents/briefs/SPR1-A5-02.md) | **Implementation complete — PASS** (140/140 both runtimes; shared `_validate_rel_path()` guard across 3 call sites; red evidence: 11 pre-fix failures naming each shape; L3 maxAge note added); awaiting combined A8 re-review with the other fix tasks |
-| SPR1-A9-02 | A9 | [agents/briefs/SPR1-A9-02.md](../agents/briefs/SPR1-A9-02.md) | **Implementation complete — PASS** (`--out` writes atomic UTF-8 no-BOM records; 7/7 probe tests both runtimes; demonstrations byte-verified; storage 183/183 regression); awaiting combined A8 re-review with the other fix tasks. Note: A9 recommends authorizing a committed regression net `tests/test_capture_env.py` (probe ready, scope-limited out of this task) — A0 decision pending |
-| SPR1-A4-02 | A4 | [agents/briefs/SPR1-A4-02.md](../agents/briefs/SPR1-A4-02.md) | **Implementation complete — PASS** (155/155 both runtimes; LOW-1 red-first; compose byte-identical; planner pins §9.2/§9.3 order with contract tripwire); awaiting combined A8 re-review |
-| SPR1-A8-10 | A8 | (combined brief inline in dispatch) | In progress — combined re-review of A4-02 / A5-02 / A7-02 / A9-02 |
-| SPR1-A7-02 | A7 | [agents/briefs/SPR1-A7-02.md](../agents/briefs/SPR1-A7-02.md) | **Implementation complete — PASS** (138/138 both runtimes; LOW-1/2 red evidence; LOW-4 two-layer I/O hygiene; semantics otherwise bit-identical); awaiting combined A8 re-review with the other fix tasks |
+| SPR1-A5-02 | A5 | [agents/briefs/SPR1-A5-02.md](../agents/briefs/SPR1-A5-02.md) | **Integrated** — merged `f9278a8`; post-merge backup 140/140 |
+| SPR1-A9-02 | A9 | [agents/briefs/SPR1-A9-02.md](../agents/briefs/SPR1-A9-02.md) | **Integrated** — merged `95ff8af`; probe committed as `tests/test_capture_env.py` (7/7 both runtimes, A8-10-verified path fix) |
+| SPR1-A4-02 | A4 | [agents/briefs/SPR1-A4-02.md](../agents/briefs/SPR1-A4-02.md) | **Integrated** — merged `bb5a60c`; post-merge media 155/155 |
+| SPR1-A8-10 | A8 | [docs/reviews/SPR1-A8-10.md](reviews/SPR1-A8-10.md) | **Completed — APPROVE ALL FOUR** (combined-tree suites proven under both runtimes; red evidence regenerated independently; 6 pairwise merges clean; 5 Low non-blocking) |
+| SPR1-A7-02 | A7 | [agents/briefs/SPR1-A7-02.md](../agents/briefs/SPR1-A7-02.md) | **Integrated** — merged `b0585aa`; post-merge monitoring 138/138 |
 | SPR1-A8-08 | A8 | [agents/briefs/SPR1-A8-08.md](../agents/briefs/SPR1-A8-08.md) | **Completed — APPROVE** (7/7 pins registry-re-verified; Radarr correction confirmed; validator survived all 6 mutation probes; 2 Low non-blocking); report: [docs/reviews/SPR1-A8-08.md](reviews/SPR1-A8-08.md) |
 | SPR1-A8-09 | A8 | [agents/briefs/SPR1-A8-09.md](../agents/briefs/SPR1-A8-09.md) | **Completed — APPROVE** (9/9 checklist; guest-impossible mutation-proven; no delete executor ships; 3 Low non-blocking); report: [docs/reviews/SPR1-A8-09.md](reviews/SPR1-A8-09.md) |
 | SPR1-A8-07 | A8 | [agents/briefs/SPR1-A8-07.md](../agents/briefs/SPR1-A8-07.md) | **Completed — APPROVE** (all 4 fixes verified fixed; 14/14 hostile-probe groups both runtimes; red evidence independently reproduced; semantics unchanged); report: [docs/reviews/SPR1-A8-07.md](reviews/SPR1-A8-07.md) |
