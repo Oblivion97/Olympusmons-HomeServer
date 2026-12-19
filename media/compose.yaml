@@ -1,0 +1,329 @@
+# ============================================================================
+# Olympus Mons — MEDIA service group (SPR1-A4-01, A4 Media Platform Engineer)
+# ============================================================================
+# STATUS: AUTHORING ONLY — R1. This compose project has NEVER been executed:
+# the dev host has no Docker and all execution is Pi-gated (Phase 2/7 of
+# docs/OLYMPUS_MONs_DEVELOPMENT_PLAN.md, separate owner-approved task).
+# Nothing in this file is a runtime claim (AGENT_SYSTEM §2 rule 5).
+#
+# Scope: 7 services — Jellyfin, Seerr, Radarr, Sonarr, Prowlarr, Bazarr,
+# qBittorrent-nox (ARCHITECTURE §5). Backup services are a SEPARATE compose
+# project (service-group isolation, §11.1).
+#
+# Configuration comes from media/.env (copy of media/.env.example; gitignored).
+# Image pins are survey-selected (docs/research/arm64-image-survey.md) and
+# re-verified against the Docker Hub registry API at authoring time
+# (2026-12-20): exact version tag + manifest-list digest, linux/arm64 per-arch
+# digest recorded in .env.example comments with the verification URL.
+#
+# 8 GB Raspberry Pi 5 memory budget of this group (conservative placeholders
+# pending A7 §9.5 measurement — never presented as measured guarantees):
+#   jellyfin 2048M + seerr 512M + radarr 512M + sonarr 512M + prowlarr 384M
+#   + bazarr 768M + qbittorrent 1024M = 5.76 GB worst case, typical use far
+#   lower; headroom is left for the control plane, backup group and OS.
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# Service isolation (ARCHITECTURE §11.1, §14): one dedicated bridge network,
+# no privileged containers, no Docker socket, no host networking, no-new-
+# privileges on every service, loopback-bound published ports by default
+# (R3 owner approval required to widen), healthchecks + restart policies +
+# bounded logging on every service.
+# ---------------------------------------------------------------------------
+networks:
+  media:
+    name: olympus-media
+    driver: bridge
+
+# ---------------------------------------------------------------------------
+# Jellyfin — media library and playback (all authorized media users).
+# Software transcoding stays DISABLED pending Pi measurement (§9.4); the
+# container ships no transcode-friendly extras by default and admission
+# policy caps transcode streams at 0 (monitoring/README.md §Policy shape).
+# ---------------------------------------------------------------------------
+services:
+  jellyfin:
+    image: "${JELLYFIN_IMAGE:?required - copy media/.env.example to media/.env}"
+    user: "${MEDIA_UID:?required}:${MEDIA_GID:?required}"
+    environment:
+      - TZ=${TZ:?required}
+    volumes:
+      - "${CONFIG_ROOT:?required}/jellyfin:/config"
+      - "${CONFIG_ROOT:?required}/jellyfin-cache:/cache"
+      - "${MEDIA_ROOT:?required}/library:/media:ro"
+    ports:
+      - "${BIND_ADDRESS:?required}:${JELLYFIN_PORT:?required}:8096"
+    networks:
+      - media
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "curl -fsS http://127.0.0.1:8096/health || exit 1"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    pids_limit: 512
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+          cpus: "2.0"
+
+  # -------------------------------------------------------------------------
+  # Seerr — discovery and requests (authorized media users). Kept on its
+  # supported standalone port 5055; subpath proxying is an UNVERIFIED survey
+  # [U] item (ARCHITECTURE §5) and is not planned until confirmed.
+  # -------------------------------------------------------------------------
+  seerr:
+    image: "${SEERR_IMAGE:?required - copy media/.env.example to media/.env}"
+    user: "${MEDIA_UID:?required}:${MEDIA_GID:?required}"
+    environment:
+      - TZ=${TZ:?required}
+    volumes:
+      - "${CONFIG_ROOT:?required}/seerr:/app/config"
+    ports:
+      - "${BIND_ADDRESS:?required}:${SEERR_PORT:?required}:5055"
+    networks:
+      - media
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "curl -fsS http://127.0.0.1:5055/api/v1/status || exit 1"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    pids_limit: 256
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "0.5"
+
+  # -------------------------------------------------------------------------
+  # Radarr — movie automation (admin/service account only, §5/§6).
+  # /downloads (staging+completed) is read for import; imports write to
+  # /library. Both are subpaths of the ONE managed MEDIA_ROOT volume, so
+  # same-filesystem hardlinks are possible (§8.2); cross-volume moves copy
+  # and must account for temporary duplicate space.
+  # -------------------------------------------------------------------------
+  radarr:
+    image: "${RADARR_IMAGE:?required - copy media/.env.example to media/.env}"
+    environment:
+      - PUID=${MEDIA_UID:?required}
+      - PGID=${MEDIA_GID:?required}
+      - TZ=${TZ:?required}
+    volumes:
+      - "${CONFIG_ROOT:?required}/radarr:/config"
+      - "${MEDIA_ROOT:?required}/downloads:/downloads"
+      - "${MEDIA_ROOT:?required}/library:/library"
+    ports:
+      - "${BIND_ADDRESS:?required}:${RADARR_PORT:?required}:7878"
+    networks:
+      - media
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "curl -fsS http://127.0.0.1:7878/ping || exit 1"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    pids_limit: 256
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "0.75"
+
+  # -------------------------------------------------------------------------
+  # Sonarr — series automation (admin/service account only). Same import
+  # geometry as radarr (staging/completed -> library on one managed volume).
+  # -------------------------------------------------------------------------
+  sonarr:
+    image: "${SONARR_IMAGE:?required - copy media/.env.example to media/.env}"
+    environment:
+      - PUID=${MEDIA_UID:?required}
+      - PGID=${MEDIA_GID:?required}
+      - TZ=${TZ:?required}
+    volumes:
+      - "${CONFIG_ROOT:?required}/sonarr:/config"
+      - "${MEDIA_ROOT:?required}/downloads:/downloads"
+      - "${MEDIA_ROOT:?required}/library:/library"
+    ports:
+      - "${BIND_ADDRESS:?required}:${SONARR_PORT:?required}:8989"
+    networks:
+      - media
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "curl -fsS http://127.0.0.1:8989/ping || exit 1"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    pids_limit: 256
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "0.75"
+
+  # -------------------------------------------------------------------------
+  # Prowlarr — indexer integration (admin/service account only). No media
+  # data mounts: it needs no filesystem access at all.
+  # -------------------------------------------------------------------------
+  prowlarr:
+    image: "${PROWLARR_IMAGE:?required - copy media/.env.example to media/.env}"
+    environment:
+      - PUID=${MEDIA_UID:?required}
+      - PGID=${MEDIA_GID:?required}
+      - TZ=${TZ:?required}
+    volumes:
+      - "${CONFIG_ROOT:?required}/prowlarr:/config"
+    ports:
+      - "${BIND_ADDRESS:?required}:${PROWLARR_PORT:?required}:9696"
+    networks:
+      - media
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "curl -fsS http://127.0.0.1:9696/ping || exit 1"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    pids_limit: 256
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+          cpus: "0.5"
+
+  # -------------------------------------------------------------------------
+  # Bazarr — subtitle management (admin/service account only). Writes
+  # subtitles only into /library next to the imported media.
+  # -------------------------------------------------------------------------
+  bazarr:
+    image: "${BAZARR_IMAGE:?required - copy media/.env.example to media/.env}"
+    environment:
+      - PUID=${MEDIA_UID:?required}
+      - PGID=${MEDIA_GID:?required}
+      - TZ=${TZ:?required}
+    volumes:
+      - "${CONFIG_ROOT:?required}/bazarr:/config"
+      - "${MEDIA_ROOT:?required}/library:/library"
+    ports:
+      - "${BIND_ADDRESS:?required}:${BAZARR_PORT:?required}:6767"
+    networks:
+      - media
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "curl -fsS http://127.0.0.1:6767/ || exit 1"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    pids_limit: 256
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+          cpus: "0.75"
+
+  # -------------------------------------------------------------------------
+  # qBittorrent-nox — download queue and transfer (admin/service account
+  # only). The ONLY service with write access to the download staging area.
+  # Categories (configured in the app at deployment): staging vs completed
+  # stay under ${MEDIA_ROOT}/downloads on the managed volume. Throttling by
+  # the (later) admission executor must go through the interface documented
+  # in media/README.md §Download preflight and throttling interface.
+  # -------------------------------------------------------------------------
+  qbittorrent:
+    image: "${QBITTORRENT_IMAGE:?required - copy media/.env.example to media/.env}"
+    user: "${MEDIA_UID:?required}:${MEDIA_GID:?required}"
+    environment:
+      - TZ=${TZ:?required}
+      - QBT_WEBUI_PORT=${QBITTORRENT_WEBUI_PORT:?required}
+      - QBT_TORRENTING_PORT=${QBITTORRENT_TORRENTING_PORT:?required}
+    volumes:
+      - "${CONFIG_ROOT:?required}/qbittorrent:/config"
+      - "${MEDIA_ROOT:?required}/downloads:/downloads"
+    ports:
+      - "${BIND_ADDRESS:?required}:${QBITTORRENT_WEBUI_PORT:?required}:${QBITTORRENT_WEBUI_PORT:?required}"
+      - "${BIND_ADDRESS:?required}:${QBITTORRENT_TORRENTING_PORT:?required}:${QBITTORRENT_TORRENTING_PORT:?required}/tcp"
+      - "${BIND_ADDRESS:?required}:${QBITTORRENT_TORRENTING_PORT:?required}:${QBITTORRENT_TORRENTING_PORT:?required}/udp"
+    networks:
+      - media
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "curl -fsS http://127.0.0.1:${QBITTORRENT_WEBUI_PORT}/api/v2/app/version || exit 1"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    pids_limit: 512
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+          cpus: "1.0"
