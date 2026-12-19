@@ -106,6 +106,12 @@ class DiscoveredVolume:
 
     ``identity`` is the stable identity (never a device path); ``device_path``
     is the runtime ``/dev/...`` hint for operator display only.
+
+    ``mount_observed`` (finding F3): ``True`` only when the prober could
+    observe mount state (the ``lsblk`` path).  The ``blkid`` fallback cannot
+    observe mounts, so ``mount_observed`` is ``False`` there and ``mounts_root``
+    is meaningless — such a volume cannot be proven NOT to be the root
+    filesystem and the registry refuses to record it.
     """
 
     identity: VolumeIdentity
@@ -115,6 +121,7 @@ class DiscoveredVolume:
     label: Optional[str] = None
     mount_points: Tuple[str, ...] = ()
     mounts_root: bool = False
+    mount_observed: bool = False
     source: str = "lsblk"
 
     @property
@@ -224,6 +231,7 @@ def _build_volume(node: dict, *, device_path: str, partuuid: Optional[str],
         label=_clean_str(node.get("label")),
         mount_points=mounts,
         mounts_root="/" in mounts,
+        mount_observed=True,  # lsblk observes mount state (finding F3)
         source="lsblk",
     )
 

@@ -30,20 +30,26 @@ _PREFIXES = ("uuid=", "partuuid=", "wwn=", "0x")
 def normalize_token(value: Optional[str]) -> Optional[str]:
     """Normalize an identifier token for stable comparison.
 
-    UUIDs and WWNs are case-insensitive and may carry separators or prefixes
-    depending on the emitting tool.  Normalization lowercases, drops
-    separators and strips known prefixes so that the same hardware always
-    yields the same token.  Returns ``None`` for empty/None input.
+    UUIDs, WWNs and serials are case-insensitive and may carry separators or
+    prefixes depending on the emitting tool.  Normalization lowercases, drops
+    separators and strips known prefixes *iteratively* (finding F7: the
+    ``wwn=0x…`` form and the bare ``0x…`` form of the same WWN must yield one
+    canonical token), so that the same hardware always yields the same token.
+    Returns ``None`` for empty/None input.
     """
     if value is None:
         return None
     cleaned = str(value).strip().lower()
     if not cleaned:
         return None
-    for prefix in _PREFIXES:
-        if cleaned.startswith(prefix):
-            cleaned = cleaned[len(prefix):]
-            break
+    changed = True
+    while changed:
+        changed = False
+        for prefix in _PREFIXES:
+            if cleaned.startswith(prefix):
+                cleaned = cleaned[len(prefix):]
+                changed = True
+                break
     cleaned = _UUID_CHARS.sub("", cleaned)
     return cleaned or None
 

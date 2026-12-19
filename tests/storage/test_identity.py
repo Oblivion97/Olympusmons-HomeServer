@@ -33,6 +33,28 @@ class NormalizeTokenTests(unittest.TestCase):
         self.assertIsNone(normalize_token(""))
         self.assertIsNone(normalize_token("   "))
 
+    def test_wwn_prefix_forms_normalize_to_one_token(self):
+        """F7: 0x-prefixed, bare-hex, and wwn=0x-prefixed forms of the same
+        WWN must collapse to ONE canonical token (prefix stripping is
+        iterative, not first-match-only)."""
+        self.assertEqual(
+            normalize_token("0x50014ee2b0a1c2d3"),
+            normalize_token("wwn=0x50014ee2b0a1c2d3"),
+        )
+        self.assertEqual(normalize_token("wwn=0x50014ee2b0a1c2d3"), "50014ee2b0a1c2d3")
+
+    def test_wwn_prefix_forms_yield_one_stable_key(self):
+        """F7: same hardware, two presentation forms → one stable key."""
+        bare = VolumeIdentity(wwn="0x50014ee2b0a1c2d3")
+        prefixed = VolumeIdentity(wwn="wwn=0x50014ee2b0a1c2d3")
+        self.assertEqual(bare.stable_key, prefixed.stable_key)
+        self.assertTrue(bare.describes_same_volume(prefixed))
+
+    def test_repeated_prefix_chains_normalize(self):
+        """F7: pathological repeated prefixes still collapse to the token."""
+        self.assertEqual(normalize_token("uuid=uuid=ABCD"), normalize_token("ABCD"))
+        self.assertEqual(normalize_token("partuuid=partuuid=1111"), "1111")
+
 
 class StableKeyTests(unittest.TestCase):
     def test_fs_uuid_is_primary(self):

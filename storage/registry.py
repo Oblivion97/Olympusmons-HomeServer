@@ -64,7 +64,16 @@ __all__ = [
 
 SCHEMA_VERSION = 1
 
+#: How long a writer waits for a competing writer's lock before failing
+#: (milliseconds).  Part of the F1 fix: concurrent writers serialize on the
+#: write lock instead of failing immediately.
+BUSY_TIMEOUT_MS = 5000
+
 VOLUME_STATES = ("unregistered", "pending", "registered", "unavailable", "eject_pending")
+
+#: Tables owned by the registry schema (used to detect foreign databases
+#: without touching them — finding F2).
+_OWN_TABLES = frozenset({"volumes", "allocations", "audit_events", "schema_version"})
 
 TRANSITIONS = {
     ("unregistered", "request_registration"): "pending",
@@ -226,34 +235,129 @@ class StorageRegistry:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._db_path)
+        """Short-lived autocommit connection for single-statement reads."""
+        conn = sqlite3.connect(self._db_path, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         try:
             yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
+        finally:
+            conn.close()
+
+    @contextmanager
+    def _write_tx(self) -> Iterator[sqlite3.Connection]:
+        """One serialized write transaction (``BEGIN IMMEDIATE`` → work →
+        ``COMMIT``; rollback on any error).
+
+        Finding F1: every mutation validates its invariant with reads taken
+        *inside* this transaction.  ``BEGIN IMMEDIATE`` takes the write lock
+        up front, so concurrent writers serialize before they can observe
+        state — a sum-of-budgets violation can never be committed, and the
+        summary returned to the caller is built from the same transaction's
+        post-write state (finding F6).
+        """
+        conn = sqlite3.connect(self._db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    @contextmanager
+    def _read_tx(self) -> Iterator[sqlite3.Connection]:
+        """Consistent-snapshot read transaction (``BEGIN DEFERRED``) for
+        multi-statement reads so torn reads across commits are impossible."""
+        conn = sqlite3.connect(self._db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        conn.execute("BEGIN DEFERRED")
+        try:
+            yield conn
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
             raise
         finally:
             conn.close()
 
     def _initialize(self) -> None:
-        with self._connect() as conn:
-            conn.executescript(SCHEMA_DDL)
-            row = conn.execute(
-                "SELECT version, applied_at FROM schema_version LIMIT 1"
-            ).fetchone()
-            if row is None:
-                conn.execute(
-                    "INSERT INTO schema_version (version, applied_at) VALUES (?, ?)",
-                    (SCHEMA_VERSION, _now_iso()),
-                )
-            elif int(row["version"]) != SCHEMA_VERSION:
+        """Create/stamp schema v1, refusing to touch foreign databases.
+
+        Finding F2: the ``schema_version`` row is read and validated BEFORE
+        any DDL is executed.  A database stamped with a different version, or
+        one containing non-registry tables, raises :class:`SchemaError` with
+        zero writes performed.  Only an empty database (or an interrupted v1
+        init containing exclusively registry-owned tables) receives the DDL.
+        """
+        conn = sqlite3.connect(self._db_path, isolation_level=None)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+            try:
+                row = conn.execute(
+                    "SELECT version, applied_at FROM schema_version LIMIT 1"
+                ).fetchone()
+            except sqlite3.OperationalError as exc:
+                if "no such table" in str(exc).lower():
+                    row = None  # no schema_version table: probe the file below
+                else:
+                    raise SchemaError(
+                        f"cannot read schema_version (refusing to touch this database): {exc}"
+                    ) from exc
+            except sqlite3.DatabaseError as exc:
                 raise SchemaError(
-                    f"registry schema version is {row['version']}, expected {SCHEMA_VERSION}; "
-                    "refusing to touch this database (migrations are a serialized surface)"
+                    f"not a readable SQLite database (refusing to touch it): {exc}"
+                ) from exc
+            if row is not None:
+                version = int(row["version"])
+                if version != SCHEMA_VERSION:
+                    raise SchemaError(
+                        f"registry schema version is {version}, expected {SCHEMA_VERSION}; "
+                        "refusing to touch this database (migrations are a serialized "
+                        "surface)"
+                    )
+                # Correct version: complete a possibly interrupted init with
+                # the idempotent DDL (CREATE ... IF NOT EXISTS is a no-op on a
+                # complete v1 schema).
+                conn.executescript(SCHEMA_DDL)
+                return
+            tables = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
                 )
+            }
+            foreign = tables - _OWN_TABLES
+            if foreign:
+                raise SchemaError(
+                    f"database contains non-registry tables {sorted(foreign)} and no "
+                    "schema_version stamp; refusing to touch it (it is not an "
+                    "Olympus Mons registry)"
+                )
+            # Fresh or interrupted v1 init: run the DDL, then stamp the version.
+            conn.executescript(SCHEMA_DDL)
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?, ?)",
+                (SCHEMA_VERSION, _now_iso()),
+            )
+        finally:
+            conn.close()
 
     # ------------------------------------------------------------- recording
 
@@ -269,7 +373,10 @@ class StorageRegistry:
           (classification ``new``); audit event ``volume_discovered``.
         * stable key already present → update ``last_seen_at``/runtime hint,
           audit ``volume_seen_again``; no new row (idempotent).
-        * no stable identity (``unknown``) or mounts at ``/`` → refuse.
+        * no stable identity (``unknown``), mounts at ``/``, or mount state
+          unobservable (finding F3: e.g. the ``blkid`` fallback cannot observe
+          mounts, so the volume cannot be proven NOT to be the root
+          filesystem) → refuse.
 
         Returns ``(VolumeRecord, created_bool)``.
         """
@@ -286,9 +393,15 @@ class StorageRegistry:
                 "volume currently mounts at '/'; the root filesystem is system storage "
                 "and is not registrable as a managed volume"
             )
+        if not discovered.mount_observed:
+            raise ValidationError(
+                "mount state is unobservable for this volume (e.g. blkid fallback scan); "
+                "it cannot be proven NOT to be the root filesystem, so it must not be "
+                "recorded or registered (finding F3; re-scan with lsblk to register)"
+            )
         now = _now_iso()
         ident = discovered.identity
-        with self._connect() as conn:
+        with self._write_tx() as conn:
             row = conn.execute(
                 "SELECT id, created_at FROM volumes WHERE volume_key = ?", (key,)
             ).fetchone()
@@ -381,7 +494,7 @@ class StorageRegistry:
         for field_name in updates:
             if field_name not in allowed_updates:
                 raise ValidationError(f"unexpected update field: {field_name!r}")
-        with self._connect() as conn:
+        with self._write_tx() as conn:
             row = self._require_row(conn, volume_key)
             current = row["state"]
             target = TRANSITIONS.get((current, action))
@@ -442,8 +555,13 @@ class StorageRegistry:
         """Set one domain budget enforcing sum-of-budgets ≤ usable − reserve.
 
         Allowed only for volumes in state ``registered`` with known capacity.
+
+        Returns the **post-commit** :class:`AllocationSummary` built from the
+        same write transaction (finding F6): it reflects exactly the state
+        persisted by this call and equals a fresh authoritative read.  If the
+        write is refused, nothing is persisted and no summary is returned.
         """
-        with self._connect() as conn:
+        with self._write_tx() as conn:
             row = self._require_row(conn, volume_key)
             if row["state"] != "registered":
                 raise ValidationError(
@@ -478,7 +596,7 @@ class StorageRegistry:
                     "note": note or "",
                 },
             )
-            return self.allocation_summary(volume_key)
+            return self._summary_from_conn(conn, volume_id)
 
     def set_reserve(
         self,
@@ -487,8 +605,10 @@ class StorageRegistry:
         actor: str,
         note: Optional[str] = None,
     ) -> AllocationSummary:
-        """Set the reserved operational headroom (counts against the budget ceiling)."""
-        with self._connect() as conn:
+        """Set the reserved operational headroom (counts against the budget ceiling).
+
+        Returns the post-commit :class:`AllocationSummary` (finding F6)."""
+        with self._write_tx() as conn:
             row = self._require_row(conn, volume_key)
             if row["state"] != "registered":
                 raise ValidationError(
@@ -515,7 +635,7 @@ class StorageRegistry:
                     "note": note or "",
                 },
             )
-            return self.allocation_summary(volume_key)
+            return self._summary_from_conn(conn, volume_id)
 
     def set_capacity(
         self,
@@ -526,7 +646,7 @@ class StorageRegistry:
     ) -> VolumeRecord:
         """Record a corrected capacity; refuses values that would violate the
         existing budgets + reserve (reduce budgets first)."""
-        with self._connect() as conn:
+        with self._write_tx() as conn:
             row = self._require_row(conn, volume_key)
             volume_id = int(row["id"])
             capacity = self._checked_capacity(capacity_bytes)
@@ -554,7 +674,14 @@ class StorageRegistry:
             return self._budgets_for(conn, int(row["id"]))
 
     def allocation_summary(self, volume_key: str) -> AllocationSummary:
-        with self._connect() as conn:
+        """Authoritative allocation snapshot for one volume.
+
+        Read inside a deferred transaction so a concurrent write cannot produce
+        a torn (capacity/budget) combination.  Raises :class:`CapacityViolation`
+        only if the *persisted* data itself violates the invariant (e.g. a
+        legacy database written before the F1 fix) — API-written data can
+        never be in that state (findings F1/F6)."""
+        with self._read_tx() as conn:
             row = self._require_row(conn, volume_key)
             budgets = self._budgets_for(conn, int(row["id"]))
             return build_summary(
@@ -621,7 +748,7 @@ class StorageRegistry:
         volume_id: Optional[int] = None,
         details: Optional[dict] = None,
     ) -> int:
-        with self._connect() as conn:
+        with self._write_tx() as conn:
             return self._record_event(
                 conn,
                 actor=actor,
@@ -700,6 +827,28 @@ class StorageRegistry:
             (volume_id,),
         ).fetchall()
         return {row["domain"]: int(row["budget_bytes"]) for row in rows}
+
+    def _summary_from_conn(
+        self, conn: sqlite3.Connection, volume_id: int
+    ) -> AllocationSummary:
+        """Build the allocation summary from one connection's state.
+
+        Used by the write transactions (findings F1/F6): the returned summary
+        reflects exactly the state this transaction just wrote and committed —
+        never a stale pre-commit snapshot from a second connection.
+        """
+        row = conn.execute(
+            "SELECT capacity_bytes, reserved_bytes FROM volumes WHERE id = ?",
+            (volume_id,),
+        ).fetchone()
+        if row is None:
+            raise UnknownVolume(f"no volume with id {volume_id}")
+        budgets = self._budgets_for(conn, volume_id)
+        return build_summary(
+            int(row["capacity_bytes"]),
+            int(row["reserved_bytes"]),
+            budgets,
+        )
 
     @staticmethod
     def _record_event(

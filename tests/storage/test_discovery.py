@@ -298,6 +298,22 @@ class BlkidParsingTests(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
 
 
+    def test_lsblk_scan_observes_mount_state(self):
+        """F3: the lsblk path observes mount state (root registration can be
+        disproven)."""
+        _, volumes, _ = parse_lsblk_json(LSBLK_TWO_DISKS)
+        self.assertEqual(len(volumes), 3)
+        self.assertTrue(all(v.mount_observed for v in volumes))
+
+    def test_blkid_fallback_cannot_observe_mount_state(self):
+        """F3: blkid fallback carries no mount information — mount state is
+        unobservable and the volume cannot be proven not to be the root fs."""
+        volumes, _ = parse_blkid_json(BLKID_OUTPUT)
+        self.assertEqual(len(volumes), 1)
+        self.assertFalse(all(v.mount_observed for v in volumes))
+        self.assertEqual(volumes[0].mount_points, ())
+
+
 class DiscoverScanTests(unittest.TestCase):
     def test_primary_lsblk_scan(self):
         runner = _FakeRunner(
