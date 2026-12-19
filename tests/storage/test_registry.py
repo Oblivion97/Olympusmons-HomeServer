@@ -8,6 +8,7 @@ excludes ``*.sqlite3``/``*.db`` regardless).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import posixpath
 import sqlite3
@@ -20,6 +21,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from storage import registry as registry_module
 from storage.discovery import DiscoveredVolume, VolumeClass, classify_scan, parse_lsblk_json
 from storage.identity import VolumeIdentity
 from storage.allocation import CapacityViolation, DOMAIN_BACKUP, DOMAIN_MEDIA
@@ -127,6 +129,16 @@ class RegistryTestBase(unittest.TestCase):
 
     def tearDown(self):
         self._cleanup_db_files()
+
+    def _tables(self, path):
+        """Sorted user-visible table names of one database (helper)."""
+        with closing(sqlite3.connect(str(path))) as conn:
+            return sorted(
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            )
 
     def register_media_volume(self, actor="test-admin"):
         record, created = self.registry.record_discovery(make_media_volume(), actor=actor)
@@ -668,15 +680,6 @@ class RemediationRegressions(RegistryTestBase):
 
     # ------------------------------------------------------------------ F2
 
-    def _tables(self, path):
-        with closing(sqlite3.connect(str(path))) as conn:
-            return sorted(
-                row[0]
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table'"
-                )
-            )
-
     def test_f2_refused_foreign_db_is_never_modified(self):
         """F2: a truly foreign DB (unrelated table, no version stamp) must be
         refused WITHOUT the v1 DDL touching it."""
@@ -803,6 +806,130 @@ class RemediationRegressions(RegistryTestBase):
         self.assertEqual(summary.reserved_bytes, 100)
         self.assertEqual(summary.usable_bytes, 900)
         self.assertEqual(summary, self.registry.allocation_summary(key))
+
+
+def _file_sha256(path):
+    """sha256 of one file's bytes (byte-identity checks, findings N1)."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+class ReReviewRegressions(RegistryTestBase):
+    """Regression tests for re-review findings N1/N2 (SPR1-A8-02 §5).
+
+    Written so each test FAILS (error or assertion) against the pre-fix code
+    (SPR1-A2-02 tip, integrated into main as a3984a6) and passes after the fix.
+    """
+
+    # ------------------------------------------------------------------ N1
+
+    def test_n1_name_colliding_wrong_shape_tables_refused_byte_identical_stable(self):
+        """N1: a foreign DB whose table merely NAMES itself ``volumes`` with an
+        incompatible shape must be refused with ``SchemaError`` (never a raw
+        ``OperationalError``), leaving the DB byte-identical, and repeated
+        opens must stay stable (no repeat-write loop)."""
+        path = make_test_db_path(prefix="collide")
+        self.addCleanup(self._cleanup_db_files, path)
+        with closing(sqlite3.connect(str(path))) as conn:
+            conn.execute("CREATE TABLE volumes (id INTEGER PRIMARY KEY, note TEXT)")
+            conn.execute("INSERT INTO volumes VALUES (1, 'precious foreign data')")
+            conn.commit()
+        before_hash = _file_sha256(path)
+        before_tables = self._tables(path)
+        self.assertEqual(before_tables, ["volumes"])
+
+        with self.assertRaises(SchemaError):
+            StorageRegistry(path)
+        self.assertEqual(_file_sha256(path), before_hash, "refused open wrote to the DB")
+        self.assertEqual(self._tables(path), before_tables, "refused open added tables")
+
+        # N1(d): repeated opens after the refusal are stable — same refusal,
+        # still zero writes.
+        for _ in range(2):
+            with self.assertRaises(SchemaError):
+                StorageRegistry(path)
+        self.assertEqual(_file_sha256(path), before_hash)
+        self.assertEqual(self._tables(path), before_tables)
+
+        # The foreign data itself must be intact.
+        with closing(sqlite3.connect(str(path))) as conn:
+            self.assertEqual(
+                conn.execute("SELECT note FROM volumes WHERE id = 1").fetchone()[0],
+                "precious foreign data",
+            )
+
+    def test_n1_failed_recovery_is_atomic_and_raises_schema_error(self):
+        """N1(b)+(c): a sqlite3.Error during recovery DDL becomes SchemaError
+        and the transaction rolls back — no partial schema persists."""
+        path = make_test_db_path(prefix="recoveryfail")
+        self.addCleanup(self._cleanup_db_files, path)
+        # A brand-new (empty) file so the recovery path runs on open.
+        Path(path).write_bytes(b"")
+
+        broken = [
+            "CREATE TABLE IF NOT EXISTS schema_version ("
+            " version INTEGER NOT NULL PRIMARY KEY CHECK (version = 1),"
+            " applied_at TEXT NOT NULL)",
+            "CREATE TABLE this_statement_is_broken (",  # fails mid-recovery
+        ]
+        original = registry_module.SCHEMA_STATEMENTS
+        registry_module.SCHEMA_STATEMENTS = broken
+        try:
+            with self.assertRaises(SchemaError):
+                StorageRegistry(path)
+        finally:
+            registry_module.SCHEMA_STATEMENTS = original
+
+        # Rollback: no partial schema state was persisted.
+        self.assertEqual(self._tables(path), [], "partial DDL survived the refusal")
+        # And a healthy open afterwards succeeds (state is still fresh).
+        registry = StorageRegistry(path)
+        self.assertEqual(registry.SCHEMA_VERSION, SCHEMA_VERSION)
+
+    def test_n1_interrupted_v1_init_recovery_still_completes(self):
+        """N1 positive control: a legit interrupted v1 init (correct-shaped
+        partial tables, no stamp) is still recovered idempotently."""
+        path = make_test_db_path(prefix="interrupted")
+        self.addCleanup(self._cleanup_db_files, path)
+        with closing(sqlite3.connect(str(path))) as conn:
+            for statement in registry_module.SCHEMA_STATEMENTS[:2]:
+                conn.execute(statement)  # schema_version + volumes, then "crash"
+            conn.commit()
+        self.assertEqual(self._tables(path), ["schema_version", "volumes"])
+
+        registry = StorageRegistry(path)  # must complete the init, not refuse
+        self.assertEqual(
+            set(self._tables(path)),
+            {"schema_version", "volumes", "allocations", "audit_events"},
+        )
+        # The recovered registry is fully usable.
+        record, created = registry.record_discovery(make_media_volume(), actor="scan-job")
+        self.assertTrue(created)
+        self.assertEqual(record.state, "unregistered")
+
+    # ------------------------------------------------------------------ N2
+
+    def test_n2_v1_stamped_db_with_foreign_tables_refused(self):
+        """N2: registry databases are dedicated — a v1 stamp plus foreign
+        tables is refused (zero writes), foreign data intact."""
+        path = make_test_db_path(prefix="stampforeign")
+        self.addCleanup(self._cleanup_db_files, path)
+        StorageRegistry(path)  # create a legit v1 registry first
+        with closing(sqlite3.connect(str(path))) as conn:
+            conn.execute("CREATE TABLE user_notes (id INTEGER PRIMARY KEY, note TEXT)")
+            conn.execute("INSERT INTO user_notes VALUES (1, 'hello')")
+            conn.commit()
+        before_tables = self._tables(path)
+
+        with self.assertRaises(SchemaError):
+            StorageRegistry(path)  # pre-fix: adopted the DB (no refusal)
+
+        # Nothing was modified by the refused open.
+        self.assertEqual(self._tables(path), before_tables)
+        with closing(sqlite3.connect(str(path))) as conn:
+            self.assertEqual(
+                conn.execute("SELECT note FROM user_notes WHERE id = 1").fetchone()[0],
+                "hello",
+            )
 
 
 if __name__ == "__main__":  # pragma: no cover

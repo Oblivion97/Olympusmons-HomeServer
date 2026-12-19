@@ -34,6 +34,7 @@ refused: the root filesystem is system storage, never managed bulk storage.
 
 from __future__ import annotations
 
+import functools
 import json
 import posixpath
 import sqlite3
@@ -214,6 +215,49 @@ def _normalize_mount_point(mount_point: Optional[str]) -> Optional[str]:
     return normalized
 
 
+#: The v1 DDL split into individually executable statements.  Recovery runs
+#: these one by one inside a single transaction (finding N1: DDL recovery must
+#: be atomic and any ``sqlite3.Error`` must surface as :class:`SchemaError`).
+SCHEMA_STATEMENTS = tuple(
+    statement.strip() for statement in SCHEMA_DDL.split(";") if statement.strip()
+)
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> frozenset:
+    """Column-name set of one table (``table`` comes from internal constants)."""
+    return frozenset(
+        str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")
+    )
+
+
+@functools.lru_cache(maxsize=1)
+def _expected_registry_shapes() -> dict:
+    """Authoritative column sets for the registry's own tables.
+
+    Derived by applying the v1 DDL to an in-memory database, so the shape
+    expectations can never drift from the DDL itself (finding N1(a): a table
+    whose NAME collides with a registry table must be shape-verified before
+    any recovery DDL runs).
+    """
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(SCHEMA_DDL)
+        return {
+            table: _table_columns(conn, table) for table in sorted(_OWN_TABLES)
+        }
+    finally:
+        conn.close()
+
+
+def _user_tables(conn: sqlite3.Connection) -> set:
+    """User-visible table names (engine-internal ``sqlite_*`` excluded)."""
+    return {
+        str(row[0])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        if not str(row[0]).startswith("sqlite_")
+    }
+
+
 class StorageRegistry:
     """SQLite-backed volume registry (schema v1).
 
@@ -298,11 +342,24 @@ class StorageRegistry:
     def _initialize(self) -> None:
         """Create/stamp schema v1, refusing to touch foreign databases.
 
-        Finding F2: the ``schema_version`` row is read and validated BEFORE
-        any DDL is executed.  A database stamped with a different version, or
-        one containing non-registry tables, raises :class:`SchemaError` with
-        zero writes performed.  Only an empty database (or an interrupted v1
-        init containing exclusively registry-owned tables) receives the DDL.
+        Registry-open contract (findings F2/N1/N2): every refusal raises
+        :class:`SchemaError` (a :class:`RegistryError`) with **zero writes** —
+        the database is left byte-identical and repeated opens stay stable:
+
+        * a database stamped with a different version;
+        * a database containing non-registry tables (registry databases are
+          dedicated — checked with or without a v1 stamp, finding N2);
+        * a database whose registry-named tables do not match the v1 column
+          sets (a name collision with foreign data is never adopted — the
+          shape is verified before any DDL, finding N1(a));
+        * a file that is not a readable SQLite database.
+
+        Only an empty database — or an interrupted v1 init whose existing
+        tables all match the v1 shapes — receives the recovery DDL, which runs
+        atomically inside one transaction (finding N1(b)/(c): any
+        ``sqlite3.Error`` during recovery becomes :class:`SchemaError` and the
+        transaction is rolled back, so no repeat-write loop can persist
+        partial schema state, finding N1(d)).
         """
         conn = sqlite3.connect(self._db_path, isolation_level=None)
         try:
@@ -324,6 +381,23 @@ class StorageRegistry:
                 raise SchemaError(
                     f"not a readable SQLite database (refusing to touch it): {exc}"
                 ) from exc
+            tables = _user_tables(conn)
+            foreign = tables - _OWN_TABLES
+            if foreign:
+                raise SchemaError(
+                    f"database contains non-registry tables {sorted(foreign)}; registry "
+                    "databases are dedicated — refusing to touch it (it is not an "
+                    "Olympus Mons registry)"
+                )
+            expected_shapes = _expected_registry_shapes()
+            for table in sorted(tables & _OWN_TABLES):
+                actual = _table_columns(conn, table)
+                if actual != expected_shapes[table]:
+                    raise SchemaError(
+                        f"table {table!r} exists with a non-registry shape "
+                        f"(columns {sorted(actual)}); refusing to touch this database "
+                        "(it is not an Olympus Mons registry)"
+                    )
             if row is not None:
                 version = int(row["version"])
                 if version != SCHEMA_VERSION:
@@ -332,32 +406,43 @@ class StorageRegistry:
                         "refusing to touch this database (migrations are a serialized "
                         "surface)"
                     )
-                # Correct version: complete a possibly interrupted init with
-                # the idempotent DDL (CREATE ... IF NOT EXISTS is a no-op on a
-                # complete v1 schema).
-                conn.executescript(SCHEMA_DDL)
-                return
-            tables = {
-                str(r[0])
-                for r in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table'"
-                )
-            }
-            foreign = tables - _OWN_TABLES
-            if foreign:
-                raise SchemaError(
-                    f"database contains non-registry tables {sorted(foreign)} and no "
-                    "schema_version stamp; refusing to touch it (it is not an "
-                    "Olympus Mons registry)"
-                )
-            # Fresh or interrupted v1 init: run the DDL, then stamp the version.
-            conn.executescript(SCHEMA_DDL)
-            conn.execute(
-                "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?, ?)",
-                (SCHEMA_VERSION, _now_iso()),
-            )
+            # Fresh database, interrupted v1 init, or complete v1 schema:
+            # complete the init idempotently (atomic; no-op when complete).
+            self._run_recovery_ddl(conn)
         finally:
             conn.close()
+
+    def _run_recovery_ddl(self, conn: sqlite3.Connection) -> None:
+        """Run the idempotent v1 DDL atomically inside one transaction.
+
+        Findings N1(b)/(c)/(d): the statements execute inside
+        ``BEGIN IMMEDIATE`` … ``COMMIT`` with rollback on any failure, so a
+        failed recovery leaves the database byte-identical (no empty
+        ``schema_version`` table, no partial schema — hence no repeat-write
+        loop on subsequent opens), and any ``sqlite3.Error`` is re-raised as
+        :class:`SchemaError`, the documented refusal type.
+        """
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for statement in SCHEMA_STATEMENTS:
+                    conn.execute(statement)
+                conn.execute(
+                    "INSERT OR IGNORE INTO schema_version (version, applied_at) "
+                    "VALUES (?, ?)",
+                    (SCHEMA_VERSION, _now_iso()),
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+        except sqlite3.Error as exc:
+            raise SchemaError(
+                f"registry schema v1 recovery failed; database left unchanged: {exc}"
+            ) from exc
 
     # ------------------------------------------------------------- recording
 
