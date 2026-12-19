@@ -21,7 +21,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a9-test | SPR1-A9-01 | `.worktrees/a9` | `task/SPR1-A9-01` | Evidence convention — **INTEGRATED into `main` (`dd3707f`); worktree idle** |
 | a3-identity | SPR1-A3-01 → SPR1-A3-02 | `.worktrees/a3` | `task/SPR1-A3-02` | Identity core + fixes — **BOTH INTEGRATED (`ff4c159`, `6dfc538`); worktree idle** |
 | a4-media | SPR1-A4-01 | `.worktrees/a4` | `task/SPR1-A4-01` | Media group — **INTEGRATED (`e56d052`); SPR1-A4-02 queued** |
-| a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Backup group — **INTEGRATED (`5fc56ac`); SPR1-A5-02 fix task running** |
+| a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Backup group integrated (`5fc56ac`); **SPR1-A5-02 complete — awaiting combined A8 re-review** |
 | a7-reliability | SPR1-A7-01 → SPR1-A7-02 | `.worktrees/a7` | `task/SPR1-A7-01` → `task/SPR1-A7-02` | Admission policy integrated (`7ce5b7e`); **SPR1-A7-02 hardening running** |
 | a1-scout | SPR1-A1-02 | main worktree (report-only, no branch) | — | ARM64 image survey — **COMPLETE; report committed by A0; worktree idle** |
 | a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | Admission policy — **INTEGRATED into `main` (`7ce5b7e`); worktree idle** |
@@ -74,6 +74,8 @@ deployment phase** — recorded, never assumed during development. See
 | SPR1-A3-02 | A3 | [agents/briefs/SPR1-A3-02.md](../agents/briefs/SPR1-A3-02.md) | **Integrated** — merged `6dfc538`; post-merge identity 99/99 both runtimes + regressions green; tagged `v0.2-sprint1-core` |
 | SPR1-A4-01 | A4 | [agents/briefs/SPR1-A4-01.md](../agents/briefs/SPR1-A4-01.md) | **Integrated** — merged `e56d052`; post-merge 100/100 media (both runtimes) + storage/identity/monitoring regressions green; 2 Low → SPR1-A4-02 |
 | SPR1-A5-01 | A5 | [agents/briefs/SPR1-A5-01.md](../agents/briefs/SPR1-A5-01.md) | **Integrated** — merged `5fc56ac`; post-merge 135/135 both runtimes; 3 Low → SPR1-A5-02 / SPR1-A9-02 |
+| SPR1-A5-02 | A5 | [agents/briefs/SPR1-A5-02.md](../agents/briefs/SPR1-A5-02.md) | **Implementation complete — PASS** (140/140 both runtimes; shared `_validate_rel_path()` guard across 3 call sites; red evidence: 11 pre-fix failures naming each shape; L3 maxAge note added); awaiting combined A8 re-review with the other fix tasks |
+| SPR1-A9-02 | A9 | [agents/briefs/SPR1-A9-02.md](../agents/briefs/SPR1-A9-02.md) | In progress — evidence encoding convention fix (A8-09 L1: UTF-8 via `--out`) |
 | SPR1-A8-08 | A8 | [agents/briefs/SPR1-A8-08.md](../agents/briefs/SPR1-A8-08.md) | **Completed — APPROVE** (7/7 pins registry-re-verified; Radarr correction confirmed; validator survived all 6 mutation probes; 2 Low non-blocking); report: [docs/reviews/SPR1-A8-08.md](reviews/SPR1-A8-08.md) |
 | SPR1-A8-09 | A8 | [agents/briefs/SPR1-A8-09.md](../agents/briefs/SPR1-A8-09.md) | **Completed — APPROVE** (9/9 checklist; guest-impossible mutation-proven; no delete executor ships; 3 Low non-blocking); report: [docs/reviews/SPR1-A8-09.md](reviews/SPR1-A8-09.md) |
 | SPR1-A8-07 | A8 | [agents/briefs/SPR1-A8-07.md](../agents/briefs/SPR1-A8-07.md) | **Completed — APPROVE** (all 4 fixes verified fixed; 14/14 hostile-probe groups both runtimes; red evidence independently reproduced; semantics unchanged); report: [docs/reviews/SPR1-A8-07.md](reviews/SPR1-A8-07.md) |
