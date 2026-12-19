@@ -60,14 +60,39 @@ python3 -m unittest discover -s tests/storage -v
 ## 3. Evidence-record convention: every test execution logs one record
 
 Before (or immediately after) each suite run, capture the environment **with the
-same interpreter and shell** and store both artifacts together under
-`docs/evidence/`:
+same interpreter** and store both artifacts together under `docs/evidence/`:
 
 ```powershell
 mkdir docs/evidence            # first use only (git tracks files, not empty dirs)
-python scripts/capture_env.py > docs/evidence/20261220-SPR1-A9-01-py3146-env.json
-python -m unittest discover -s tests/storage -v > docs/evidence/20261220-SPR1-A9-01-py3146-suite.log
+
+# env record — PREFERRED form (--out): UTF-8 without BOM, any shell, any host
+python scripts/capture_env.py --out docs/evidence/<name>-env.json
+
+# suite log — unittest writes to stderr, so merge the streams
+python -m unittest discover -s tests/storage -v 2>&1 | Out-File -Encoding utf8 docs/evidence/<name>-suite.log
 ```
+
+**Encoding rules (review finding A8-09 Low-1):**
+
+* **Never capture evidence with bare `>` in Windows PowerShell 5.1**
+  (`powershell.exe`): it re-encodes native-command stdout as **UTF-16LE**, which
+  turns the record into binary for git and standard text tooling.
+* **Preferred:** `capture_env.py --out PATH` — the script writes the file itself
+  as UTF-8 without BOM (parent directories created, atomic replace). Shell- and
+  host-independent; use this form everywhere.
+* **Fallback when redirection is unavoidable:**
+  `python scripts/capture_env.py | Out-File -Encoding utf8 <file>`. On Windows
+  PowerShell 5.1 that writes UTF-8 **with BOM** (pwsh 7+ without BOM) — readers
+  must decode with `utf-8-sig`-tolerant logic. In `cmd.exe` and pwsh 7+, bare
+  `>` happens to be byte-safe here because the payload is pure ASCII
+  (`ensure_ascii`) — but `--out` remains the convention.
+* **Historical records — annotate, never rewrite:** committed evidence records
+  dated 2026-12-20 produced by SPR1-A4-01 / SPR1-A5-01 via the then-documented
+  `>` form may be **UTF-16LE**. Their content was independently verified
+  (SPR1-A8-09 §8) and stays valid and untouched. Readers decode accordingly:
+  PowerShell `Get-Content` auto-detects the BOM; Python readers fall back, e.g.
+  `data.decode("utf-16")` when the file starts with `FF FE`, else
+  `data.decode("utf-8-sig")`.
 
 * **One record per test execution.** The env record is the machine-generated
   citation that completion reports and release notes reference instead of
@@ -91,8 +116,11 @@ python -m unittest discover -s tests/storage -v > docs/evidence/20261220-SPR1-A9
 ## 4. Evidence-record JSON schema — `olympus-mons/evidence-env/1`
 
 Emitted by `python scripts/capture_env.py` (stdlib only, no network, read-only,
-cross-platform unchanged on Windows and Linux). JSON on stdout; exit 0 when a
-complete record was emitted.
+cross-platform unchanged on Windows and Linux). With no arguments the JSON goes
+to stdout exactly as always; with `--out PATH` the identical record is written
+directly to PATH as UTF-8 without BOM (parent directories created, atomic
+replace — the preferred capture form, §3). Exit 0 when a complete record was
+emitted; a failed `--out` write exits 1 with a stderr message.
 
 | Field | Meaning | Source |
 |---|---|---|
