@@ -49,8 +49,9 @@ python3 -m unittest discover -s tests/storage -v
 ```
 
 * Expected success tail: `Ran <N> tests in <X>s` followed by `OK`. The current N
-  for the storage suite belongs to A2 — see `storage/README.md` §9 (183 tests as
-  of SPR1-A2-03).
+  for the storage suite belongs to A2 — see the **Tests** section of
+  `storage/README.md` (§12 as of SPR2-A2-01, then 302 tests; section numbers and
+  counts drift — trust the section name and the suite output over this note).
 * **PATH trap:** `python` on PATH may not be the interpreter that actually ran
   (on this host PATH `python` is 3.14.6 even when the suite ran under the
   bundled 3.12.14). The env record separates `tools.python` (PATH resolution)
@@ -148,7 +149,7 @@ it resolves to the Microsoft Store alias stub and is (correctly) unverified.
 
 | Tree | Owner | Notes |
 |---|---|---|
-| `tests/storage/` | A2 (SPR1-A2-01+) | 183 unit tests as of SPR1-A2-03; fixtures only, no real devices — see `storage/README.md` §9 |
+| `tests/storage/` | A2 (SPR1-A2-01+) | 302 unit tests as of SPR2-A2-01; fixtures only, no real devices — see the Tests section of `storage/README.md` (§ number may shift as the doc grows) |
 | `tests/README.md`, `scripts/capture_env.py` | A9 (SPR1-A9-01) | this convention |
 
 Later suites (`tests/identity`, `tests/monitoring`, …) follow the same pattern:
