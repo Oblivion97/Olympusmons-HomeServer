@@ -101,7 +101,7 @@ test_sequence_of_scalars (test_yaml_subset.SequenceTests.test_sequence_of_scalar
 test_sequence_of_scalars_with_colons (test_yaml_subset.SequenceTests.test_sequence_of_scalars_with_colons) ... ok
 
 ----------------------------------------------------------------------
-Ran 100 tests in 0.046s
+Ran 100 tests in 0.038s
 
 OK
 validation summary: 0 error(s), 0 warning(s) for C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a4\media\compose.yaml + C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a4\media\.env.example
