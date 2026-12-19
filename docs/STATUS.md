@@ -23,7 +23,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a4-media | SPR1-A4-01 → SPR1-A4-02 | `.worktrees/a4` | `task/SPR1-A4-01` → `task/SPR1-A4-02` | Both **INTEGRATED** (`e56d052`, `bb5a60c`); worktree idle |
 | a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Both **INTEGRATED** (`5fc56ac`, `f9278a8`); worktree idle |
 | a7-reliability | SPR1-A7-01 → SPR1-A7-02 | `.worktrees/a7` | `task/SPR1-A7-01` → `task/SPR1-A7-02` | Both **INTEGRATED** (`7ce5b7e`, `b0585aa`); worktree idle |
-| a2-storage-2 | SPR2-A2-01 → SPR2-A2-02 | `.worktrees/a2` | `task/SPR2-A2-01` → `task/SPR2-A2-02` | Safe-operations core integrated (`680889d`); **SPR2-A2-02 remediation running** |
+| a2-storage-2 | SPR2-A2-01 → SPR2-A2-02 | `.worktrees/a2` | `task/SPR2-A2-01` → `task/SPR2-A2-02` | Both **INTEGRATED**; worktree idle |
 | a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **INTEGRATED (`0cc0e67`); worktree idle** |
 | api-integration | SPR2-A0-01 | `.worktrees/api` | `task/SPR2-A0-01` | Control-plane HTTP API (read-only) — **implementation running** |
 | a1-scout | SPR1-A1-02 | main worktree (report-only, no branch) | — | ARM64 image survey — **COMPLETE; report committed by A0; worktree idle** |
@@ -91,8 +91,8 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A2-01 | A2 | [agents/briefs/SPR2-A2-01.md](../agents/briefs/SPR2-A2-01.md) | **Integrated** — merged `680889d` (+6,691 lines); post-merge storage 302/302 both runtimes; pointer fix SPR1-A9-03 merged after (`28bcd99`) |
 | SPR2-A8-01 | A8 | [agents/briefs/SPR2-A8-01.md](../agents/briefs/SPR2-A8-01.md) | **Completed — APPROVE-WITH-CHANGES** (0 Critical/High; 2 Medium F-1/F-2 + 5 Low; 57/57 probes; BLOCKER/RESOLVABLE adjudicated faithful); report: [docs/reviews/SPR2-A8-01.md](reviews/SPR2-A8-01.md) |
 | SPR1-A9-03 | A9 | (micro: tests/README pointer fix) | **Integrated** — merged `28bcd99` (immediately after SPR2-A2-01 per ordering note) |
-| SPR2-A2-02 | A2 | [agents/briefs/SPR2-A2-02.md](../agents/briefs/SPR2-A2-02.md) | **Implementation complete — PASS** (315/315 both runtimes; F-1 both layers + F-2 stderr rule + F-3–F-7; red evidence both runtimes) on `task/SPR2-A2-02` (4 commits); awaiting re-review |
-| SPR2-A8-02 | A8 | [agents/briefs/SPR2-A8-02.md](../agents/briefs/SPR2-A8-02.md) | In progress — re-review of SPR2-A2-02 (fresh instance, in `.worktrees/a2`) |
+| SPR2-A2-02 | A2 | [agents/briefs/SPR2-A2-02.md](../agents/briefs/SPR2-A2-02.md) | **Integrated** — merged `3556f56`-side merge; post-merge storage 315/315 both runtimes; reviewer's doc corrections (L-1/L-3) applied by A0 at integration |
+| SPR2-A8-02 | A8 | [agents/briefs/SPR2-A8-02.md](../agents/briefs/SPR2-A8-02.md) | **Completed — approve-with-changes** (F-1…F-7 all verified fixed; 55/55 probes; red regenerated independently via git archive; 3 Low doc-only, L-1/L-3 applied at integration); report: [docs/reviews/SPR2-A8-02.md](reviews/SPR2-A8-02.md) |
 | SPR1-A8-10 | A8 | [docs/reviews/SPR1-A8-10.md](reviews/SPR1-A8-10.md) | **Completed — APPROVE ALL FOUR** (combined-tree suites proven under both runtimes; red evidence regenerated independently; 6 pairwise merges clean; 5 Low non-blocking) |
 | SPR1-A7-02 | A7 | [agents/briefs/SPR1-A7-02.md](../agents/briefs/SPR1-A7-02.md) | **Integrated** — merged `b0585aa`; post-merge monitoring 138/138 |
 | SPR1-A8-08 | A8 | [agents/briefs/SPR1-A8-08.md](../agents/briefs/SPR1-A8-08.md) | **Completed — APPROVE** (7/7 pins registry-re-verified; Radarr correction confirmed; validator survived all 6 mutation probes; 2 Low non-blocking); report: [docs/reviews/SPR1-A8-08.md](reviews/SPR1-A8-08.md) |

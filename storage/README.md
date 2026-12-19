@@ -527,14 +527,16 @@ SPR2-A8-01) — and authorizations are audited in the volume registry
 (`audit_events` category `eject`: `eject_authorized`, `eject_refused`);
 per-scan polling is deliberately not audited.
 
-**Concurrency note (F-7, SPR2-A8-01):** `request_eject`/`authorize` read the
+**Concurrency note (F-7, SPR2-A8-01):** `request_eject`/`cancel_eject` read the
 volume state and then transition it atomically inside the registry's
 `BEGIN IMMEDIATE` write transaction. If a concurrent actor changes the state
 between the coordinator's check and the transition, the registry raises its
-own `IllegalTransition` exception (fail closed) instead of an `EjectDecision`
-— benign under the serialized single-admin workflow. Callers must treat any
-registry exception as a refusal: no authorization exists unless `authorize()`
-returns normally.
+own `IllegalTransition` exception (fail closed) instead of an `EjectDecision`.
+`authorize()` performs no transition, so `IllegalTransition` cannot fire
+there; its residual race window is closed only by the serialized
+single-admin workflow (L-1 wording correction, SPR2-A8-02). Callers must
+treat any registry exception as a refusal: no authorization exists unless
+`authorize()` returns normally.
 
 ### Classification (fail closed)
 
@@ -556,6 +558,15 @@ resolvables AND no probe failures AND volume state `eject_pending`** — all
 conditions, not merely some ("only if" in the brief is read as the necessary
 set; the resolvable→resolved→authorized happy path requires unresolved
 resolvables to block).
+
+**Corrupted-row trade (L-3, SPR2-A8-02):** a row violating the
+unknown/resolution invariant is unrepresentable via construction (F-1) but
+remains reachable through direct-SQL tampering. Every record-materializing
+dependency API (`get`/`find`/`list`/`resolve`/`remove`) then raises rather
+than guesses, and the scan path refuses — so the volume cannot be ejected
+until the row is removed out-of-band (owner-run direct SQL). The refusal is
+currently not audited, and `list(include_resolved=False)` hides the row while
+the scan still refuses — fail closed by design.
 
 ### `EjectAuthorization` — data only, token-guarded
 
