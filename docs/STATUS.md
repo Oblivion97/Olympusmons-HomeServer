@@ -64,7 +64,8 @@ deployment phase** — recorded, never assumed during development. See
 | SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | **Integrated (2026-12-20)** — merged `dfc135a` into `develop`; suite 164/164 post-merge; review: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
 | SPR1-A2-02 | A2 | [agents/briefs/SPR1-A2-02.md](../agents/briefs/SPR1-A2-02.md) | **Integrated (2026-12-20)** — merged `a3984a6` into `main`; post-merge suite 179/179 under both runtimes; re-review: [docs/reviews/SPR1-A8-02.md](reviews/SPR1-A8-02.md) |
 | SPR1-A2-03 | A2 | [agents/briefs/SPR1-A2-03.md](../agents/briefs/SPR1-A2-03.md) | **Integrated** — merged `a68b361`, tagged `v0.1-m2-storage`; post-merge 183/183 both runtimes |
-| SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | In progress — evidence convention (worktree `.worktrees/a9`, branch `task/SPR1-A9-01`) |
+| SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | **Implementation complete — PASS** (2 commits on `task/SPR1-A9-01`; suite 183/183 regression under both runtimes); awaiting A8 review |
+| SPR1-A8-04 | A8 | [agents/briefs/SPR1-A8-04.md](../agents/briefs/SPR1-A8-04.md) | In progress — review of SPR1-A9-01 (fresh instance, in `.worktrees/a9`) |
 | SPR1-A3-01 | A3 | [agents/briefs/SPR1-A3-01.md](../agents/briefs/SPR1-A3-01.md) | In progress — identity skeleton (worktree `.worktrees/a3`, branch `task/SPR1-A3-01`) |
 | SPR1-A7-01 | A7 | [agents/briefs/SPR1-A7-01.md](../agents/briefs/SPR1-A7-01.md) | In progress — admission policy library (worktree `.worktrees/a7`, branch `task/SPR1-A7-01`) |
 | SPR1-A8-01 | A8 | [agents/briefs/SPR1-A8-01.md](../agents/briefs/SPR1-A8-01.md) | **Completed — APPROVE-WITH-CHANGES** (0 Critical/High, 3 Medium F1–F3, 5 Low F4–F7); report: [docs/reviews/SPR1-A8-01.md](reviews/SPR1-A8-01.md) |
