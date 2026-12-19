@@ -1,13 +1,17 @@
-# Olympus Mons — Storage Foundation (SPR1-A2-01)
+# Olympus Mons — Storage Foundation (SPR1-A2-01, extended by SPR2-A2-01)
 
-Owner: **A2 Platform & Storage Engineer** · Milestone: **M2 storage foundation (software track)**
-Brief: `agents/briefs/SPR1-A2-01.md` · Architecture: `docs/OLYMPUS_MONs_ARCHITECTURE.md` §7, §11.2, §20
+Owner: **A2 Platform & Storage Engineer** · Milestones: **M2 storage foundation**,
+**M4 safe storage operations — dependency registry + safe eject + migration preflight**
+(DEVELOPMENT_PLAN §9, software track)
+Briefs: `agents/briefs/SPR1-A2-01.md`, `agents/briefs/SPR2-A2-01.md` · Architecture:
+`docs/OLYMPUS_MONs_ARCHITECTURE.md` §7, §11.2, §20
 Stack: Python ≥ 3.11 (API surface), standard library only (ADR-0001).
 
 > **Status:** the logic and its contracts are implemented and unit-tested host-agnostically.
-> Real-device behavior (mount, udev, USB disconnects, boot behavior) is **target validation,
-> pending — Pi access required** (AGENT_SYSTEM §2 principle 5; DEVELOPMENT_PLAN Phase 3 gates).
-> No test result on this dev host substitutes for target evidence.
+> Real-device behavior (mount, udev, USB disconnects, boot behavior, the actual unmount) is
+> **target validation, pending — Pi access required** (AGENT_SYSTEM §2 principle 5;
+> DEVELOPMENT_PLAN Phase 3/6 gates). No test result on this dev host substitutes for target
+> evidence.
 
 ---
 
@@ -22,14 +26,17 @@ Stack: Python ≥ 3.11 (API surface), standard library only (ADR-0001).
 | `allocation.py` | Media/Backup/Unallocated budget model (pure math) | `validate_allocation`, `build_summary` |
 | `thresholds.py` | Capacity/inode threshold policy engine (pure function) | `evaluate_thresholds` |
 | `mount_guard.py` | Mount-safety guard + write-guard | `verify_expected_volume`, `WriteGuard` |
+| `dependencies.py` *(SPR2-A2-01)* | Dependency registry (§7.9) on its OWN dedicated SQLite DB | `DependencyRegistry`, `DependencyRecord` |
+| `eject.py` *(SPR2-A2-01)* | Safe-eject coordinator: request → scan → classify → decide → authorize | `EjectCoordinator`, `EjectAuthorization` |
+| `migration.py` *(SPR2-A2-01)* | Migration preflight: capacity/identity/plan + approval-token source deletion | `MigrationPreflight`, `MigrationPlan`, `SourceDeletionAction` |
 
 **Safety invariants enforced by design:**
 
 1. `/dev/sdX` is never an identity. Device names exist only as runtime hints
    (`device_hint`, `device_path`) for operator display.
 2. No destructive helper exists in this package. `LinuxCommandRunner` enforces a
-   read-only allowlist (`lsblk`, `blkid`, `findmnt`); anything else — including
-   every mutating tool — is rejected before a process is spawned.
+   read-only allowlist (`lsblk`, `blkid`, `findmnt`, `lsof`); anything else —
+   including every mutating tool — is rejected before a process is spawned.
 3. Every guard decision fails closed: absent mount, unknown identity, identity
    mismatch, or unusable probe ⇒ **refuse the write**. There is no fallback to
    the root filesystem, ever (ARCHITECTURE §11.2).
@@ -43,6 +50,17 @@ Stack: Python ≥ 3.11 (API surface), standard library only (ADR-0001).
    mounted at `/`), and refuses **any volume whose mount state could not be
    observed** (e.g. the `blkid` fallback — such a volume cannot be proven NOT
    to be the root filesystem; review finding F3).
+6. *(SPR2-A2-01)* The dependency registry uses its OWN dedicated SQLite file
+   (own schema stamp `dependency-schema` v1) — the volume-registry DB's v1
+   schema is never migrated (SPR1-A2-01 finding N2 dedicated-DB rule, set by
+   A0).
+7. *(SPR2-A2-01)* Eject fails closed: a dependency whose status is `unknown`
+   BLOCKS eject, and an eject that cannot be fully verified (probe
+   unavailable, unresolved dependency, wrong volume state) never authorizes.
+8. *(SPR2-A2-01)* The coordinator and preflight are decision-only: the unmount
+   authorization and the source-deletion action are DATA objects. No unmount,
+   flush, copy or delete capability ships in this package — execution belongs
+   to future, separately gated host services (R3 remains human-only).
 
 ---
 
@@ -373,16 +391,282 @@ Guarantees:
 
 ---
 
-## 8. Adapter contract
+## 8. Dependency registry (SPR2-A2-01, ARCHITECTURE §7.9)
+
+`storage/dependencies.py` tracks **what depends on a volume** so safe eject can
+block removal while dependencies are active or unverifiable.
+
+### Dedicated database (A0 decision)
+
+The dependency registry uses its **own SQLite database file** with its own
+schema stamp (`dependency-schema` v1, table `schema_version` + initialization
+audit event) and cross-references volumes by `volume_key`. It NEVER opens or
+migrates the volume-registry database (v1 schema frozen; SPR1-A2-01 finding N2
+dedicated-DB rule). Rationale: the two stores have independent lifecycles, and
+the frozen volume-registry v1 schema must not grow dependency rows. The
+`volume_key` cross-reference has no SQL foreign key (cross-database), so
+integrity is enforced at the coordinator boundary — `EjectCoordinator` verifies
+the key against the `StorageRegistry` before any scan.
+
+The open contract mirrors the volume registry: foreign tables, foreign shapes,
+foreign versions and unreadable files are refused with **zero writes**
+(`DependencySchemaError`; recovery DDL is atomic inside one transaction).
+
+```sql
+CREATE TABLE schema_version (
+    version    INTEGER NOT NULL PRIMARY KEY CHECK (version = 1),
+    applied_at TEXT    NOT NULL
+);
+
+CREATE TABLE dependencies (
+    id               INTEGER PRIMARY KEY,
+    volume_key       TEXT    NOT NULL,
+    category         TEXT    NOT NULL CHECK (category IN (
+                         'active_read','active_write','stored_content',
+                         'application_data','service_reference',
+                         'system_reference')),
+    owner            TEXT    NOT NULL,
+    path             TEXT,
+    status           TEXT    NOT NULL CHECK (status IN ('ok','stale','unknown')),
+    last_seen        TEXT    NOT NULL,
+    resolution_action TEXT,
+    resolved_at      TEXT,
+    created_at       TEXT    NOT NULL,
+    updated_at       TEXT    NOT NULL
+);
+-- natural key (NULL path deduped via COALESCE):
+CREATE UNIQUE INDEX idx_dependencies_natural
+    ON dependencies(volume_key, category, owner, COALESCE(path, ''));
+
+CREATE TABLE audit_events (   -- same style as the volume registry
+    id INTEGER PRIMARY KEY, occurred_at TEXT NOT NULL, actor TEXT NOT NULL,
+    category TEXT NOT NULL, volume_key TEXT, event TEXT NOT NULL,
+    details TEXT NOT NULL   -- JSON
+);
+```
+
+### `DependencyRecord` (immutable, JSON-serializable via `to_dict()`)
+
+Exactly the §7.9 fields: `category` (the six categories — and nothing else:
+`active_read`, `active_write`, `stored_content`, `application_data`,
+`service_reference`, `system_reference`), `owner` (user/service/job/container),
+`volume_key`, `path` (absolute POSIX path on the volume, or None for
+whole-volume; `..` rejected, fail closed), `status` (`ok` / `stale` /
+`unknown`), `last_seen` (tz-aware ISO-8601), `resolution_action` (machine-
+readable token, e.g. `stop`, `migrate`, `reconfigure`, or None), plus
+`resolved_at` and registry bookkeeping (`dependency_id`, `created_at`,
+`updated_at`).
+
+### API and semantics
+
+```python
+from storage.dependencies import DependencyRegistry, DependencyRecord
+
+deps = DependencyRegistry("path/to/dependencies.sqlite3")   # dedicated DB
+
+record, created = deps.add(record, actor="scanner")   # upsert on natural key
+deps.resolve(record.dependency_id, actor="admin")     # admin did the action
+deps.expire(volume_key, cutoff_iso, actor="scanner")  # ok → stale before cutoff
+deps.remove(record.dependency_id, actor="admin")      # bookkeeping row only
+deps.list_by_volume(volume_key, include_resolved=True)
+deps.find(volume_key, category, owner, path=None)
+deps.events(volume_key=None, category=None, limit=100)
+```
+
+* `add()` is "observed now": a re-observation refreshes status/`last_seen`
+  (keeping the recorded resolution action when the new record carries none)
+  and **voids any prior resolution** — if a dependency is seen again, it is
+  back. Audit: `dependency_added` / `dependency_seen_again`.
+* `resolve()` sets `resolved_at` and is audited. Fail-closed rule: a
+  dependency with status `unknown` can NOT be resolved — the eject gate stays
+  blocked until a capable probe verifies it or the entry is removed
+  explicitly. Resolving an already-resolved dependency is a no-op.
+* `expire()` transitions unresolved `ok` rows last seen strictly before the
+  cutoff to `stale` (one bulk audit event). It NEVER downgrades `unknown`
+  rows (staleness never washes out "cannot verify") and skips unparseable
+  stamps rather than guessing.
+* `remove()` deletes a bookkeeping row and audits a full snapshot — it is
+  registry housekeeping for a dependency that no longer exists, never a
+  data-deletion capability.
+* `actor` is required and validated for every mutating call (audit
+  attribution).
+
+---
+
+## 9. Safe eject coordinator (SPR2-A2-01, ARCHITECTURE §7.8)
+
+`storage/eject.py` drives the eject state machine **up to the authorization
+boundary**. It is decision-only: besides injected read-only probes it issues
+no commands and performs no filesystem operations — the unmount itself stays
+with a future Pi-gated host service.
+
+### State machine mapping
+
+| §7.8 step | Coordinator method | Effect |
+|---|---|---|
+| 1-2 request + Eject Pending | `request_eject(volume_key, actor)` | Volume → `eject_pending` via the registry transition (idempotent); new jobs must refuse `eject_pending` targets. Audited via the registry lifecycle event. |
+| 3-4 dependency scan + report | `scan(volume_key, actor)` → `EjectScanReport` | Reads the DependencyRegistry + runs injected probes; classifies every dependency. |
+| 5 admin resolves | caller acts, then `DependencyRegistry.resolve(...)` | Resolution actions are listed on each finding. |
+| 6 final scan + decision | `decide(volume_key, scan)` → `EjectDecision`; `authorize(volume_key, actor)` | Final scan inside `authorize`. |
+| 7-10 flush/sync/unmount/confirm | **not here** | `EjectAuthorization.required_host_steps` tells the executing service what to do. |
+
+Other paths: `cancel_eject()` (`eject_pending` → `registered`). Refusals raise
+`EjectRefused` carrying an `EjectDecision` whose `reasons` are machine-readable
+`EjectReason` objects (`code` ∈ `volume_unknown`, `state_not_permitted`,
+`blocker_present`, `resolvable_unresolved`, `unknown_dependency`,
+`probe_unavailable`); non-blocking advisories are `warnings` (code
+`stale_dependency`). Refusals and authorizations are audited in the volume
+registry (`audit_events` category `eject`: `eject_authorized`,
+`eject_refused`); per-scan polling is deliberately not audited.
+
+### Classification (fail closed)
+
+| Dependency state | Classification | Blocks? |
+|---|---|---|
+| `resolved_at` set | `RESOLVED` | no |
+| `status == "unknown"` | `UNKNOWN` | **yes** (fail closed) |
+| `status == "ok"`, resolution action recorded | `RESOLVABLE(action)` | yes (until resolved) |
+| `status == "ok"`, no action recorded | `BLOCKER` | yes |
+| `status == "stale"`, `active_read`/`active_write` | `BLOCKER` | **yes** — activity that went quiet without resolution/removal is unaccounted |
+| `status == "stale"`, other categories | `WARN` | no (advisory) |
+
+Authorization requires **zero blockers AND zero unknowns AND zero unresolved
+resolvables AND no probe failures AND volume state `eject_pending`** — all
+conditions, not merely some ("only if" in the brief is read as the necessary
+set; the resolvable→resolved→authorized happy path requires unresolved
+resolvables to block).
+
+### `EjectAuthorization` — data only, token-guarded
+
+`authorize()` performs the final scan and, only on success, mints an
+`EjectAuthorization` — a frozen dataclass carrying the volume key, actor,
+timestamp, the authorizing decision, the final scan, `note`, and
+`required_host_steps = (flush_pending_writes, sync_filesystem,
+verify_no_open_files, unmount, confirm_safe_to_remove)`. Construction is
+guarded by a module-private token (mirroring the backup package's
+`PruneAction` pattern): a forged token raises `EjectError`. The object is the
+ONLY artifact a future host service may hand to the actual unmount; `to_dict()`
+never includes the token. **This package contains no unmount capability.**
+
+### Open-file probes (allowlist extension)
+
+```python
+from storage.adapter import LinuxCommandRunner
+from storage.eject import EjectCoordinator, LinuxOpenFileProbe
+
+coordinator = EjectCoordinator(
+    StorageRegistry("volumes.sqlite3"),
+    DependencyRegistry("dependencies.sqlite3"),
+    probes=[LinuxOpenFileProbe(LinuxCommandRunner())],   # Linux only
+)
+```
+
+* `lsof` was added to the adapter allowlist (§11) as a **read-only probe** —
+  the only allowlist change in this task. No mutating tool was added.
+* **Linux-only, documented degradation:** off-Linux (or missing binary), the
+  runner raises `CommandUnavailable`; `LinuxOpenFileProbe` wraps it as
+  `OpenFileProbeError`; the coordinator records a `ProbeFailure` (unknown
+  open-file status) which **fail-closed BLOCKS eject**. The same degradation
+  applies to unexpected `lsof` exit codes (only 0 and 1 — its normal
+  "no open files" status — are accepted) and unparseable output.
+* FD-mode mapping (conservative): `w`/`u` → `active_write`; `r` →
+  `active_read`; unknown mode, plain numbers and special handles (`cwd`,
+  `txt`, `mem`) → `active_write` (an open handle that cannot be proven
+  read-only is treated as a potential writer).
+* Probe findings are ephemeral scan input (`dependency_id=None`), never
+  written as registry rows — the registry holds durable, known dependencies
+  (services, jobs, libraries); probes catch live activity.
+
+---
+
+## 10. Migration preflight (SPR2-A2-01, ARCHITECTURE §7.10)
+
+`storage/migration.py` proves capacity and identity BEFORE any byte moves. It
+performs **no filesystem I/O**: the item manifest is caller-supplied data
+(from the future §7.7 file-inventory task or an admin selection), like the
+backup package's `PruneCandidate`.
+
+### Preflight + plan
+
+```python
+from storage.migration import MigrationPreflight, MigrationItem
+
+preflight = MigrationPreflight(registry)   # the StorageRegistry
+plan = preflight.plan(
+    source_key="fs:...", target_key="fs:...",
+    items=(MigrationItem(rel_path="movies/x.mkv", size_bytes=12_345,
+                         critical=True, checksum="sha256:..."),),
+    actor="admin", reserve_bytes=1_000_000_000,
+    require_checksums_for_critical=True,   # default (fail closed)
+)
+```
+
+* **Identity checks:** both volumes registered, stable keys distinct
+  (`same_volume` otherwise), both in state `registered`
+  (`source_state_not_permitted` / `target_state_not_permitted` otherwise).
+* **Capacity check (allocation-math reuse):** the target's authoritative
+  `AllocationSummary` provides `unallocated = capacity − registry reserve −
+  budgets`; the plan must satisfy `Σ item sizes + reserve_bytes ≤
+  unallocated` (inclusive at the boundary). Unknown target capacity refuses
+  (`unknown_target_capacity`). The plan's own extra `reserve_bytes` is
+  operational headroom on top.
+* **Plan object:** frozen `MigrationPlan` — ordered copy list (caller order
+  preserved), verified `item_count`/`total_bytes`, `VerificationPolicy`
+  (count+size structurally always on; `checksum_critical` per flag),
+  attribution, `source_deletion=None`. Rejections raise
+  `MigrationPreflightError` with machine-readable `reason` codes:
+  `empty_selection`, `duplicate_item`, `invalid_item`, `invalid_reserve`,
+  `invalid_source`/`invalid_target`, `unknown_source_volume`,
+  `unknown_target_volume`, `same_volume`, `source_state_not_permitted`,
+  `target_state_not_permitted`, `unknown_target_capacity`,
+  `insufficient_capacity`, `missing_checksum`, `invalid_verification`,
+  `invalid_plan`. Plan creation is audited (`migration_plan_created`).
+* Duplicate `rel_path`s are refused; paths must be canonical relative POSIX
+  paths (no leading `/`, no `..`, no backslash — same rules as the backup
+  rel-path guard).
+
+### Source deletion — never without an explicit approval token
+
+§7.10 step 8 (delete source only after explicit approval AND successful
+verification) is encoded structurally:
+
+* `plan()` NEVER produces a deletion; `source_deletion` starts `None`.
+* `approve_source_deletion(plan, approved_by=..., approved_at=..., reason=...)`
+  is the ONLY way a `SourceDeletionAction` can exist. It demands approval
+  attribution (non-empty `approved_by`, tz-aware `approved_at`), refuses
+  unless the plan's verification policy includes checksum verification for
+  critical items (`checksum_verification_required`), **re-verifies the plan
+  against the CURRENT registry state** (volumes still registered/distinct/
+  `registered`, capacity still sufficient — a stale plan never earns
+  approval), and allows one approval per plan (`already_approved`). Audited:
+  `migration_source_deletion_approved`.
+* `SourceDeletionAction` is guarded by a module-private token (mirror of the
+  backup `PruneAction` pattern): direct construction with a forged token
+  raises `SourceDeletionNotAllowed`. The action is DATA ONLY —
+  `to_dict()` carries attribution and plan identity, never the token.
+  **No deletion executor exists in this package**; executing the action
+  remains an owner-gated R3 step (AGENT_SYSTEM §2 rule 3) for a future
+  migration service, after its own successful verification.
+
+---
+
+## 11. Adapter contract
 
 ```python
 class CommandRunner(ABC):
     def run(self, argv: Sequence[str], *, timeout_s: float = 10.0) -> CommandResult: ...
 ```
 
-* `LinuxCommandRunner` allowlist: `lsblk`, `blkid`, `findmnt` — bare names only
-  (absolute paths rejected). All other binaries (including every mutating tool)
-  raise `CommandNotAllowed` before any process is spawned.
+* `LinuxCommandRunner` allowlist: `lsblk`, `blkid`, `findmnt`, `lsof` — bare
+  names only (absolute paths rejected). All other binaries (including every
+  mutating tool) raise `CommandNotAllowed` before any process is spawned.
+* **SPR2-A2-01 allowlist extension (security-relevant, tested):** `lsof` was
+  added as the one read-only open-file probe needed by the eject dependency
+  scan (§9). `lsof` is Linux-only; off-Linux or a missing binary surfaces as
+  `CommandUnavailable`, which degrades the probe to unknown status and
+  fail-closed BLOCKS eject (§9) — it can never widen what the package may
+  change. No mutating tool was added; `umount`, `eject`, `mkfs`, `dd`, …
+  remain rejected (allowlist tests pin the exact set).
 * Missing binaries/platforms raise `CommandUnavailable`; timeouts raise
   `CommandFailed`. Callers treat every non-`CommandResult` outcome as
   "cannot verify" and fail closed.
@@ -391,33 +675,42 @@ class CommandRunner(ABC):
 
 ---
 
-## 9. Tests
+## 12. Tests
 
 ```bash
 # from the repository root
 python -m unittest discover -s tests/storage -v
 ```
 
-* 183 unit tests, fixtures only (string fixtures shaped like real `lsblk`/`blkid`/
-  `findmnt` output; no real devices, no real disks). Includes the SPR1-A2-02
+* 302 unit tests, fixtures only (string fixtures shaped like real `lsblk`/`blkid`/
+  `findmnt`/`lsof` output; no real devices, no real disks). Includes the SPR1-A2-02
   regression tests for review findings F1–F7 (class `RemediationRegressions` and
-  the F7/F3 parser tests) and the SPR1-A2-03 regression tests for re-review
-  findings N1/N2 (class `ReReviewRegressions`).
-* Registry test databases are created under `tmp/spr1-a2-01-tests/` (gitignored,
+  the F7/F3 parser tests), the SPR1-A2-03 regression tests for re-review
+  findings N1/N2 (class `ReReviewRegressions`), and the SPR2-A2-01 suites
+  (`test_dependencies.py`, `test_eject.py`, `test_migration.py`, plus the lsof
+  allowlist tests in `test_adapter.py`).
+* Test databases (volume registry + dependency registry) are created under
+  `tmp/spr1-a2-01-tests/` and `tmp/spr2-a2-01-tests/` (gitignored,
   `*.sqlite3`/`*.db` excluded) or the OS temp dir, and are deleted in `tearDown`
   (explicitly closed connections; a cleanup failure raises rather than being
   silently swallowed — finding F4).
 * Suite must pass under **both** dev runtimes (system Python 3.14.6 and the DSH
   bundled Python 3.12.14). API surface is ≤ 3.11 per ADR-0001 (the Pi's expected
   3.13 interpreter is unverified — SPR0 finding §8.3).
-* Real-device behavior (mount, USB disconnect, boot with/without drive) is
-  **target validation, pending** — Pi-gated, never substituted by dev-host results.
+* Real-device behavior (mount, USB disconnect, boot with/without drive, the
+  actual unmount) is **target validation, pending** — Pi-gated, never
+  substituted by dev-host results.
 
-## 10. Out of scope for this task (explicitly)
+## 13. Out of scope for this task (explicitly)
 
-* No format/partition/erase/force-eject helpers (R3 is human-only; none implemented).
+* No format/partition/erase helpers; **no umount/eject execution, no flush, no
+  copy, no source deletion** — the coordinator and preflight return DATA
+  objects (`EjectAuthorization`, `SourceDeletionAction`) that future, separately
+  gated host services execute (R3 remains human-only; none implemented here).
 * No HTTP API, no UI, no mount orchestration (Phase 5/6 tasks consume these contracts).
-* No filesystem-level quota enforcement; no file-to-drive inventory indexer
-  (§7.6/§7.7 — later tasks; the registry and identity contracts here are their inputs).
-* No dependency registry entries (§7.9 schema is a later serialized task; the audit
-  event store here already records lifecycle/allocation history).
+* No filesystem-level quota enforcement; no file-to-drive inventory indexer and
+  no live migration/copy engine (§7.6/§7.7/§7.10 execution — later tasks; the
+  preflight plan and the manifest contract here are their inputs).
+* No volume-registry schema change: the dependency registry lives in its own
+  dedicated database (`dependency-schema` v1), and the volume-registry v1
+  schema stays frozen (SPR1-A2-01 N2 rule).

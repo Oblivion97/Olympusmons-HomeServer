@@ -1,4 +1,4 @@
-"""Olympus Mons storage foundation (SPR1-A2-01).
+"""Olympus Mons storage foundation (SPR1-A2-01; extended by SPR2-A2-01).
 
 Public contracts published here and consumed later by A4 (media), A5 (backup)
 and the Phase 5 admin API are documented in ``storage/README.md``.
@@ -14,6 +14,13 @@ Safety invariants enforced by this package (ARCHITECTURE §7, §11.2, §20):
   is absent, the observed identity is unknown, or the identity mismatches,
   writes are refused — the code never silently falls back to the root
   filesystem.
+* The dependency registry (§7.9) runs on its OWN dedicated SQLite database
+  (``dependency-schema`` v1); the volume-registry v1 schema is never migrated.
+* Safe eject (§7.8) and migration preflight (§7.10) are decision-only and fail
+  closed: unknown dependency status BLOCKS eject, and the unmount authorization
+  / source-deletion action are DATA objects (token-guarded) that future
+  Pi-gated host services execute — no unmount, copy or delete capability ships
+  in this package.
 """
 
 from __future__ import annotations
@@ -35,6 +42,17 @@ from .allocation import (
     compute_unallocated,
     validate_allocation,
 )
+from .dependencies import (
+    DEPENDENCIES_SCHEMA_VERSION,
+    DEPENDENCY_CATEGORIES,
+    DEPENDENCY_SCHEMA_STAMP,
+    DEPENDENCY_STATUSES,
+    DependencyError,
+    DependencyRecord,
+    DependencyRegistry,
+    DependencySchemaError,
+    UnknownDependency,
+)
 from .discovery import (
     DiscoveredDevice,
     DiscoveredPartition,
@@ -46,7 +64,32 @@ from .discovery import (
     classify_scan,
     discover_volumes,
 )
+from .eject import (
+    Classification,
+    ClassifiedDependency,
+    EjectAuthorization,
+    EjectCoordinator,
+    EjectDecision,
+    EjectError,
+    EjectRefused,
+    EjectReason,
+    EjectScanReport,
+    LinuxOpenFileProbe,
+    OpenFileProbe,
+    OpenFileProbeError,
+    ProbeFailure,
+    classify_dependency,
+)
 from .identity import VolumeIdentity
+from .migration import (
+    MigrationItem,
+    MigrationPlan,
+    MigrationPreflight,
+    MigrationPreflightError,
+    SourceDeletionAction,
+    SourceDeletionNotAllowed,
+    VerificationPolicy,
+)
 from .mount_guard import (
     IdentityMismatchError,
     IdentityUnknownError,
@@ -78,7 +121,7 @@ from .thresholds import (
     evaluate_thresholds,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
@@ -97,6 +140,16 @@ __all__ = [
     "DOMAIN_MEDIA",
     "compute_unallocated",
     "validate_allocation",
+    # dependencies (SPR2-A2-01)
+    "DEPENDENCIES_SCHEMA_VERSION",
+    "DEPENDENCY_CATEGORIES",
+    "DEPENDENCY_SCHEMA_STAMP",
+    "DEPENDENCY_STATUSES",
+    "DependencyError",
+    "DependencyRecord",
+    "DependencyRegistry",
+    "DependencySchemaError",
+    "UnknownDependency",
     # discovery
     "DiscoveredDevice",
     "DiscoveredPartition",
@@ -107,8 +160,31 @@ __all__ = [
     "VolumeClass",
     "classify_scan",
     "discover_volumes",
+    # eject (SPR2-A2-01)
+    "Classification",
+    "ClassifiedDependency",
+    "EjectAuthorization",
+    "EjectCoordinator",
+    "EjectDecision",
+    "EjectError",
+    "EjectRefused",
+    "EjectReason",
+    "EjectScanReport",
+    "LinuxOpenFileProbe",
+    "OpenFileProbe",
+    "OpenFileProbeError",
+    "ProbeFailure",
+    "classify_dependency",
     # identity
     "VolumeIdentity",
+    # migration (SPR2-A2-01)
+    "MigrationItem",
+    "MigrationPlan",
+    "MigrationPreflight",
+    "MigrationPreflightError",
+    "SourceDeletionAction",
+    "SourceDeletionNotAllowed",
+    "VerificationPolicy",
     # mount guard
     "IdentityMismatchError",
     "IdentityUnknownError",
