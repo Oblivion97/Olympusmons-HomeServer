@@ -75,6 +75,16 @@ class TestDenyByDefault(unittest.TestCase):
         self.assertFalse(is_allowed(42, "media", "stream"))
         self.assertFalse(is_allowed(3.14, "media", "stream"))
 
+    def test_comma_joined_role_string_is_one_unknown_entry(self):
+        # L-3 (review SPR1-A8-05): a comma-joined string is ONE role input,
+        # not a list of roles — it matches no role and denies.  Callers must
+        # pass a list/set/tuple of separate role values.
+        joined = "media_administrator, backup_administrator"
+        self.assertFalse(is_allowed(joined, "media", "stream"))
+        known, unknown = split_roles(joined)
+        self.assertEqual(known, frozenset())
+        self.assertEqual(unknown, frozenset({joined}))
+
     def test_unknown_role_never_poisons_known_roles(self):
         # Unknown entries contribute nothing; known ones still evaluate.
         # (Configuration mistakes are surfaced via split_roles, not silence.)
