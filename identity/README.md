@@ -42,6 +42,10 @@ is_allowed(roles, domain, capability) -> bool
 * `roles` — a `Role` enum value, a role id string (`"media_administrator"`), a verbatim §6
   display name string (`"Media Administrator"`, case-sensitive), or any iterable mixing these.
   Duplicates are harmless.  `None`/empty deny.
+  **Warning (L-3, review SPR1-A8-05):** a comma-joined string such as
+  `"media_administrator, backup_administrator"` is **one** role input, not a list of roles — it
+  matches no role, denies, and `split_roles` reports the whole string as a single unknown entry.
+  Always pass a list/set/tuple of separate role values; never join roles into one string.
 * `domain` — `Domain.MEDIA`/`Domain.BACKUP` or their exact lowercase strings `"media"`/`"backup"`.
 * `capability` — a capability identifier string (§ 4 below).
 
@@ -125,6 +129,12 @@ consent to browse personal files."*  Brief SPR1-A3-01 criterion 4 binds this enc
 7. **Purity.**  Evaluation performs no I/O, reads no clock, generates no identifiers, and never
    mutates its inputs; identical inputs always produce identical results.  This makes the core
    trivially unit-testable and lets the auth service cache decisions safely.
+8. **Grants input totality (M-1, review SPR1-A8-05).**  In
+   `is_allowed_with_explicit_grants` and `grant_allows`, evaluation never raises for any input
+   shape: a `grants` entry that is not a `BackupAccessGrant` (e.g. a deserialized JSON row) is
+   ignored — deny-contributing, exactly like an unknown role entry — and a non-iterable
+   `grants` argument denies.  `is_well_formed_grant` likewise denies type-foreign input instead
+   of raising.
 
 ## 6. Explicit auditable grants (cross-user backup access)
 
@@ -140,14 +150,19 @@ decision:
 | `issued_by` | Administrator identity for audit attribution |
 | `issued_at` | Opaque ISO-8601 creation timestamp (data only — see Q4) |
 | `reason` | Human-readable justification for the audit trail |
-| `revoked` | Revocation flag; a revoked grant allows nothing |
+| `revoked` | Revocation flag.  Revocation is record state, not malformedness (L-1, review SPR1-A8-05): a revoked grant remains well formed (`is_well_formed_grant`) but is inert — it allows nothing |
 
 Semantics: a grant matches **exactly** (subject, owner, capability), never applies to the
-owner's own data, never reaches outside the backup domain, and is denied when revoked or
-malformed (`is_well_formed_grant` for write-time validation).  The combined evaluator
+owner's own data, never reaches outside the backup domain, and is denied when revoked,
+malformed, or non-matching.  `is_well_formed_grant` is the write-time structural check: it
+**accepts** revoked grants (so a revocation update stays a storable, well-formed record) and
+rejects malformed records, type-foreign input included — failing closed either way.  The
+combined evaluator
 `is_allowed_with_explicit_grants(roles, grants, domain=…, capability=…, subject_user=…,
 data_owner_user=…)` returns role-derived **or** grant-derived allow, everything else deny — it
 is the entry point the auth service should use wherever cross-user backup access is in play.
+Like `is_allowed`, it is total: type-foreign `grants` entries are ignored, a non-iterable
+`grants` argument denies, and no input shape raises (§ 5, item 8).
 
 **Out of scope here (Phase 5 / auth service):** issuing, storing and listing grants; writing
 the audit-log records ("logged and auditable" per §6); enforcing validity windows (Q4); and
