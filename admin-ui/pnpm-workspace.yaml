@@ -1,0 +1,22 @@
+# pnpm settings for admin-ui (pnpm ≥ 11 moved settings out of package.json;
+# allowBuilds replaced onlyBuiltDependencies in v11).
+#
+# vite → rolldown-vite: REQUIRED in the DSH development sandbox. Plain Vite 6/7
+# runs esbuild as a spawned child process with piped stdio, and this sandbox
+# forbids Node→child pipes (child_process spawn with stdio 'pipe' fails with
+# EPERM — a documented boundary of the environment; worker_threads and
+# stdio 'ignore'/'inherit' are allowed). rolldown-vite performs all transforms
+# in-process via native NAPI modules (oxc/rolldown), so no child service is
+# needed. It is a drop-in Vite 7 replacement (same CLI, same config surface).
+#
+# esbuild's postinstall is explicitly DENIED: esbuild is not part of the
+# resolved graph under rolldown-vite, its postinstall is only a startup-time
+# optimization, and the DSH sandbox forbids the child-process spawn it would
+# perform (EPERM). No dependency build scripts are approved for this package.
+allowBuilds:
+  esbuild: false
+
+nodeLinker: hoisted
+
+overrides:
+  vite: npm:rolldown-vite@^7
