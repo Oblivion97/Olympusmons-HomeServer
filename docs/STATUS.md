@@ -19,7 +19,9 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | Agent | Task | Worktree | Branch | Expected deliverable (per brief) |
 |---|---|---|---|---|
 | a9-test | SPR1-A9-01 | `.worktrees/a9` | `task/SPR1-A9-01` | Evidence convention — **INTEGRATED into `main` (`dd3707f`); worktree idle** |
-| a3-identity | SPR1-A3-01 → SPR1-A3-02 | `.worktrees/a3` | `task/SPR1-A3-01` → `task/SPR1-A3-02` | Identity core — **INTEGRATED (`ff4c159`); M-1/L fix task dispatched on `task/SPR1-A3-02`** |
+| a3-identity | SPR1-A3-01 → SPR1-A3-02 | `.worktrees/a3` | `task/SPR1-A3-02` | Identity core + fixes — **BOTH INTEGRATED (`ff4c159`, `6dfc538`); worktree idle** |
+| a4-media | SPR1-A4-01 | `.worktrees/a4` | `task/SPR1-A4-01` | Media Compose authoring — **implementation running** |
+| a5-backup | SPR1-A5-01 | `.worktrees/a5` | `task/SPR1-A5-01` | Backup Compose + policy — **implementation running** |
 | a1-scout | SPR1-A1-02 | main worktree (report-only, no branch) | — | ARM64 image survey — **COMPLETE; report committed by A0; worktree idle** |
 | a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | Admission policy — **INTEGRATED into `main` (`7ce5b7e`); worktree idle** |
 
@@ -67,12 +69,11 @@ deployment phase** — recorded, never assumed during development. See
 | SPR1-A2-03 | A2 | [agents/briefs/SPR1-A2-03.md](../agents/briefs/SPR1-A2-03.md) | **Integrated** — merged `a68b361`, tagged `v0.1-m2-storage`; post-merge 183/183 both runtimes |
 | SPR1-A9-01 | A9 | [agents/briefs/SPR1-A9-01.md](../agents/briefs/SPR1-A9-01.md) | **Integrated** — merged `dd3707f` into `main`; post-merge 183/183 both runtimes; 4 Low doc-polish follow-ups optional |
 | SPR1-A8-04 | A8 | [agents/briefs/SPR1-A8-04.md](../agents/briefs/SPR1-A8-04.md) | **Completed — APPROVE** (0 Critical/High/Medium, 4 Low doc-polish; runtime-vs-PATH distinction + Pi-honesty verified by fresh execution); report: [docs/reviews/SPR1-A8-04.md](reviews/SPR1-A8-04.md) |
-| SPR1-A8-04 | A8 | [agents/briefs/SPR1-A8-04.md](../agents/briefs/SPR1-A8-04.md) | In progress — review of SPR1-A9-01 (fresh instance, in `.worktrees/a9`) |
 | SPR1-A3-01 | A3 | [agents/briefs/SPR1-A3-01.md](../agents/briefs/SPR1-A3-01.md) | **Integrated** — merged `ff4c159` into `main`; post-merge 92/92 identity (both runtimes) + storage/monitoring regressions green; Q1–Q5 confirmed by review |
-| SPR1-A3-02 | A3 | [agents/briefs/SPR1-A3-02.md](../agents/briefs/SPR1-A3-02.md) | **Implementation complete — PASS** (99/99 identity both runtimes; red evidence per fix; storage 183 + monitoring 125 unaffected) on `task/SPR1-A3-02` (3 commits, 5 files, +202/−20); awaiting re-review |
-| SPR1-A4-01 | A4 | [agents/briefs/SPR1-A4-01.md](../agents/briefs/SPR1-A4-01.md) | Briefed — media Compose authoring (launches when a worktree frees; authoring-only, Pi-gated deployment) |
-| SPR1-A5-01 | A5 | [agents/briefs/SPR1-A5-01.md](../agents/briefs/SPR1-A5-01.md) | Briefed — backup Compose + policy model (launches when a worktree frees; authoring-only, Pi-gated deployment) |
-| SPR1-A8-07 | A8 | [agents/briefs/SPR1-A8-07.md](../agents/briefs/SPR1-A8-07.md) | In progress — re-review of SPR1-A3-02 (fresh instance, in `.worktrees/a3`) |
+| SPR1-A3-02 | A3 | [agents/briefs/SPR1-A3-02.md](../agents/briefs/SPR1-A3-02.md) | **Integrated** — merged `6dfc538`; post-merge identity 99/99 both runtimes + regressions green; tagged `v0.2-sprint1-core` |
+| SPR1-A4-01 | A4 | [agents/briefs/SPR1-A4-01.md](../agents/briefs/SPR1-A4-01.md) | In progress — media Compose authoring (worktree `.worktrees/a4`, branch `task/SPR1-A4-01`) |
+| SPR1-A5-01 | A5 | [agents/briefs/SPR1-A5-01.md](../agents/briefs/SPR1-A5-01.md) | In progress — backup Compose + policy model (worktree `.worktrees/a5`, branch `task/SPR1-A5-01`) |
+| SPR1-A8-07 | A8 | [agents/briefs/SPR1-A8-07.md](../agents/briefs/SPR1-A8-07.md) | **Completed — APPROVE** (all 4 fixes verified fixed; 14/14 hostile-probe groups both runtimes; red evidence independently reproduced; semantics unchanged); report: [docs/reviews/SPR1-A8-07.md](reviews/SPR1-A8-07.md) |
 | SPR1-A8-05 | A8 | [agents/briefs/SPR1-A8-05.md](../agents/briefs/SPR1-A8-05.md) | **Completed — APPROVE-WITH-CHANGES** (0 Critical/High; M-1 Medium grants TypeError + 3 Low; Q1–Q5 all CONFIRMED vs §6; 4,536 hostile-input probes + 64-subset sweep + mutation testing); report: [docs/reviews/SPR1-A8-05.md](reviews/SPR1-A8-05.md) |
 | SPR1-A1-02 | A1 | [agents/briefs/SPR1-A1-02.md](../agents/briefs/SPR1-A1-02.md) | **Completed — pass**; report: [docs/research/arm64-image-survey.md](research/arm64-image-survey.md). All 11 services have linux/arm64 confirmed at registry level (24 primary-source fetches); pinned-image proposal + 7 open decisions inside. A0 proposed defaults (Seerr `seerr/seerr:v3.5.2`, Caddy proxy, Beszel+Uptime-Kuma light monitoring, host-package Samba, linuxserver.io *arr images, transcoding disabled) — **pending owner confirmation** before Compose authoring. Note: `web_search` endpoint returned HTTP 401 (provider credential) — environment issue for the owner; the scout worked around it via direct fetches |
 | SPR1-A7-01 | A7 | [agents/briefs/SPR1-A7-01.md](../agents/briefs/SPR1-A7-01.md) | **Integrated** — merged `7ce5b7e` into `main`; post-merge 125/125 both runtimes + storage 183/183; LOW-1/2/4 hardening folded into the A4 media-throttling follow-up |
