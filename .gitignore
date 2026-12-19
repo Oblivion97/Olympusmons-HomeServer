@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local databases and secrets — never in Git (AGENT_SYSTEM §11)
+*.sqlite3
+*.sqlite
+*.db
+secrets/
+.env
+.env.*
+
+# Node / admin-ui
+node_modules/
+dist/
+build/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Local runtime state
+*.log
+tmp/

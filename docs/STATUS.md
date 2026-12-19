@@ -1,0 +1,48 @@
+# Olympus Mons — Status Board
+
+Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
+
+## Delivery milestone tracker (DEVELOPMENT_PLAN §17)
+
+| Milestone | Scope | Status | Evidence / notes |
+|---|---|---|---|
+| M0 | Discovery (host + drive inventory) | **BLOCKED — needs Pi access** | Dev host is a Windows machine; the Raspberry Pi 5 is not reachable from this environment. No hardware facts gathered; none claimed. |
+| M1 | Safe platform (OS, network, container baseline) | BLOCKED — needs Pi access | — |
+| M2 | Storage foundation | **IN PROGRESS (software track)** | Code + unit tests developed host-agnostically per ADR-0001; the acceptance gate itself requires the Pi. |
+| M3 | Admin foundation | pending | Starts after storage + identity contracts stabilize. |
+| M4 | Safe storage operations | pending | — |
+| M5 | Media beta | pending | Sequenced after M2–M4 (plan §16). |
+| M6 | Backup beta | pending | — |
+| M7 | Resource-aware beta | pending | — |
+| M8 | Reliability candidate | pending | — |
+| M9 | Production | pending | — |
+
+**Operating mode:** the owner instructed development to proceed per the documents. Hardware-gated
+phases (M0, M1 and every Pi acceptance gate) are recorded as pending, never assumed. See
+`docs/adr/ADR-0001-implementation-stack.md` for the software-track approach.
+
+## Active tasks
+
+| Task ID | Role | Brief | Status |
+|---|---|---|---|
+| SPR0-A1-01 | A1 | [agents/briefs/SPR0-A1-01.md](../agents/briefs/SPR0-A1-01.md) | In progress — workspace + dev-host discovery (R0) |
+| SPR1-A2-01 | A2 | [agents/briefs/SPR1-A2-01.md](../agents/briefs/SPR1-A2-01.md) | Queued — storage core after SPR0 report |
+
+## Architecture decisions
+
+| ADR | Decision | Status |
+|---|---|---|
+| [ADR-0001](adr/ADR-0001-implementation-stack.md) | Python control plane on host (systemd), stdlib-only core, unittest, TS+Vite UI, Compose for apps | Accepted by A0 — owner review requested |
+
+## Risks and blockers
+
+1. **Pi unreachable** — Phase 0/1/2 execution and every target-validation gate are pending. Owner must provide SSH/network access to the Pi or bring the workflow to it.
+2. **No Docker on dev host** — Compose artifacts will be authored and reviewed, not executed, until the Pi is available.
+3. **Unknown external-drive state** — per DEVELOPMENT_PLAN §3, no formatting/partitioning until the drive's identity and contents are confirmed (requires the Pi).
+
+## Human approvals log
+
+| Date | Request | Decision |
+|---|---|---|
+| 2026-12-20 | Proceed with development per the three planning documents (owner instruction) | Granted — "install the agent and carry out the development according to plan, architecture and documents" |
+| 2026-12-20 | ADR-0001 implementation stack | Pending owner review (non-blocking for host-agnostic library code) |
