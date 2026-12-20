@@ -115,7 +115,17 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A6-04 | A6 | [agents/briefs/SPR2-A6-04.md](../agents/briefs/SPR2-A6-04.md) | **Implementation complete — PASS** (121/121 vitest; reconciled notification shapes vs live API; ADR-0005 stubs; alerts deferred-notice removed) on `task/SPR2-A6-04` (5 commits); awaiting batched A8-10 |
 | SPR2-A8-10 | A8 | [agents/briefs/SPR2-A8-10.md](../agents/briefs/SPR2-A8-10.md) | In progress — batched review of A3-01 / A6-04 (fresh instance, main worktree) |
 | SPR2-A3-01 | A3 | [agents/briefs/SPR2-A3-01.md](../agents/briefs/SPR2-A3-01.md) | **Implementation complete — PASS** (138/138 both runtimes; session lifecycle + audited revocation; zero credential/secret material grep-proven; capability boundary documented) on `task/SPR2-A3-01` (4 commits); awaiting batched A8 review with SPR2-A6-04 |
-| SPR2-A8-09 | A8 | [agents/briefs/SPR2-A8-09.md](../agents/briefs/SPR2-A8-09.md) | **Completed — APPROVE BOTH** (34 probes incl. SHA-256 store-hash proofs; ADR-0005 consistency endorsed; 5 Low fold-backs to later polish/auth tasks); report: [docs/reviews/SPR2-A8-09.md](reviews/SPR2-A8-09.md) |
+| SPR2-A3-01 | A3 | [agents/briefs/SPR2-A3-01.md](../agents/briefs/SPR2-A3-01.md) | **Integrated** — merged `fdc5c5d` (+2,190 lines); post-merge identity 138/138 both runtimes; carried constraint: gateway must supply opaque session ids (README §8.1); future admin-API revocation exposure MUST gate behind authentication + authorization (A8-OBS-2) |
+| SPR2-A6-04 | A6 | [agents/briefs/SPR2-A6-04.md](../agents/briefs/SPR2-A6-04.md) | **Integrated** — merged `7a5ba9a` (+1,427/−238 across 14 files); post-merge admin-ui 121/121; Low doc/mock-parity items → backlog |
+| SPR2-A8-10 | A8 | [agents/briefs/SPR2-A8-10.md](../agents/briefs/SPR2-A8-10.md) | **Completed — APPROVE ALL** (55-check probe script; zero-write refusal parity byte-identical; capability model bit-identical; GET-only client; pairwise merges clean; Low doc items → backlog); report: [docs/reviews/SPR2-A8-10.md](reviews/SPR2-A8-10.md) |
+
+**AUTHORING PHASE COMPLETE (tag `v0.8-authoring-complete`).** Every work item the development plan
+can complete without the Raspberry Pi is now authored, reviewed, and integrated: 10 modules —
+storage 377, identity 138, monitoring 251, media 155, backup 237, admin-ui 121, controlplane 136,
+platform 86 = **1,530 tests** green under documented runtimes, **28 A8 review gates**, 8 tags,
+5 ADRs. REMAINING WORK IS DEPLOYMENT-PHASE ONLY (Pi-gated): Phase 0 discovery, host hardening,
+container platform, target validation of every module, benchmarks, and the R2/R3-gated runtime
+enablements (notification mutations, session-facing gateway, eject execution, recovery executor).
 
 **Sprint 2 wave 4 — COMPLETE, tagged `v0.7-phase10-groundwork`.** Platform spans 10 modules —
 storage 377, identity 99, monitoring 251, media 155, backup 237, admin-ui 105, controlplane 136,
