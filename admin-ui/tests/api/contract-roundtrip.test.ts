@@ -14,13 +14,13 @@ import { MockAdapter } from '../../api/adapters/mock';
 import {
   buildAdmissionDecisions,
   buildAdmissionPolicy,
-  buildAlerts,
   buildBackupUsers,
   buildDependencies,
   buildDependencyAuditEvents,
   buildFileInventory,
   buildIdentityCapabilities,
   buildIdentityRoles,
+  buildNotifications,
   buildRetentionPolicy,
   buildVolumeAuditEvents,
   buildVolumes,
@@ -28,7 +28,6 @@ import {
 import {
   parseAdmissionDecisionItem,
   parseAdmissionPolicy,
-  parseAlertRecord,
   parseAuditEvent,
   parseBackupAccessGrant,
   parseBackupUserStatus,
@@ -38,6 +37,8 @@ import {
   parseIdentityCapabilitiesResponse,
   parseIdentityRolesResponse,
   parseMediaServiceStatus,
+  parseNotificationListResponse,
+  parseNotificationRecord,
   parseRetentionPolicy,
   parseRoleView,
   parseThrottlingPlan,
@@ -55,6 +56,9 @@ import {
   DEPENDENCY_STATUSES,
   MEDIA_CAPABILITIES,
   MEDIA_SERVICE_NAMES,
+  NOTIFICATION_RULE_SOURCES,
+  NOTIFICATION_SEVERITIES,
+  NOTIFICATION_STATES,
   PROTECTION_ACTION_ORDER,
   ROLE_IDS,
   THRESHOLD_BEHAVIORS_BY_LEVEL,
@@ -66,6 +70,9 @@ import {
   type MediaServiceStatusView,
 } from '../../api/types';
 import { ApiProblem } from '../../api/errors';
+
+/** The package's redaction placeholder (ADR-0005; monitoring/alerts.py). */
+const REDACTED = '[redacted]';
 
 function roundTrip<T>(parse: (raw: unknown) => T, value: T): T {
   const first = parse(JSON.parse(JSON.stringify(value)));
@@ -596,7 +603,7 @@ describe('alternative-option invariant (decision.py §9.4 — LOW-2 fix)', () =>
   });
 });
 
-describe('explorer + alerts envelopes', () => {
+describe('explorer + notification envelopes', () => {
   it('round-trips file records with identity fields (§7.6)', () => {
     for (const file of buildFileInventory()) {
       const parsed = parseFileLocationRecord(JSON.parse(JSON.stringify(file)));
@@ -605,13 +612,67 @@ describe('explorer + alerts envelopes', () => {
     }
   });
 
-  it('round-trips alert records with the four severities', () => {
-    for (const alert of buildAlerts()) {
-      expect(parseAlertRecord(JSON.parse(JSON.stringify(alert)))).toEqual(alert);
+  it('round-trips notification records with the reconciled 3-member severity', () => {
+    for (const notification of buildNotifications()) {
+      const parsed = parseNotificationRecord(JSON.parse(JSON.stringify(notification)));
+      expect(parsed).toEqual(notification);
+      expect(roundTrip(parseNotificationRecord, parsed)).toEqual(notification);
     }
-    const bad = JSON.parse(JSON.stringify(buildAlerts()[0]));
-    bad.severity = 'catastrophic';
-    expect(() => parseAlertRecord(bad)).toThrow(ApiProblem);
+    const bad = JSON.parse(JSON.stringify(buildNotifications()[0]));
+    bad.severity = 'notice'; // the old 4-member UI assumption is SUPERSEDED
+    expect(() => parseNotificationRecord(bad)).toThrow(/severity/);
+    const badState = JSON.parse(JSON.stringify(buildNotifications()[0]));
+    badState.state = 'dismissed';
+    expect(() => parseNotificationRecord(badState)).toThrow(/state/);
+  });
+
+  it('pins the notification vocabularies (SPR2-A0-05 reconciled shapes)', () => {
+    expect(NOTIFICATION_SEVERITIES).toEqual(['info', 'warning', 'critical']);
+    expect(NOTIFICATION_STATES).toEqual(['active', 'acknowledged', 'resolved']);
+    expect(NOTIFICATION_RULE_SOURCES).toEqual([
+      'backup',
+      'host',
+      'media',
+      'monitoring',
+      'storage',
+    ]);
+  });
+
+  it('pins the ADR-0005 audience rule: sensitive parameters render [redacted], never raw', () => {
+    // R7-1: the API serves message = record.render(Audience.GENERAL); job
+    // identifiers and backup folder names are sensitive (monitoring/alerts.py)
+    // and must appear redacted in the fixtures — the UI renders verbatim.
+    for (const notification of buildNotifications()) {
+      if (notification.code === 'backup_job_failed' || notification.code === 'backup_stale') {
+        expect(notification.message).toContain(REDACTED);
+        expect(notification.message).not.toMatch(/job=|folder: '/i);
+      }
+    }
+    const failed = buildNotifications().find((n) => n.code === 'backup_job_failed');
+    expect(failed?.message).toBe('Backup job failed: [redacted]');
+  });
+
+  it('pins the notification list envelope (count/total/limit/offset, ADR-0005 paging)', () => {
+    const parsed = parseNotificationListResponse({
+      generated_at: '2026-12-19T18:30:00Z',
+      notifications: buildNotifications().slice(0, 2),
+      count: 2,
+      total: 8,
+      limit: 2,
+      offset: 0,
+    });
+    expect(parsed.count).toBe(2);
+    expect(parsed.total).toBe(8);
+    expect(roundTrip(parseNotificationListResponse, parsed)).toEqual(parsed);
+    expect(() =>
+      parseNotificationListResponse({
+        generated_at: 'x',
+        notifications: [],
+        count: 0,
+        limit: 10,
+        offset: 0,
+      }),
+    ).toThrow(/total/); // the honest total is mandatory
   });
 });
 
@@ -653,6 +714,93 @@ describe('mock adapter behavior (reconciled routes)', () => {
     await expect(
       adapter.request('/api/v1/volumes/fs:missing/dependencies'),
     ).rejects.toMatchObject({ code: 'unknown_volume' });
+  });
+
+  it('serves the notifications list with filters, paging and an exact total (SPR2-A0-05)', async () => {
+    const adapter = new MockAdapter();
+    const all = await adapter.request<{
+      notifications: Array<{ id: number }>;
+      count: number;
+      total: number;
+      limit: number;
+      offset: number;
+    }>('/api/v1/notifications');
+    expect(all.total).toBe(12);
+    expect(all.count).toBe(12);
+    expect(all.limit).toBe(50); // the API default
+    expect(all.offset).toBe(0);
+
+    const filtered = await adapter.request<{
+      notifications: Array<{ severity: string; source: string }>;
+      count: number;
+      total: number;
+    }>('/api/v1/notifications', { query: { severity: 'critical', source: 'backup' } });
+    expect(filtered.total).toBe(1);
+    expect(filtered.notifications[0]?.source).toBe('backup');
+
+    const stateFiltered = await adapter.request<{ total: number }>(
+      '/api/v1/notifications',
+      { query: { state: 'acknowledged' } },
+    );
+    expect(stateFiltered.total).toBe(1);
+
+    // Paging: offset slice with the exact total (the honest-total mandate).
+    const paged = await adapter.request<{ count: number; total: number; offset: number }>(
+      '/api/v1/notifications',
+      { query: { limit: '3', offset: '6' } },
+    );
+    expect(paged.total).toBe(12);
+    expect(paged.count).toBe(3);
+    expect(paged.offset).toBe(6);
+
+    // Newest-first ordering.
+    const order = await adapter.request<{ notifications: Array<{ created_at: string }> }>(
+      '/api/v1/notifications',
+      { query: { limit: '2' } },
+    );
+    const [firstItem, secondItem] = order.notifications;
+    expect(firstItem).toBeDefined();
+    expect(secondItem).toBeDefined();
+    expect(firstItem!.created_at >= secondItem!.created_at).toBe(true);
+  });
+
+  it('validates notification filters and paging exactly like the live API', async () => {
+    const adapter = new MockAdapter();
+    // In-handler checks → validation_error (400), with the live messages.
+    await expect(
+      adapter.request('/api/v1/notifications', { query: { severity: 'notice' } }),
+    ).rejects.toMatchObject({
+      code: 'validation_error',
+      message: expect.stringContaining('unknown notification severity'),
+    });
+    await expect(
+      adapter.request('/api/v1/notifications', { query: { state: 'dismissed' } }),
+    ).rejects.toMatchObject({
+      code: 'validation_error',
+      message: expect.stringContaining('unknown notification state'),
+    });
+    await expect(
+      adapter.request('/api/v1/notifications', { query: { source: '   ' } }),
+    ).rejects.toMatchObject({
+      code: 'validation_error',
+      message: expect.stringContaining('source filter must be a non-empty string'),
+    });
+    // FastAPI Query constraints → bad_request (400), "request does not match
+    // the API contract" (the same mapping the LOW-A audit-limit fix pinned).
+    for (const badLimit of ['0', '501', 'nope']) {
+      await expect(
+        adapter.request('/api/v1/notifications', { query: { limit: badLimit } }),
+      ).rejects.toMatchObject({
+        code: 'bad_request',
+        message: expect.stringContaining('request does not match the API contract'),
+      });
+    }
+    await expect(
+      adapter.request('/api/v1/notifications', { query: { offset: '-1' } }),
+    ).rejects.toMatchObject({
+      code: 'bad_request',
+      message: expect.stringContaining('request does not match the API contract'),
+    });
   });
 
   it('merges audit from BOTH registries, newest-first, with truncation', async () => {
