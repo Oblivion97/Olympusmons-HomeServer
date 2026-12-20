@@ -1,29 +1,36 @@
-# Olympus Mons — Identity & Permission Model (SPR1-A3-01)
+# Olympus Mons — Identity & Permission Model (SPR1-A3-01, SPR1-A3-02, SPR2-A3-01)
 
-Owner: **A3 Identity & Security Engineer** · Milestone: **M3 admin foundation (groundwork, software track)**
-Brief: `agents/briefs/SPR1-A3-01.md` · Architecture: `docs/OLYMPUS_MONs_ARCHITECTURE.md` §6
+Owner: **A3 Identity & Security Engineer** · Milestone: **M3 admin foundation (groundwork, software track)** ·
+Sessions: **M3/M5 auth-session groundwork** (`agents/briefs/SPR2-A3-01.md`)
+Brief: `agents/briefs/SPR1-A3-01.md` · Architecture: `docs/OLYMPUS_MONs_ARCHITECTURE.md` §6, §13.2, §14
 Stack: Python API surface ≤ 3.11, standard library only (ADR-0001), unittest, host-agnostic pure logic.
 
-> **Status:** the authorization model and its contracts are implemented and unit-tested
-> host-agnostically (92 tests, green under both dev runtimes 3.14.6 and 3.12.14).  No claim in
-> this README depends on hardware; deployment-phase validation is a separate gate.
+> **Status:** the authorization model, its contracts and the session/revocation substrate are
+> implemented and unit-tested host-agnostically (138 tests, green under both dev runtimes 3.14.6
+> and 3.12.14).  No claim in this README depends on hardware; deployment-phase validation is a
+> separate gate.
 
 ---
 
 ## 1. Scope — what this package is, and is not
 
-This package is the platform's **pure authorization core**: the six roles of ARCHITECTURE §6,
-the per-domain capability matrices, the `is_allowed` evaluation contract, and the explicit
-auditable grant concept for cross-user backup access.
+This package is the platform's **authorization core**: the six roles of ARCHITECTURE §6, the
+per-domain capability matrices, the `is_allowed` evaluation contract, the explicit auditable
+grant concept for cross-user backup access, and — since SPR2-A3-01 — the §6 session/device
+lifecycle substrate (§ 8 below).
 
-It deliberately contains **no authentication, no sessions, no credential or secret handling,
-no password logic, no rate limiting, no audit-log storage and no user database**.  Anything
-secret-shaped is out of scope by the brief (risk class R1).  The future auth service owns
-identity resolution (which roles a real person currently holds), session handling, MFA, and the
-audit trail; it calls into this package for the actual "may X do Y?" decision.
+It deliberately contains **no authentication logic** (no login flows, no credential
+verification), **no credential or secret handling, no password logic, no token or session-id
+generation, no hashing of anything, no rate limiting and no user database**.  Anything
+secret-shaped is out of scope (risk class R1).  The future gateway/auth service (R2, Pi-gated)
+owns identity resolution (which roles a real person currently holds), login flows, MFA, and the
+audit trail's ownership; it calls into this package for the actual "may X do Y?" decision and
+for session lifecycle bookkeeping.  The authorization *decisions* stay pure functions; the
+session store is the lifecycle substrate with a dedicated SQLite database (established store
+pattern, § 8).
 
 The shared authorization core is a **serialized surface** (AGENT_SYSTEM §6): one A3 task at a
-time.  Changes to the matrices or evaluation semantics must go through A3.
+time.  Changes to the matrices, evaluation semantics or the session contract must go through A3.
 
 ## 2. Published contract
 
@@ -32,6 +39,7 @@ time.  Changes to the matrices or evaluation semantics must go through A3.
 | `identity.model` | `Role`, `Domain`, capability constants, `ROLE_CAPABILITIES`, `CAPABILITY_CELLS` | Pure data: roles, domains, both §6 tables transcribed cell by cell |
 | `identity.authorize` | `is_allowed`, `allowed_capabilities`, `split_roles`, `coerce_domain` | Deny-by-default evaluation + introspection |
 | `identity.grants` | `BackupAccessGrant`, `grant_allows`, `is_allowed_with_explicit_grants`, `is_well_formed_grant` | Explicit, auditable, revocable cross-user backup access |
+| `identity.sessions` | `SessionRecord`, `SessionStore`, `AuditEvent`, typed errors | §6 session/device inventory and revocation on a dedicated `session-schema` v1 DB (§ 8) |
 
 The primary entry point is:
 
@@ -179,7 +187,91 @@ rendering grants in the admin UX.
 * Platform Administrator and Read-only Operator hold nothing in either domain;
 * media and backup capability namespaces are disjoint.
 
-## 8. Open questions / flagged ambiguities (for A6 and Phase 5)
+## 8. Sessions and device revocation (SPR2-A3-01)
+
+Brief: `agents/briefs/SPR2-A3-01.md` · Architecture: §6 account security ("Session/device
+inventory and revocation"), §13.2 ("devices and sessions"), §14 (audit events) · **Unlocks the
+ADR-0005 decision-3 deployment-enablement condition** ("authentication exists") — see below.
+
+### 8.1 The gateway boundary (hard constraint — no credential logic)
+
+* **No credential/password/token-GENERATION logic, no password hashing, no secret material**
+  exists in this module.  The gateway generates session tokens **securely** (R2 deployment
+  work, Pi-gated) and supplies only *opaque strings*; this module records and validates the
+  lifecycle and never creates, inspects, transforms or derives anything from token or id
+  content.
+* `session_id` must be an **opaque reference** — e.g. a hash-derived surrogate — not a raw
+  bearer token.  The store records it verbatim as the correlation key.  A gateway that passed
+  raw token material would violate this boundary (and put secret material into the audit
+  trail); the contract treats the id as opaque so a correct gateway leaks nothing.
+* The store requires a non-empty `actor` and a non-empty `reason` on every revocation for
+  **audit attribution and quality**.  WHO may revoke is the admin API's authorization decision
+  (capability model + gateway), not the store's — §6 defines no revocation capability, and
+  inventing a second permission source in the store would be less auditable, not more.
+* Defensive bounds are store-level sanity limits, not credential constraints: `session_id`
+  ≤ 8192 chars, `device_label` ≤ 256, revocation reason ≤ 1024, subject/actor ≤ 256.
+
+### 8.2 Store contract (`SessionStore` — dedicated SQLite DB, `session-schema` v1)
+
+Dedicated database (never the volume/dependency/notification/file-inventory DBs — dedicated-DB
+rule).  Open contract = the established N1/N2/F-6 zero-write refusal parity: refused opens
+raise `SessionSchemaError` with the database left byte-identical and stable across repeated
+opens (foreign tables **and views/triggers** with or without a stamp; own-named wrong-shape
+tables never adopted; wrong version stamp refused; unreadable files refused; recovery DDL
+atomic).  Mutations run inside `BEGIN IMMEDIATE` (F-1) and return records built from the same
+transaction's committed state (F-6).  State refusals are audited in their own transaction
+(F-4 style: `session_id` column NULL, the attempted id in the details).
+
+| Method | Contract |
+|---|---|
+| `create(subject, session_id, ttl_seconds, device_label=None, *, now=None)` | Gateway at login.  Opaque id from caller; duplicate id → audited `session_create_refused` + `SessionExistsError`, existing record untouched.  Returns `(record, created)` (F-6).  The `session_created` audit event attributes the session to its subject. |
+| `get(session_id)` | Raw record view (no validity judgment); unknown id → `SessionUnknownError`. |
+| `validate(session_id, *, now=None)` | **The authentication gate.**  Returns the record iff not revoked and `now` is strictly before `expires_at` (the expiry instant itself is expired — fail closed).  Invalid → `SessionInvalidError` (`.reason` = `"expired"`/`"revoked"`); unknown → `SessionUnknownError`. |
+| `revoke(session_id, *, actor, reason, now=None)` | Immediate and audited (`session_revoked`).  Already-revoked → audited no-op (`session_revoke_noop`; first revocation wins).  Unknown → audited refusal + `SessionUnknownError`. |
+| `revoke_all_for_subject(subject, *, actor, reason, now=None)` | One audited `session_revoked` **per session revoked**, plus one `session_revoke_all` summary (recorded even when zero — the administrative action is always traceable).  Already-revoked sessions untouched.  Returns revoked records oldest-first. |
+| `list_by_subject(subject)` | The §6 per-user session/device inventory (active + revoked, newest first). |
+| `list_active(*, now=None)` | Platform-wide currently-valid sessions (§13.2 admin view); expiry evaluated on parsed timestamps in Python. |
+| `events(*, session_id=None, category=None, limit=100)` | Audit trail, newest first (established store style). |
+
+Audit vocabulary (category `sessions`): `session_created`, `session_create_refused`,
+`session_revoked`, `session_revoke_noop`, `session_revoke_refused`, `session_revoke_all`.
+Audit details never contain secret material (the id is an opaque reference by contract;
+device labels and reasons are audit attribution data the caller controls).
+
+### 8.3 Session validity gates AUTHENTICATION only (the precise boundary)
+
+* `validate()` answers exactly one question: **"is this caller logged in as this subject
+  right now?"**  It does not decide what the subject may do.
+* Capability evaluation is **untouched**: `is_allowed(roles, domain, capability)` and the
+  grants model are functions of role assignments and explicit grants only.  Creating,
+  expiring or revoking sessions changes nothing in the model — pinned by tests
+  (`BoundaryTests`).
+* The gateway composes the two layers: an unauthenticated caller has no subject to authorize;
+  an authenticated caller with a revoked/expired session fails the authentication gate before
+  any capability check; a valid session does **not** itself confer capabilities — the
+  subject's roles do (deny-by-default throughout).
+* Revocation is immediate (the next `validate` denies) and audited (§6 account security).
+
+### 8.4 ADR-0005 connection (deployment-enablement condition)
+
+ADR-0005 decision 3 requires that control-plane notification mutations (ack/resolve) are
+R2-for-runtime and may only be enabled in a deployment **when authentication exists**.  This
+module is that condition's substrate: `SessionStore.validate()` is the authentication
+existence primitive the gateway will build on.  This task enables nothing by itself — the
+mutation switch remains owner-gated (R2), and the gateway work that consumes this contract is
+a separately-briefed task.
+
+### 8.5 Open questions for the gateway task (R2)
+
+* **Q6 — device identity:** `device_label` is display-only inventory text today; real device
+  registration/identity (§13.2 "device registration and access revocation") is future work.
+* **Q7 — TTL policy:** the store accepts any positive TTL; a deployment TTL/renewal policy
+  belongs to gateway/deployer configuration, not this model.
+* **Q8 — audit retention:** `events()` is bounded by `limit` (admin-scale by design, in the
+  ADR-0005 decision-5 style); retention/pagination policy is future store work if volume ever
+  demands it.
+
+## 9. Open questions / flagged ambiguities (for A6 and Phase 5)
 
 These are the spots where §6 does not fully determine the encoding.  Per the brief, the model
 encodes what §6 states and **flags rather than guesses**:
@@ -219,7 +311,7 @@ encodes what §6 states and **flags rather than guesses**:
   operations inside "Manage download queue"), extend the matrix by splitting a §6 cell —
   do not overload existing ids.
 
-## 9. Tests
+## 10. Tests
 
 ```bash
 # system runtime (3.14.6)
@@ -231,7 +323,7 @@ C:\Users\mahmudu.hasan\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python
 Run from the repository root (the `identity` package is resolved from the working directory).
 Fixture-only; no network, no filesystem access, no hardware.
 
-## 10. Compatibility
+## 11. Compatibility
 
 Standard library only; the newest Python feature used is compatible with the ≤ 3.11 API-surface
 rule (ADR-0001 and STATUS risk 4); verified under Python 3.14.6 and 3.12.14.  The package is
