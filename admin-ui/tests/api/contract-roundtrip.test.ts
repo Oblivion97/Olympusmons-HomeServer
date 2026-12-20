@@ -687,6 +687,24 @@ describe('mock adapter behavior (reconciled routes)', () => {
     expect(byCategory.events.map((e) => e.category)).toEqual(['eject']);
   });
 
+  it('maps a bad audit limit to bad_request, exactly like the live API (LOW-A)', async () => {
+    // Live behavior (controlplane/app.py): the audit `limit` is a FastAPI
+    // Query(ge=1, le=500) constraint, so an out-of-range/non-integer limit
+    // trips RequestValidationError → the handler answers 400 `bad_request`
+    // with the message "request does not match the API contract" (NOT
+    // `validation_error`, which is reserved for the registry's own errors
+    // and the in-handler `state` filter check).
+    const adapter = new MockAdapter();
+    for (const badLimit of ['0', '501', 'not-a-number']) {
+      await expect(
+        adapter.request('/api/v1/audit', { query: { limit: badLimit } }),
+      ).rejects.toMatchObject({
+        code: 'bad_request',
+        message: expect.stringContaining('request does not match the API contract'),
+      });
+    }
+  });
+
   it('returns deep copies (callers cannot mutate the seed data)', async () => {
     const adapter = new MockAdapter();
     const first = await adapter.request<{ volumes: Array<Record<string, unknown>> }>(

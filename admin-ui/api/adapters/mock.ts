@@ -160,10 +160,22 @@ export class MockAdapter implements AdminTransport {
     const rawLimit = query['limit'] ?? String(DEFAULT_AUDIT_LIMIT);
     const limit = Number(rawLimit);
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_AUDIT_LIMIT) {
-      throw new ApiProblem(
-        'validation_error',
-        `limit must be an integer between 1 and ${MAX_AUDIT_LIMIT}`,
-      );
+      // LOW-A fix: mirror the LIVE API exactly (controlplane/app.py). The
+      // audit `limit` is a FastAPI Query(ge=1, le=500) constraint, so an
+      // out-of-range or non-integer limit trips RequestValidationError,
+      // whose handler answers 400 `bad_request` — "request does not match
+      // the API contract" with the per-field details array. (`validation_error`
+      // is reserved for the registries' own errors and the in-handler
+      // `state` filter check.)
+      throw new ApiProblem('bad_request', 'request does not match the API contract', {
+        details: [
+          {
+            loc: ['query', 'limit'],
+            msg: `Input should be an integer between 1 and ${MAX_AUDIT_LIMIT}`,
+            type: 'int_parsing',
+          },
+        ],
+      });
     }
 
     let merged: Array<ReturnType<typeof parseAuditEvent>> = [
