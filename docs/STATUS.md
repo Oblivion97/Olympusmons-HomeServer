@@ -19,7 +19,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | Agent | Task | Worktree | Branch | Expected deliverable (per brief) |
 |---|---|---|---|---|
 | a9-test | SPR1-A9-01→03 | `.worktrees/a9` | `task/SPR1-A9-01` → `task/SPR1-A9-03` | A9-01/A9-02 integrated; **A9-03 (pointer fix) complete — integrates after SPR2-A2-01** |
-| a3-identity | SPR1-A3-01 → SPR1-A3-02 | `.worktrees/a3` | `task/SPR1-A3-02` | Identity core + fixes — **BOTH INTEGRATED (`ff4c159`, `6dfc538`); worktree idle** |
+| a3-identity | SPR1-A3-01/02 → SPR2-A3-01 | `.worktrees/a3` → `.worktrees/a3b` | `task/SPR1-A3-02` → `task/SPR2-A3-01` | Identity core + fixes integrated; **session store complete — awaiting batched A8 review** |
 | a4-media | SPR1-A4-01 → SPR1-A4-02 | `.worktrees/a4` | `task/SPR1-A4-01` → `task/SPR1-A4-02` | Both **INTEGRATED** (`e56d052`, `bb5a60c`); worktree idle |
 | a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Both **INTEGRATED** (`5fc56ac`, `f9278a8`); worktree idle |
 | a7-reliability | SPR1-A7-01/02 → SPR2-A7-03 | `.worktrees/a7` → `.worktrees/a7b` | `task/SPR1-A7-02` → `task/SPR2-A7-03` | Alert center — **INTEGRATED (`e4901cb`); worktree idle** |
@@ -113,7 +113,7 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A5-01 | A5 | [agents/briefs/SPR2-A5-01.md](../agents/briefs/SPR2-A5-01.md) | **Integrated** — merged `6850d15` (+3,624 lines); post-merge backup 237/237 both runtimes |
 | SPR2-A0-05 | A0-delegated | [agents/briefs/SPR2-A0-05.md](../agents/briefs/SPR2-A0-05.md) | **Integrated** — merged `6a306cd` (+2,026 lines); post-merge controlplane 136/136; ADR-0005 status flipped to ACCEPTED |
 | SPR2-A6-04 | A6 | [agents/briefs/SPR2-A6-04.md](../agents/briefs/SPR2-A6-04.md) | In progress — AlertsView wiring to live notifications API (worktree `.worktrees/a6d`, branch `task/SPR2-A6-04`) |
-| SPR2-A3-01 | A3 | [agents/briefs/SPR2-A3-01.md](../agents/briefs/SPR2-A3-01.md) | In progress — auth/session groundwork: session store + revocation, ADR-0005 prerequisite (worktree `.worktrees/a3b`, branch `task/SPR2-A3-01`) |
+| SPR2-A3-01 | A3 | [agents/briefs/SPR2-A3-01.md](../agents/briefs/SPR2-A3-01.md) | **Implementation complete — PASS** (138/138 both runtimes; session lifecycle + audited revocation; zero credential/secret material grep-proven; capability boundary documented) on `task/SPR2-A3-01` (4 commits); awaiting batched A8 review with SPR2-A6-04 |
 | SPR2-A8-09 | A8 | [agents/briefs/SPR2-A8-09.md](../agents/briefs/SPR2-A8-09.md) | **Completed — APPROVE BOTH** (34 probes incl. SHA-256 store-hash proofs; ADR-0005 consistency endorsed; 5 Low fold-backs to later polish/auth tasks); report: [docs/reviews/SPR2-A8-09.md](reviews/SPR2-A8-09.md) |
 
 **Sprint 2 wave 4 — COMPLETE, tagged `v0.7-phase10-groundwork`.** Platform spans 10 modules —
