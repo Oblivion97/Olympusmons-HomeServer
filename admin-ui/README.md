@@ -38,7 +38,7 @@ API: ADR-0003.
 | `src/views/*.svelte` | Seven read-only views (§4 below) |
 | `src/lib/components/` | `StateChip`, `CapacityBar`, `DisabledAction`, `Notice`, `ProblemNotice` (shared degraded banner) |
 | `src/lib/format.ts` | Byte/ratio/timestamp formatting (IEC units, UTC timestamps) |
-| `tests/` | 103 vitest tests: contract round-trips + drift pins (reconciled shapes), transport tests (fetch-mock: envelopes, 503s, drift), view render smoke (mock + http-mode fixtures) |
+| `tests/` | 105 vitest tests: contract round-trips + drift pins (reconciled shapes), transport tests (fetch-mock: envelopes, 503s, drift), view render smoke (mock + http-mode fixtures) |
 
 ## 2. Framework decision (ADR-0001 §4 leaves this to A6)
 
@@ -47,9 +47,12 @@ API: ADR-0003.
 Rationale:
 
 1. **Smallest shipped runtime.** Svelte compiles components to direct DOM operations at
-   build time — no virtual-DOM diffing runtime ships to the browser. The production build is
-   **149.4 kB raw / 45.8 kB gzip** (JS+CSS+HTML) — the growth vs the SPR1 scaffold
-   (124.6 kB) is the reconciled dependency/audit/identity surfaces + the transport layers —
+   build time — no virtual-DOM diffing runtime ships to the browser. The JS bundle is
+   **150.6 kB raw / 46.2 kB gzip**; the full build (JS+CSS+HTML) totals **≈163.5 kB raw /
+   ≈49.2 kB gzip** (JS 150.64 + CSS 12.37 + HTML 0.48 — LOW-B correction: the SPR1 phrasing
+   "149.4 (JS+CSS+HTML)" described the JS bundle only; totals measured after the LOW-C plan
+   notice landed, see the SPR2-A6-03 evidence log). The growth vs the SPR1 scaffold
+   (124.6 kB JS) is the reconciled dependency/audit/identity surfaces + the transport layers —
    which suits a statically hosted Pi UI. For a form-heavy, table-heavy read-only console,
    Svelte's single-file components (markup + scoped CSS + TS in one file) keep each view
    auditable at a glance.
@@ -119,10 +122,10 @@ Invocation form: `<node.exe> <pnpm.mjs> <args>` (pnpm runs as a script of the bu
                                         dist/assets/index-*.js 149.39 kB │ gzip: 45.78 kB
                                         ✓ built in 260ms … EXIT 0
 > node.exe pnpm.mjs run test         → ✓ tests/api/client.test.ts (16 tests)
-                                        ✓ tests/api/contract-roundtrip.test.ts (47 tests)
+                                        ✓ tests/api/contract-roundtrip.test.ts (48 tests)
                                         ✓ tests/api/transport.test.ts (18 tests)
-                                        ✓ tests/views/views-smoke.test.ts (22 tests)
-                                        Test Files 4 passed (4) · Tests 103 passed (103) … EXIT 0
+                                        ✓ tests/views/views-smoke.test.ts (23 tests)
+                                        Test Files 4 passed (4) · Tests 105 passed (105) … EXIT 0
 > node.exe pnpm.mjs run check        → svelte-check found 0 errors and 0 warnings … EXIT 0
 ```
 
@@ -242,10 +245,10 @@ dependency table follows the same `<caption>`/`<th scope>` pattern.
 
 | Suite | Coverage |
 |---|---|
-| `tests/api/contract-roundtrip.test.ts` (47) | Fixture → guard → serialize → guard round-trips; enum/vocabulary inventories pinned to the published sources (5 states, 9 transitions, threshold behavior matrix incl. always-true `allow_existing_streams`, 3 outcomes, §9.2 order, 8 workload classes in §9.3 order, 30 reason codes, 11+11 capability ids + 38 cells, 6 dependency categories, 3 dependency statuses); reconciled envelope pins (`count`, `AuditResponse` fields, dependency field names, identity `role_id`/`grant_rule`); **all five LOW-2 guard-gap rejections** (role id, service name, shallow backup folders, plan reason codes, direct-play-vs-bitrate invariant); honest-nulls pins (detail without inline audit, allocation null on unknown capacity); mock adapter routing (state filter, merged audit merge/sort/truncate, unknown volume) |
+| `tests/api/contract-roundtrip.test.ts` (48) | Fixture → guard → serialize → guard round-trips; enum/vocabulary inventories pinned to the published sources (5 states, 9 transitions, threshold behavior matrix incl. always-true `allow_existing_streams`, 3 outcomes, §9.2 order, 8 workload classes in §9.3 order, 30 reason codes, 11+11 capability ids + 38 cells, 6 dependency categories, 3 dependency statuses); reconciled envelope pins (`count`, `AuditResponse` fields, dependency field names, identity `role_id`/`grant_rule`); **all five LOW-2 guard-gap rejections** (role id, service name, shallow backup folders, plan reason codes, direct-play-vs-bitrate invariant); honest-nulls pins (detail without inline audit, allocation null on unknown capacity); mock adapter routing (state filter, merged audit merge/sort/truncate, unknown volume, **bad audit limit → `bad_request` exactly like the live API — LOW-A**) |
 | `tests/api/client.test.ts` (16) | Typed client over the mock adapter on the reconciled routes; state-filter validation; merged audit provenance; identity roles+capabilities; validating-wrapper pass-through; HTTP adapter with **injected fetch only — no real network**: URL joining, error-body → typed problem, transport failure → `unavailable`; `ApiProblem` shape |
 | `tests/api/transport.test.ts` (18) | The real transport path with fetch-mock serving the RECONCILED shapes incl. error envelopes: end-to-end GET surfaces; GET-only + Accept + query assertions; 503 `unavailable` / `schema_error`, 404 `unknown_volume` + deferred `not_found`, 405 → `bad_request` read-only message, non-JSON body fallback; contract drift → `contract_violation` (state value, missing `count`, missing `source`, unknown `role_id`, draft dependency shape, unpinned endpoint); config selection (`resolveApiMode` mock default incl. typo safety; http without base URL → fail-closed `unavailable`; same-origin empty base) |
-| `tests/views/views-smoke.test.ts` (22) | Every view mounted with the mock client: nav switching (`aria-current`), all five states + state-machine legend, **honest unknown rendering** (thresholds/guard/allocation nulls), **dependency table (LOW-1)**, merged audit with sources + free-form categories, disabled mutations with reasons, explorer/admission/alerts/backup/media fixtures, reconciled Roles view (grant rule + 38 cells + deferred-grant note); **degraded-state banners** (503 `unavailable`, `schema_error`) with no fabricated content; **http-mode render smoke** (fetch-mocked integrated API): live banner, volumes + dependencies + audit through the http path, deferred surfaces as degraded banners |
+| `tests/views/views-smoke.test.ts` (23) | Every view mounted with the mock client: nav switching (`aria-current`), all five states + state-machine legend, **honest unknown rendering** (thresholds/guard/allocation nulls), **dependency table (LOW-1)**, merged audit with sources + free-form categories, disabled mutations with reasons, explorer/admission/alerts/backup/media fixtures, reconciled Roles view (grant rule + 38 cells + deferred-grant note), **plan-timestamp contract note instead of "generated never" (LOW-C)**; **degraded-state banners** (503 `unavailable`, `schema_error`) with no fabricated content; **http-mode render smoke** (fetch-mocked integrated API): live banner, volumes + dependencies + audit through the http path, deferred surfaces as degraded banners |
 
 `pnpm run check` (svelte-check, strict) additionally type-checks all `.ts` and `.svelte`
 sources: 0 errors, 0 warnings.
@@ -259,8 +262,8 @@ the platform's reverse proxy/service alongside the control-plane API
 read-only directory on system storage — the UI process model is "files on
 disk", matching ARCHITECTURE §5 ("Reverse proxy — unified entry point",
 LAN/Tailscale only) and §14 (no public exposure; admin UI reachable only
-through the gateway's access rules). 45.8 kB gzip total is comfortably light
-for LAN delivery.
+through the gateway's access rules). ≈49.2 kB gzip total (JS 46.19 + CSS 2.66 +
+HTML 0.31) is comfortably light for LAN delivery.
 
 Operational notes for the deployment task:
 
