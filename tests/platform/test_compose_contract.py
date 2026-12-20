@@ -7,9 +7,10 @@ is a Pi-gated `docker compose config` step).
 
 from __future__ import annotations
 
+import re
 import unittest
 
-from _helpers import COMPOSE_PATH, load_validator
+from _helpers import CADDYFILE_PATH, COMPOSE_PATH, load_validator
 
 validator = load_validator()
 
@@ -152,6 +153,66 @@ class HardeningTests(unittest.TestCase):
         # audit correction, 2026-12-20).
         for number, code, _raw in validator.active_lines(self.text):
             self.assertNotIn("CONTROLPLANE_UPSTREAM", code, f"line {number}")
+
+
+class SocketPathForwardingTests(unittest.TestCase):
+    """L-4 regression (SPR2-A8-07, A0 directs FORWARD): the Caddyfile's
+    CONTROLPLANE_SOCKET_PATH knob must be wired end-to-end — compose forwards
+    it to the container environment with the SAME fallback the Caddyfile
+    documents, so a deployment .env override reaches Caddy (one authoritative
+    definition, one consumer; RED-FIRST: pre-fix compose forwarded nothing)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.compose = COMPOSE_PATH.read_text(encoding="utf-8")
+        cls.caddyfile = CADDYFILE_PATH.read_text(encoding="utf-8")
+
+    def _compose_forward(self):
+        match = re.search(
+            r"^\s*CONTROLPLANE_SOCKET_PATH:\s*"
+            r"\"\$\{CONTROLPLANE_SOCKET_PATH:-(?P<default>[^}]+)\}\"",
+            self.compose,
+            re.MULTILINE,
+        )
+        return match
+
+    def test_compose_forwards_the_socket_path_knob(self):
+        # RED-FIRST: pre-fix, no such environment entry existed.
+        match = self._compose_forward()
+        self.assertIsNotNone(match, "compose must forward CONTROLPLANE_SOCKET_PATH")
+        self.assertEqual(
+            match.group("default"), "/run/olympus/controlplane/controlplane.sock"
+        )
+
+    def test_forwarded_default_matches_the_caddyfile_definition(self):
+        # One authoritative definition (the Caddyfile); compose forwards the
+        # same fallback — a divergence would silently break the knob.
+        match = self._compose_forward()
+        self.assertIsNotNone(match)
+        caddy_default = re.search(
+            r"\{\$CONTROLPLANE_SOCKET_PATH:-(?P<default>[^}]+)\}", self.caddyfile
+        )
+        self.assertIsNotNone(caddy_default, "Caddyfile must consume the knob")
+        self.assertEqual(
+            match.group("default"), caddy_default.group("default")
+        )
+
+    def test_every_active_caddyfile_knob_is_forwarded(self):
+        # Every {$VAR} the ACTIVE Caddyfile consumes must be forwarded by the
+        # compose environment (fail-closed unset knobs like SEERR_UPSTREAM
+        # are intentionally NOT forwarded — they are commented, future-lane
+        # patterns and would fail Caddy validation if enabled unset).
+        active = "\n".join(
+            code for _n, code, _raw in validator.active_lines(self.caddyfile)
+        )
+        knobs = set(re.findall(r"\{\$([A-Z_][A-Z0-9_]*):", active))
+        forwarded = set(re.findall(
+            r"^\s*([A-Z_][A-Z0-9_]*):\s*\"\$\{", self.compose, re.MULTILINE
+        ))
+        self.assertEqual(
+            knobs, {"PLATFORM_HOST", "ADMIN_UI_ROOT", "CONTROLPLANE_SOCKET_PATH"}
+        )
+        self.assertEqual(knobs - forwarded, set(), "unforwarded active knob")
 
 
 if __name__ == "__main__":  # pragma: no cover
