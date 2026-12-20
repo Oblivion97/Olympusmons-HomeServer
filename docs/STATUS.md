@@ -110,7 +110,17 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A0-03 | A0-delegated | (remediation of SPR2-A0-02, same branch `task/SPR2-A0-02`) | **Integrated with SPR2-A0-02** (`41dd4c7`) — the recovery + limited re-review path completed the reject→fix→approve cycle |
 | SPR2-A7-03 | A7 | [agents/briefs/SPR2-A7-03.md](../agents/briefs/SPR2-A7-03.md) | **Integrated** — merged `e4901cb` (+4,440 lines); post-merge monitoring 251/251 both runtimes |
 | SPR2-A0-05 | A0-delegated | [agents/briefs/SPR2-A0-05.md](../agents/briefs/SPR2-A0-05.md) | **Implementation complete — PASS** (136/136; route inventory 13+OpenAPI incl. gating; raw sensitive params never served — test-proven; mutations fail-closed by default; ADR-0005 proposal authored) on `task/SPR2-A0-05` (3 commits); **A0 RATIFIES ADR-0005 as written** (status line flips to Accepted at integration); awaiting batched A8-09 |
-| SPR2-A5-01 | A5 | [agents/briefs/SPR2-A5-01.md](../agents/briefs/SPR2-A5-01.md) | **Implementation complete — PASS** (237/237 both runtimes; manifest fails closed on any missing §11.3 category; no secret values accepted anywhere; same-drive off-site refusal enforced) on `task/SPR2-A5-01` (4 commits); awaiting batched A8 review with SPR2-A0-05 |
+| SPR2-A5-01 | A5 | [agents/briefs/SPR2-A5-01.md](../agents/briefs/SPR2-A5-01.md) | **Integrated** — merged `6850d15` (+3,624 lines); post-merge backup 237/237 both runtimes |
+| SPR2-A0-05 | A0-delegated | [agents/briefs/SPR2-A0-05.md](../agents/briefs/SPR2-A0-05.md) | **Integrated** — merged `6a306cd` (+2,026 lines); post-merge controlplane 136/136; ADR-0005 status flipped to ACCEPTED |
+| SPR2-A8-09 | A8 | [agents/briefs/SPR2-A8-09.md](../agents/briefs/SPR2-A8-09.md) | **Completed — APPROVE BOTH** (34 probes incl. SHA-256 store-hash proofs; ADR-0005 consistency endorsed; 5 Low fold-backs to later polish/auth tasks); report: [docs/reviews/SPR2-A8-09.md](reviews/SPR2-A8-09.md) |
+
+**Sprint 2 wave 4 — COMPLETE, tagged `v0.7-phase10-groundwork`.** Platform spans 10 modules —
+storage 377, identity 99, monitoring 251, media 155, backup 237, admin-ui 105, controlplane 136,
+platform 86, recovery (in backup), notifications API — **1,751 tests** green under documented
+runtimes, **27 A8 review gates** (including one REJECT→recovery→approve cycle). The Phase 10
+groundwork (notifications + recovery) is complete; runtime mutation enablement remains R2
+owner-gated per ADR-0005. Remaining: auth gateway, telemetry adapters (Pi), deferred surfaces —
+then the deployment phase.
 | SPR2-A8-08 | A8 | [agents/briefs/SPR2-A8-08.md](../agents/briefs/SPR2-A8-08.md) | **Completed — APPROVE ALL THREE** (suites re-run independently; red-first re-derived for A6/A0; 16+32 probes; R0-1 polish applied, R7-1 handoff rule recorded for the notifications-API task); report: [docs/reviews/SPR2-A8-08.md](reviews/SPR2-A8-08.md) |
 | SPR2-A0-04 | A0-delegated | [agents/briefs/SPR2-A0-04.md](../agents/briefs/SPR2-A0-04.md) | **Integrated** — merged `fa0446c`; post-merge platform 86/86 (+ A0 R0-1 polish corrected after an initial scripting error — see `298fd58`) |
 | SPR2-A6-03 | A6 | [agents/briefs/SPR2-A6-03.md](../agents/briefs/SPR2-A6-03.md) | **Integrated** — merged `4d089ca`; post-merge admin-ui 105/105 |
