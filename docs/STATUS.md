@@ -27,7 +27,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a2-storage-3 | SPR2-A2-03 | `.worktrees/a2b` | `task/SPR2-A2-03` | Inventory model + quirk fix — **complete + review APPROVE (salvaged); integration pending** |
 | a5-backup-2 | SPR2-A5-01 | `.worktrees/a5b` | `task/SPR2-A5-01` | Recovery manifest model — **implementation complete; awaiting batched A8 review** |
 | api-notifications | SPR2-A0-05 | `.worktrees/apib` | `task/SPR2-A0-05` | Notifications API — **implementation complete; awaiting batched A8 review** |
-| a6-ux-2 | SPR2-A6-02 → SPR2-A6-03 | `.worktrees/a6b` → `.worktrees/a6c` | `task/SPR2-A6-02` → `task/SPR2-A6-03` | UI wiring integrated (`06e61f8`); **doc/error-map pass complete — awaiting batched A8 review** |
+| a6-ux-2 | SPR2-A6-02/03 → SPR2-A6-04 | `.worktrees/a6b` → `.worktrees/a6d` | `task/SPR2-A6-03` → `task/SPR2-A6-04` | AlertsView wiring — **implementation complete; awaiting batched A8 review** |
 | api-integration | SPR2-A0-01..04 | `.worktrees/api` → `.worktrees/plat` → `.worktrees/plat2` | `task/SPR2-A0-01` → `task/SPR2-A0-04` | API + platform integrated; **validator hardening complete — awaiting batched A8 review** |
 | a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **INTEGRATED (`0cc0e67`); worktree idle** |
 
@@ -112,7 +112,8 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A0-05 | A0-delegated | [agents/briefs/SPR2-A0-05.md](../agents/briefs/SPR2-A0-05.md) | **Implementation complete — PASS** (136/136; route inventory 13+OpenAPI incl. gating; raw sensitive params never served — test-proven; mutations fail-closed by default; ADR-0005 proposal authored) on `task/SPR2-A0-05` (3 commits); **A0 RATIFIES ADR-0005 as written** (status line flips to Accepted at integration); awaiting batched A8-09 |
 | SPR2-A5-01 | A5 | [agents/briefs/SPR2-A5-01.md](../agents/briefs/SPR2-A5-01.md) | **Integrated** — merged `6850d15` (+3,624 lines); post-merge backup 237/237 both runtimes |
 | SPR2-A0-05 | A0-delegated | [agents/briefs/SPR2-A0-05.md](../agents/briefs/SPR2-A0-05.md) | **Integrated** — merged `6a306cd` (+2,026 lines); post-merge controlplane 136/136; ADR-0005 status flipped to ACCEPTED |
-| SPR2-A6-04 | A6 | [agents/briefs/SPR2-A6-04.md](../agents/briefs/SPR2-A6-04.md) | In progress — AlertsView wiring to live notifications API (worktree `.worktrees/a6d`, branch `task/SPR2-A6-04`) |
+| SPR2-A6-04 | A6 | [agents/briefs/SPR2-A6-04.md](../agents/briefs/SPR2-A6-04.md) | **Implementation complete — PASS** (121/121 vitest; reconciled notification shapes vs live API; ADR-0005 stubs; alerts deferred-notice removed) on `task/SPR2-A6-04` (5 commits); awaiting batched A8-10 |
+| SPR2-A8-10 | A8 | [agents/briefs/SPR2-A8-10.md](../agents/briefs/SPR2-A8-10.md) | In progress — batched review of A3-01 / A6-04 (fresh instance, main worktree) |
 | SPR2-A3-01 | A3 | [agents/briefs/SPR2-A3-01.md](../agents/briefs/SPR2-A3-01.md) | **Implementation complete — PASS** (138/138 both runtimes; session lifecycle + audited revocation; zero credential/secret material grep-proven; capability boundary documented) on `task/SPR2-A3-01` (4 commits); awaiting batched A8 review with SPR2-A6-04 |
 | SPR2-A8-09 | A8 | [agents/briefs/SPR2-A8-09.md](../agents/briefs/SPR2-A8-09.md) | **Completed — APPROVE BOTH** (34 probes incl. SHA-256 store-hash proofs; ADR-0005 consistency endorsed; 5 Low fold-backs to later polish/auth tasks); report: [docs/reviews/SPR2-A8-09.md](reviews/SPR2-A8-09.md) |
 
