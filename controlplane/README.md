@@ -30,6 +30,11 @@ $env:OLYMPUS_DEPENDENCY_DB = "path\to\dependency-registry.sqlite3"
 python -m uvicorn controlplane.app:create_app --factory --host 127.0.0.1 --port 8080
 ```
 
+* **Deployment run-form note (ADR-0004):** on the Pi, the service is exposed to the gateway over a
+  **Unix domain socket** (`--uds <RUNTIME_DIR>/controlplane.sock`) — the loopback TCP form above is
+  **development-only**; the controlplane has no TCP surface in deployment and no port claim in the
+  platform port table.
+
 * The service binds loopback by default guidance; network exposure (LAN /
   Tailscale / reverse proxy) is an R2/R3 deployment decision, not made here.
 * **CORS: none** — no CORSMiddleware is installed (test-enforced). The admin
