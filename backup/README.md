@@ -1,8 +1,8 @@
-# Olympus Mons — Backup & Recovery (SPR1-A5-01)
+# Olympus Mons — Backup & Recovery (SPR1-A5-01, extended by SPR2-A5-01)
 
-Owner: **A5 Backup & Recovery Engineer** · Milestone: **M6 backup beta (groundwork) — software track**
-Brief: `agents/briefs/SPR1-A5-01.md` · Architecture: `docs/OLYMPUS_MONs_ARCHITECTURE.md` §6, §10, §11.1, §14 ·
-Development plan: `docs/OLYMPUS_MONs_DEVELOPMENT_PLAN.md` §11 (Phase 8) · Survey: `docs/research/arm64-image-survey.md`
+Owner: **A5 Backup & Recovery Engineer** · Milestone: **M6 backup beta (groundwork) — software track**, extended by **M8 groundwork — Phase 10 recovery model**
+Brief: `agents/briefs/SPR1-A5-01.md` + `agents/briefs/SPR2-A5-01.md` · Architecture: `docs/OLYMPUS_MONs_ARCHITECTURE.md` §6, §10, §11.1–§11.4, §14 ·
+Development plan: `docs/OLYMPUS_MONs_DEVELOPMENT_PLAN.md` §11 (Phase 8), §13 (Phase 10 recovery) · Survey: `docs/research/arm64-image-survey.md`
 
 > **Status: AUTHORING ONLY (risk class R1).** Everything in `backup/` is authored, reviewed
 > and unit-tested host-agnostically. **Nothing has been deployed, executed or applied** — no
@@ -21,12 +21,15 @@ Development plan: `docs/OLYMPUS_MONs_DEVELOPMENT_PLAN.md` §11 (Phase 8) · Surv
 | `backup/.env.example` | Environment template — copy to `backup/.env` at deployment (gitignored) |
 | `backup/smb.conf.template` | Host-Samba configuration **template** (R2, deployment-only) with unit-tested invariants |
 | `backup/policy.py` | Pure policy model: per-user quota + folder policies, fail-closed retention/pruning planner, versioning data |
+| `backup/recovery.py` | **Pure recovery model (SPR2-A5-01):** §11.3 recovery manifest (fail-closed completeness), ordered restore plan with verification gates, backup schedule with §10.3 off-site pointer |
 | `tests/backup/` | Unit tests for all invariants above (stdlib `unittest`) |
 
 Consumed contracts: **storage** — `BACKUP_ROOT` is the env-configured managed mount point of a
 `registered` volume with a `backup` allocation, expected identity verified by the mount/write
 guard before any backup write session (`storage/README.md` §5, §7); **identity** — backup
-capabilities and explicit audited grants (`identity/README.md`, `identity/grants.py`).
+capabilities and explicit audited grants (`identity/README.md`, `identity/grants.py`);
+**monitoring** — the dedicated notification store (`notification-schema` v1, SPR2-A7-03) whose
+database is one of the backed-up §11.3 items.
 
 ---
 
@@ -337,9 +340,165 @@ python -m unittest discover -s tests/backup -v
 
 * Stdlib-only, fixtures only; **one `capture_env` evidence record per suite run** under
   `docs/evidence/` (convention: `tests/README.md` §3); dev-host results are never Pi
-  evidence (rule zero).
+  evidence (rule zero). Evidence file names follow `YYYYMMDD-<TASK-ID>-<runtime>-env.json`
+  and `-suite.log`.
 * Suite covers: compose contract (pin/digest, ports, health, limits, paths, no `:latest`),
   Samba template invariants (guest impossible, restrictions present, no wide-open shares,
   placeholders intact), policy model (fail-closed pruning, approval attribution, quota
-  validation, layout/traversal guards, versioning cases), doc-drift guards, and the
-  identity-contract cross-check (cross-user capabilities exist and are grant-only).
+  validation, layout/traversal guards, versioning cases), doc-drift guards, the
+  identity-contract cross-check (cross-user capabilities exist and are grant-only), and —
+  since SPR2-A5-01 — the recovery model (`test_recovery.py`): §11.3 manifest completeness
+  (missing category → refuse), restore-plan ordering (out-of-order → refuse), secret-item
+  rules (encryption required for secret locations; no secret values accepted anywhere),
+  schedule model (retention pointer, §10.3 off-site pointer), and the recovery doc-contract
+  guards for §14–§17 below.
+
+---
+
+## 14. Recovery manifest (SPR2-A5-01, ARCHITECTURE §11.3) — the manifest contract
+
+`backup/recovery.py` defines the pure recovery model. It contains **no execution**: no backup
+runs, no file copies, no encryption. It is the WHAT and HOW-VERIFIED contract that the future
+recovery executor (Pi-gated, owner-approved) and the control-plane Recovery center (§13 item 11)
+consume. Schema stamp: `recovery-manifest/1` (`RECOVERY_MANIFEST_SCHEMA`).
+
+### 14.1 The §11.3 categories
+
+ARCHITECTURE §11.3 enumerates what must be backed up. The manifest holds **exactly one
+`RecoveryItem` per category, in the canonical enumeration order**:
+
+| # | Category | §11.3 bullet | Default source patterns (placeholders) | Secret-bearing |
+|---|---|---|---|---|
+| 1 | `compose` | "Compose definitions and environment templates." | `/<repo>/backup/compose.yaml`, `/<repo>/backup/.env.example`, `/<repo>/media/compose.yaml`, `/<repo>/media/.env.example` | no (templates are placeholder-only) |
+| 2 | `config` | "Application configuration." | `/<backup CONFIG_ROOT>/config/**`, `/<media CONFIG_ROOT>/**`, `/<SAMBA_CONFIG>/smb.conf`, `/<SECRET_STORE>/**` | **yes** |
+| 3 | `identity` | "User/role configuration." | `/<controlplane config root>/identity/**` | no (credentials live only in the secret store) |
+| 4 | `storage_registry` | "Storage registry and allocation metadata." | registry DB, dependency-registry DB, file-inventory DB (storage/README §4, §8, §11) | no |
+| 5 | `notification_db` | "Databases and metadata." — split out explicitly: the dedicated notification store (`notification-schema` v1, SPR2-A7-03) | `/<NOTIFICATION_DB>` | no |
+| 6 | `database` | "Databases and metadata." (remainder — control-plane operational state, future auth store) | `/<CONTROLPLANE_DB>` | **yes** (fail-closed: may carry credential/session material) |
+| 7 | `proxy` | "Reverse-proxy configuration." | `/<PROXY_CONFIG_ROOT>/**` | **yes** (fail-closed: proxy configs commonly embed access credentials) |
+| 8 | `monitoring` | "Monitoring and alert configuration." | `/<MONITORING_CONFIG_ROOT>/**` | no (channel credentials live in the secret store) |
+| 9 | `instructions` | "Recovery instructions." | `/<repo>/backup/README.md`, `/<RECOVERY_RUNBOOK>` | no |
+
+### 14.2 Item fields and fail-closed rules
+
+Each `RecoveryItem` carries: `category` (exactly one of the nine), `name` (stable kebab label),
+`source_patterns` (absolute POSIX path pattern(s) on the Pi; `__TOKEN__` placeholders bound at
+deployment; fnmatch-style wildcards; `**` = everything below), `dest_convention` (destination
+directory under the bundle root — its FIRST segment must equal the category, so the bundle
+layout is deterministic `<bundle>/<category>/…`), `verification` (`checksum` or
+`restore_test`), `contains_secrets`, `secret_locations` (paths/patterns where credential
+material lives — **never values**), `encrypted_required`, and `description`.
+
+Fail-closed rules, all enforced at construction and test-proven:
+
+1. **Manifest completeness:** `RecoveryManifest(items=…)` refuses — `ManifestIncomplete` —
+   unless every §11.3 category is present, no category is unknown or duplicated, item names
+   are unique, and the items arrive in the canonical order. A missing category is an error,
+   never a partial success: a recovery statement that silently omits a category silently
+   loses data.
+2. **Secret locations demand encryption:** `secret_locations` non-empty ⇒ `contains_secrets`
+   must be True ⇒ `encrypted_required` must be True (§11.3: "Secrets must be backed up
+   securely, encrypted and access-controlled"). An item may set `encrypted_required` without
+   secret locations (defense in depth). A secret flag without a location is refused
+   (unactionable).
+3. **No secret VALUES anywhere:** every free-form string field of every object in the module
+   (item names, patterns, destinations, descriptions, step gates, schedule/off-site prose) is
+   scanned for secret-assignment shapes (`password=<value>`-style, `api_key=<value>`-style);
+   any non-placeholder value raises `SecretValueRefused`. Placeholders follow the repository conventions: `<PLACEHOLDER>`
+   (committed docs) and `__UPPER_SNAKE__` (configuration templates). Secret VALUES live only
+   in the encrypted secret store (§14, §15).
+4. **Pattern/destination validation:** absolute POSIX shapes only — no backslashes, no
+   traversal (`..`), no whitespace, no brace groups; destinations are relative to the bundle
+   root and carry no wildcards.
+
+### 14.3 Verification methods (brief SPR2-A5-01)
+
+* `checksum` — byte identity against the recorded checksum. Proves integrity, not behaviour.
+* `restore_test` — the restored artifact is exercised and its behaviour recorded
+  (DEVELOPMENT_PLAN §13/§14; §17: "A restore test is performed and recorded").
+
+The default manifest uses `restore_test` for every state-bearing item (config, identity,
+storage_registry, notification_db, database, proxy, monitoring, instructions) and `checksum`
+for the compose definitions/templates.
+
+## 15. Restore plan (SPR2-A5-01) — ordered steps, prerequisites, verification gates
+
+Schema stamp: `restore-plan/1` (`RESTORE_PLAN_SCHEMA`). A `RestorePlan` is an ordered list of
+`RestoreStep` objects; each step carries `prerequisites` (step names that must complete — with
+their gates passed — strictly earlier), `restores` (the §11.3 categories it restores),
+`starts_services` / `validates_volumes` flags, and a **verification gate** (`verification_methods`
++ `verification_gate` prose — what must be OBSERVED to pass). Every step must carry a gate;
+`manual_check` gates record operator/executor observations, never automatic actions.
+
+Ordering rules — enforced at construction, refusing (`PlanError`) instead of silently
+reordering:
+
+1. Prerequisites must reference existing steps at strictly earlier positions (plans are
+   executed top-to-bottom; out-of-order plans are refused).
+2. **Databases before services that depend on them:** a service-starting step must have a
+   `database`-restoring step in its transitive prerequisite closure.
+3. **Config before data:** a step restoring a data category (`storage_registry`,
+   `notification_db`, `database`) must have a `config`-restoring step in its closure.
+4. **§11.4 volume validation:** a service-starting step must have a `validates_volumes` step in
+   its closure — "On boot, validate expected volumes before starting dependent services";
+   ambiguous or damaged volumes require administrator intervention, never automatic repair.
+5. A service-starting step restores nothing (its inputs are restored and verified earlier);
+   a volume-validation step restores nothing (a pure §11.4 check).
+6. Each category is restored by at most one step.
+
+`RestorePlan.replacement_host_plan()` returns the canonical plan (see §16). It is the structure
+the Pi-gated executor completes; the prose gates are the skeleton.
+
+## 16. Replacement-host checklist skeleton — completed by the Pi-gated executor
+
+> **Status: SKELETON (prose).** Every gate below is a verification the executor OBSERVES and
+> records on the replacement host. Nothing here has been executed; §17's acceptance criteria
+> ("Configuration and databases can be restored on a replacement host", "A restore test is
+> performed and recorded") remain **Pi-gated, pending** until the executor records the facts.
+
+| # | Step | Restores | Prerequisites | Gate (skeleton) |
+|---|---|---|---|---|
+| 1 | `verify-recovery-instructions` | `instructions` | — | Instructions bundle present; checksums match the manifest; operator confirms the recorded procedure is current. |
+| 2 | `restore-platform-configuration` | `compose`, `config` | 1 | Every restored definition/template matches its recorded checksum; encrypted items restored only into their secret-store locations, never left in plaintext. |
+| 3 | `restore-identity-and-access` | `identity` | 2 | Authorization decisions reproduce the recorded role/capability matrix (identity contract); credentials restored only from the encrypted secret store. |
+| 4 | `restore-reverse-proxy` | `proxy` | 2 | The restored configuration serves the recorded LAN-only surface; no router port forwarding (§14); credentials from the encrypted secret store. |
+| 5 | `restore-monitoring` | `monitoring`, `notification_db` | 2 | The notification store reopens with the `notification-schema` v1 stamp and only notification tables; recorded alert rules evaluate. |
+| 6 | `restore-storage-registry` | `storage_registry` | 2, 3 | The registry reopens at its recorded schema version and lists the expected volumes/allocations without modification; identities revalidated before any dependent service starts (§11.2, §11.4). |
+| 7 | `restore-databases` | `database` | 2, 3 | Databases open with their recorded schemas; recorded restore tests pass (§17). |
+| 8 | `verify-expected-volumes` | — (pure §11.4 check) | 6 | Every expected volume's recorded identity verified BEFORE any dependent service starts; ambiguous/damaged volumes require administrator intervention — automatic destructive repair is never run. |
+| 9 | `start-services` | — (starts services) | 4, 5, 7, 8 | Services come up healthy in their isolation groups (§11.1); the Recovery center shows backup status and the last restore test (§13 item 11). |
+| 10 | `record-restore-test` | — | 9 | The replacement-host restore test is performed, its result recorded in the Recovery center and the rehearsal outcome archived — the DEVELOPMENT_PLAN §13 acceptance gate. |
+
+The plan satisfies the ordering rules by construction: config (2) precedes every data
+restoration (5, 6, 7); the database restoration (7) and volume validation (8) precede the
+service start (9); the rehearsal record (10) closes the §13/§17 gate. The executor binds the
+`__TOKEN__` paths, performs the copies and the encryption, executes each step, and RECORDS each
+gate's observed result — completing this skeleton into the disaster-recovery runbook
+(DEVELOPMENT_PLAN §13 deliverable).
+
+## 17. Recovery secrets handling (ARCHITECTURE §11.3, §14, §15) — binding rules
+
+1. **Secrets live only in the encrypted secret store.** The recovery model never stores,
+   accepts or represents a secret value. Secret VALUES live exclusively in the deployment-time
+   secret store (§15: "Secrets: dedicated secure secret store or protected environment/config
+   files"); the manifest records secret LOCATIONS and their encryption requirements only.
+2. **Secret-bearing items are encrypted at rest in the recovery bundle.** The default manifest
+   marks `config`, `database` and `proxy` as `encrypted_required` (config carries the Syncthing
+   GUI credentials/API key per §10 above and the Samba passdb; the database may carry
+   credential/session material; proxy configurations commonly embed access credentials).
+   Encryption is IMPLEMENTED by the executor (Pi-gated) — this model only records the
+   requirement.
+3. **No plaintext credentials in documentation or source control** (§11.3). This README
+   describes the secret store; it contains no credentials — the doc-contract test suite asserts
+   the placeholder convention (`password=<…>` shapes must be placeholders).
+4. **Access control travels with the bundle contract.** §11.3 requires access-controlled
+   secret backups; the recovery bundle is therefore not a world-readable share — the executor
+   records the access-control decision at deployment (R2/R3 owner-gated), and delegated access
+   to another user's backup data remains grant-only (`identity/grants.py`, §6.3 above).
+5. **The real `.env` files are never swept into the `compose` item.** The committed
+   `.env.example` files are placeholder-only (proven by the secret-hygiene tests); real
+   environment values are deployment decisions that belong to the encrypted
+   config/secret-store scope.
+6. **Cross-checking is part of the contract:** the recovery test suite re-asserts the
+   monitoring notification schema stamp (dedicated DB, `notification-schema` v1) so the
+   `notification_db` item cannot silently drift from the store it names.
