@@ -73,6 +73,14 @@ services:
       PLATFORM_HOST: "${PLATFORM_HOST:-localhost}"
       # Where the admin-UI static build is mounted (see volumes below).
       ADMIN_UI_ROOT: "${ADMIN_UI_ROOT:-/srv/admin-ui}"
+      # The socket PATH inside the container (SPR2-A8-07 L-4 forwarding, A0
+      # decision): the Caddyfile consumes {$CONTROLPLANE_SOCKET_PATH}; this
+      # entry forwards the deployment .env value — with the same fallback as
+      # the Caddyfile — so the knob is real end-to-end (one authoritative
+      # default, one consumer). Overriding it in .env must keep the value
+      # INSIDE the mounted socket directory (see the volume below) or the
+      # proxy points at a socket that does not exist in the container.
+      CONTROLPLANE_SOCKET_PATH: "${CONTROLPLANE_SOCKET_PATH:-/run/olympus/controlplane/controlplane.sock}"
       # NOTE: no CONTROLPLANE_UPSTREAM / host-gateway variable exists — the
       # control plane is reached over its UNIX SOCKET (ADR-0004), not TCP.
     ports:

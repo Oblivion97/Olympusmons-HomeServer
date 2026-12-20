@@ -59,6 +59,12 @@ rejected by SPR2-A8-04 F-1 and is dissolved):
   deployment the API runs `uvicorn --uds <socket> controlplane.app:create_app
   --factory` (the app's actual import form, controlplane/README.md §1).
   Read-only surface: GET routes + the pure `POST /api/v1/admission/evaluate`.
+* **Socket-path knob wired end-to-end (SPR2-A8-07 L-4, A0 directs FORWARD):**
+  compose forwards `CONTROLPLANE_SOCKET_PATH` to the container environment
+  (same fallback as the Caddyfile definition — one authoritative definition,
+  one consumer), so a deployment `.env` override reaches Caddy. The override
+  must stay INSIDE the mounted socket directory (`CONTROLPLANE_SOCKET_DIR`)
+  or the proxy points at a socket that does not exist in the container.
 * Why the old host-gateway path was wrong (recorded so it is not re-introduced):
   from a bridged container, `host.docker.internal` (via `host-gateway`)
   resolves to the docker bridge gateway IP — **not** host loopback — so a
