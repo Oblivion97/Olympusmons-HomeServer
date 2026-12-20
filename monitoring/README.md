@@ -22,6 +22,8 @@ dataclass.
 | §9.3 workload priority | `policy.WorkloadClass`, `policy.WorkloadPriorityPolicy` (data, policy-based ordering) |
 | §9.4 conservative capacity | `policy.AdmissionPolicy` defaults + `requires_benchmark_evidence` cap lock |
 | §9.5 benchmark acceptance | "Pi-measurement path" below — how measured results replace the defaults |
+| §12 notification center (SPR2-A7-03) | `alerts.AlertRule` + `evaluate_alert_rules`, `NotificationStore` (dedicated DB), `render_message` redaction, `channels` interface-only adapters |
+| §11.2 "Notify administrators" | drive-removed/unexpected-disconnect rules below |
 
 ## Snapshot shape (`ResourceSnapshot`)
 
@@ -260,6 +262,158 @@ placeholder, not a guarantee. The measurement path that replaces them:
 - The model reasons about one admission at a time; sustained-pressure
   detection is caller-supplied history (`pressure_sustained`), not inferred
   here (a pure function has no memory of past snapshots).
+
+# Notification contract (SPR2-A7-03, ARCHITECTURE §12)
+
+Every §12 event class must produce a notification the admin can see and
+acknowledge; the in-dashboard center comes first (Telegram/email optional),
+and "notifications must not expose private filenames to unauthorized users."
+This package ships the pure rule matrix, the store and the redaction policy —
+channel adapters are interface-only (`monitoring.channels`; no network code).
+
+## Rule matrix (`alerts.DEFAULT_ALERT_RULES`)
+
+`evaluate_alert_rules(context, policy=None) -> list[FiredAlert]` is pure: the
+clock for staleness checks comes from the context (`now`), never from the
+environment.  Rules whose required context keys are absent are skipped;
+malformed values for present keys raise `AlertContextError` (fail closed —
+nothing is silently hidden).  Rule order (and per-entry order) is
+deterministic.
+
+| Code | Sev | Source | Trigger (context requirement) | Template |
+| --- | --- | --- | --- | --- |
+| `storage_capacity_warning` | warning | storage | `volume_threshold_warning` (`volumes`) | "Storage capacity warning on volume '{volume}' (level: {level})" |
+| `storage_capacity_critical` | critical | storage | `volume_threshold_critical` (`volumes`) | "Storage capacity critical on volume '{volume}' (level: {level})" |
+| `playback_admission_rejected` | warning | monitoring | `admission_outcome_rejected` (`admission`) | "Playback admission rejected for a new stream" |
+| `playback_admission_warned` | info | monitoring | `admission_outcome_warned` (`admission`) | "Playback admission warning for a new stream" |
+| `download_paused` | info | media | `download_paused` (`media`) | "Download paused due to storage/resource pressure" |
+| `backup_job_failed` | critical | backup | `backup_job_failed` (`backup`) | "Backup job failed: {job}" |
+| `backup_stale` | warning | backup | `backup_stale` (`backup`, `now`) | "Backup for '{folder}' is stale ({age_hours} h since last sync, limit {limit_hours} h)" |
+| `drive_attached` | info | storage | `drive_event_attached` (`storage_events`) | "Drive attached: '{volume}'" |
+| `drive_removed` | warning | storage | `drive_event_removed` (`storage_events`) | "Drive removed: '{volume}'" |
+| `drive_unexpected_disconnect` | critical | storage | `drive_event_unexpected_disconnect` (`storage_events`) | "Drive unexpectedly disconnected: '{volume}'" |
+| `ejection_blocked` | warning | storage | `eject_event_blocked` (`storage_events`) | "Ejection blocked for volume '{volume}'" |
+| `ejection_completed` | info | storage | `eject_event_completed` (`storage_events`) | "Ejection completed for volume '{volume}'" |
+| `migration_completed` | info | storage | `migration_event_completed` (`storage_events`) | "Migration completed for volume '{volume}'" |
+| `migration_failed` | critical | storage | `migration_event_failed` (`storage_events`) | "Migration failed for volume '{volume}'" |
+| `container_restart_loop` | critical | host | `container_restart_loop` (`host`) — disabled until `AlertPolicy.container_restart_loop_threshold` is configured (≥ 2) | "Container restart loop detected ({restarts} restarts)" |
+| `host_thermal_issue` | warning | host | `host_thermal_warning` (`host`) — ≥ 75 °C (admission warning threshold) | "Host temperature high: {temperature_c} °C (limit {limit_c} °C)" |
+| `host_thermal_overheat` | critical | host | `host_thermal_overheat` (`host`) — ≥ 80 °C (admission reject threshold) | "Host temperature critical: {temperature_c} °C (limit {limit_c} °C)" |
+| `host_thermal_throttling` | critical | host | `host_thermal_throttling` (`host`) | "Host CPU is thermally throttled" |
+| `host_network_issue` | warning | host | `host_network_issue` (`host`) — disabled until `AlertPolicy.network_issue_bandwidth_floor_kbps` is configured | "Host network bandwidth low: {bandwidth_kbps} kbps (floor {floor_kbps} kbps)" |
+| `telemetry_stale` | warning | monitoring | `telemetry_stale` (`telemetry`) — A7 addition: fail-closed visibility for telemetry gaps | "Telemetry sources stale: {sources}" |
+
+Context keys (all caller-provided; unknown keys ignored, missing keys skip
+their rules):
+
+- `volumes`: list of `{"volume_key", "level", "mount_point"?}` — `level` is
+  the storage §7.4 threshold-engine level (`ok`…`emergency`); warning fires
+  at ≥ `warning`, critical at ≥ `critical`.  No storage numbers are
+  duplicated here.
+- `admission`: `{"outcome", "reasons"?}` — the admission `Decision` outcome
+  (`temporarily_reject` / `allow_with_warning`).
+- `media`: `{"download_paused": bool}`.
+- `backup`: `{"failed_jobs": [{"job", "error"?}], "stale_folders":
+  [{"folder", "interval_seconds", "last_successful_sync"}]}` — staleness is
+  `now - last_successful_sync > interval × slack` with the published slack
+  (`AlertPolicy.backup_stale_slack_multiplier`, default ×2 per
+  backup/README.md §8; the boundary is strict-`>`).
+- `storage_events`: per-§12-class lists (`drive_event_attached`,
+  `drive_event_removed`, `drive_event_unexpected_disconnect`,
+  `eject_event_blocked`, `eject_event_completed`,
+  `migration_event_completed`, `migration_event_failed`) of
+  `{"volume_key", "mount_point"?, "reason"?}`.
+- `host`: `{"temperature_c"?, "thermal_throttling"?, "container_restarts"?,
+  "available_bandwidth_kbps"?}`.
+- `telemetry`: `{"stale_sources": [...]}`.
+- `now`: timezone-aware ISO-8601 (required only by the staleness rule).
+
+Severity choices (info/warning/critical per rule) are A7 design decisions —
+the architecture fixes the event classes, not severities; they are documented
+here and pinned by tests.  Dedup windows default to 0 (coalesce only
+same-instant repeats); deployers set windows per rule deliberately.
+
+## Sensitive-parameter policy and the audience model
+
+Every message parameter is a `NotificationParam(name, value, sensitive)`.
+The emitter marks sensitive flags at the model level — anything that could
+expose private filenames or user data: mount paths, backup folder/job
+identifiers, error messages (they embed paths), migration source/destination
+paths. Rendering takes an `Audience`:
+
+- `Audience.ADMIN` — authorized administrator: sees every value.
+- `Audience.GENERAL` — unauthorized/other users: sensitive parameters render
+  as `[redacted]` (`REDACTED_PLACEHOLDER`); non-sensitive values render
+  as-is.  The general audience therefore never sees a private filename —
+  this is the §12 requirement, enforced by construction and pinned by tests.
+
+Templates are validated at construction: every placeholder must have a
+matching parameter (`MessageFormatError` otherwise), so rendering can never
+fail for persisted records.  Templates and params are stored in the record;
+`record.render(audience)` / `render_message(template, params, audience)`.
+
+## Store contract (`NotificationStore`)
+
+Dedicated SQLite database (``notification-schema`` v1; `schema_version`,
+`notifications`, `audit_events` tables — deployer chooses the path).  The
+open contract mirrors the storage registry (N1/N2/F-6 parity):
+
+* every refused open raises `NotificationSchemaError` with **zero writes**
+  (byte-identical file, stable repeated opens): wrong version stamp, any
+  non-notification table (dedicated DBs, with or without a stamp), a
+  notification-named table whose column set does not match the v1 DDL, or a
+  file that is not a readable SQLite database;
+* only an empty database (or an interrupted v1 init whose tables match the
+  v1 shapes) receives the recovery DDL — atomic inside one transaction;
+* mutations run inside `BEGIN IMMEDIATE` and return the record built from
+  the same transaction's committed state (F-6); persisted corruption
+  (unparseable params/timestamps, impossible state) is refused on read and
+  surfaced loudly (F-1 style).
+
+```python
+from monitoring import FiredAlert, NotificationStore
+
+store = NotificationStore("path/to/notifications.sqlite3",
+                          authorized_actors=("admin", "oncall"))
+record, created = store.emit(fired_alert, actor="backup-monitor")
+record, created = store.emit(fired_alert, actor="backup-monitor")  # same code+source
+                                                                   # within the rule's
+                                                                   # window → count + 1
+acked = store.ack(record.id, actor="admin")      # requires an authorized actor
+resolved = store.resolve(record.id, actor="admin")
+store.list(severity=..., source=..., state=..., limit=...)
+store.events(notification_id=..., category=..., limit=100)
+```
+
+* **Dedup/coalescing:** same `(code, source)` with an *active* record whose
+  `created_at` is within the alert's dedup window updates that record's
+  `count` and takes the newest params.  Outside the window, or when the
+  matching record is acknowledged/resolved, a new record starts (an
+  acknowledged record means "seen"; a new cycle deserves fresh attention).
+* **Acknowledge:** requires a non-empty actor **and** membership in
+  `authorized_actors` (exact match).  Unauthorized/unknown-id/state-refused
+  acks raise (`NotificationPermissionError` / `NotificationNotFound` /
+  `NotificationStateError`) and are audited; repeated acks are no-ops
+  (audited).  An acknowledged record always carries `ack_by`/`ack_at`; an
+  active record never does.
+* **Resolve:** same authorization; from `active` or `acknowledged` to
+  `resolved` (ack stamps are preserved); repeated resolves are no-ops.
+* **Audit events** (established storage style): categories `notifications`
+  (`notification_emitted`, `notification_coalesced`) and `acknowledgement`
+  (`notification_acked`, `notification_ack_noop`, `notification_ack_refused`,
+  `notification_resolved`, `notification_resolve_noop`,
+  `notification_resolve_refused`).  Refusal audits persist in their own
+  transaction with `notification_id=NULL` and the id in the details (F-4
+  style).  Audit details never duplicate sensitive parameters.
+
+## Channels (interface-only)
+
+`InDashboardChannel` is always available and network-free: it renders the
+record for the requested audience (the store is the dashboard backend).
+`TelegramChannel`/`EmailChannel` are interfaces: `send()` raises
+`NotConfiguredError` without a `ChannelConfig` and `NotImplementedError`
+with one — real delivery is Pi-gated later work.  No network code ships in
+this package.
 
 ## Running the tests
 
