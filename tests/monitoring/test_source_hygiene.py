@@ -1,9 +1,12 @@
 """Unit tests for the purity and portability contract of ``monitoring/``.
 
-The brief requires: pure functions only (no telemetry collection, no OS
-probing), stdlib only, a Python API surface of at most 3.11, and a decision
-type that cannot express terminating an existing stream.  These tests scan
-the package source to keep those promises true.
+The packages require: pure decision functions (no telemetry collection, no
+OS probing), stdlib only, a Python API surface of at most 3.11, and a
+decision type that cannot express terminating an existing stream.  The §12
+notification store (SPR2-A7-03) is the documented exception to "no I/O": it
+is a local SQLite store in a dedicated database — still no OS probing, no
+telemetry collection and no network code, which these tests keep
+mechanically true.
 """
 
 from __future__ import annotations
@@ -17,9 +20,22 @@ import monitoring
 
 PACKAGE_DIR = pathlib.Path(__file__).resolve().parents[2] / "monitoring"
 
-#: The complete set of modules the pure decision model may import.
-#: ``__future__`` only enables postponed annotation evaluation.
-ALLOWED_IMPORTS = {"__future__", "dataclasses", "enum", "math", "typing"}
+#: The complete set of modules the monitoring package may import.
+#: ``__future__`` enables postponed annotations; ``sqlite3``/``json``/
+#: ``datetime``/``string`` serve the §12 notification store (local DB and
+#: message rendering only — no network, no OS probing, no telemetry).
+ALLOWED_IMPORTS = {
+    "__future__",
+    "contextlib",
+    "dataclasses",
+    "datetime",
+    "enum",
+    "json",
+    "math",
+    "sqlite3",
+    "string",
+    "typing",
+}
 
 #: Raw text tokens that must never appear in ``monitoring/`` sources
 #: (SPR1-A8-06 LOW-4): no file I/O, no process/socket/URL access, and no
