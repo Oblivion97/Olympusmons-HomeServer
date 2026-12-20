@@ -1,0 +1,176 @@
+# ============================================================================
+# Olympus Mons — Platform service group (reverse proxy) — SPR2-A0-02
+# Owner: A0-delegated integration engineer · ARCHITECTURE §5 (unified entry
+# point, LAN/Tailscale only), §14 (security model)
+#
+# STATUS: AUTHORING ONLY (risk class R1). This file has never been executed.
+# Docker Compose exists only on the Pi; deployment is a separate, Pi-gated,
+# owner-approved task. Nothing here touches a live system. The Caddy binary
+# is ABSENT on the dev host — structural validation only (platform/
+# validate_platform.py); `caddy validate` + `docker compose config` are
+# Pi-gated deployment steps.
+#
+# IMAGE PIN (re-verified at authoring time, 2026-12-20, via the Docker Hub
+# registry API — primary source, same method as
+# docs/research/arm64-image-survey.md §2.10):
+#   https://hub.docker.com/v2/repositories/library/caddy/tags/2.11.9-alpine
+#   Tag `2.11.9-alpine` (last pushed 2026-11-13T08:52:38Z) is an OCI manifest
+#   list (amd64, ppc64le, s390x, arm/v7, arm64/v8, arm/v6, riscv64):
+#     - manifest-list (index) digest pinned below:
+#         sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+#     - linux/arm64 per-arch image digest (the artifact the Pi will run):
+#         sha256:9ee998103a2bc0d4392bbe9738b4069da1562d6920b3cd8088cfd098a8270120
+#         (compressed size 23,506,604 bytes ≈ 22.4 MiB; arm64/v8 confirmed)
+#   SURVEY CORRECTION (this re-verification): the survey §2.10 row recorded
+#   `sha256:9ee998…` as the "manifest list" digest; today's registry API shows
+#   that value is the arm64 PER-ARCH digest and the current tag digest is
+#   `sha256:003a97…` (tag not re-pushed since 2026-11-13 — labeling, not drift).
+#   The pin below freezes the manifest the tag pointed at on 2026-12-20.
+#   A digest-pinned pull on the Pi must be re-verified at deployment (survey
+#   §3: registry evidence ≠ local artifact). Never `:latest`.
+#
+# ROUTING: platform/Caddyfile.template is the routing config (admin UI static
+# + /api/v1/* + /openapi.json → controlplane via UNIX SOCKET + /healthz; Seerr
+# keeps its standalone port 5055 per ARCHITECTURE §5 — see the template's
+# commented pattern). UPSTREAM CONTRACT (ADR-0004, SPR2-A8-04 F-1 remediation):
+# the control plane runs on the HOST (ADR-0001) and is exposed to Caddy over a
+# UNIX DOMAIN SOCKET — NO TCP port at all (uvicorn --uds at deployment; its
+# documented TCP form is development-only). No port collision and no
+# host-gateway path exist by construction. The socket DIRECTORY is bind-mounted
+# below; connecting requires WRITE permission on the socket file — the
+# deployment scopes the socket-directory permissions (checklist item,
+# platform/README.md §2/§4).
+#
+# CROSS-GROUP PORT ALLOCATION (ADR-0004; maintained in platform/README.md §3):
+#   8080  = Caddy ENTRY (host loopback default)   ← this compose file
+#   2019  = Caddy admin (container-internal loopback, never published)
+#   5055  = Seerr standalone (media group)
+#   8096  = Jellyfin (future, media group)
+#   22000/tcp+quic, 21027/udp = Syncthing (backup group)
+#   controlplane = NO TCP (unix socket)
+# ENTRY_PORT is the CADDY ENTRY PORT ONLY. Any new service claim must check
+# the table before taking a port.
+#
+# EXPOSURE: every published port is bound to the HOST LOOPBACK by default
+# (tunnel-only access: SSH or Tailscale, ARCHITECTURE §14). Changing an
+# ENTRY_BIND_ADDRESS/BIND_ADDRESS default to a LAN interface — or publishing
+# 443 (TLS lane) — is an R3, owner-gated change at deployment. NO router
+# port-forwarding, ever (§14). No public exposure.
+# ============================================================================
+
+name: olympus-platform
+
+services:
+  caddy:
+    # Tag + manifest-list digest, re-verified 2026-12-20 (see header).
+    image: library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    container_name: olympus-platform-caddy
+    # Routing variables consumed by the Caddyfile template ({$VAR:-default}).
+    # Defaults keep everything loopback/tunnel-oriented; overriding them is a
+    # deployment decision (LAN-facing names/ports are R3, owner-gated).
+    environment:
+      # Site name of the unified entry point (no DNS assumption made here).
+      PLATFORM_HOST: "${PLATFORM_HOST:-localhost}"
+      # Where the admin-UI static build is mounted (see volumes below).
+      ADMIN_UI_ROOT: "${ADMIN_UI_ROOT:-/srv/admin-ui}"
+      # NOTE: no CONTROLPLANE_UPSTREAM / host-gateway variable exists — the
+      # control plane is reached over its UNIX SOCKET (ADR-0004), not TCP.
+    ports:
+      # ---- Unified entry point (HTTP). HOST loopback ONLY by default:
+      # reachable through an SSH/Tailscale tunnel (ARCHITECTURE §14).
+      # Widening the host bind to a LAN/Tailscale interface, or changing the
+      # host port, is an R3 owner-gated change. Container side stays :80.
+      - "${ENTRY_BIND_ADDRESS:-127.0.0.1}:${ENTRY_PORT:-8080}:80"
+      # ---- TLS LANE (R3, commented): publishing 443 is part of the
+      # deployment-phase TLS/Tailscale decision (ARCHITECTURE §14 "HTTPS for
+      # remote/browser access where supported"). Never publish 443 while the
+      # Caddyfile still has auto_https off.
+      # - "${ENTRY_BIND_ADDRESS:-127.0.0.1}:443:443"   # TLS-LANE (R3)
+    volumes:
+      # Control-plane UNIX socket directory (ADR-0004): the narrow host
+      # directory holding controlplane.sock, bind-mounted so Caddy can
+      # connect. NOT read-only — connecting to a Unix socket requires WRITE
+      # permission on the socket file. The deployment must scope the socket
+      # directory/file permissions (who may connect is an owner decision at
+      # deployment; the control plane creates the socket via `uvicorn --uds`,
+      # systemd unit per ADR-0004). Narrow mount: the container sees ONLY
+      # this runtime directory — never the whole /run.
+      - type: bind
+        source: ${CONTROLPLANE_SOCKET_DIR:?set CONTROLPLANE_SOCKET_DIR in .env - must match the uvicorn --uds directory (ADR-0004)}
+        target: /run/olympus/controlplane
+      # Routing config: deployment instantiates the template (env values come
+      # from the gitignored deployment .env — never committed, §14 secrets).
+      # Read-only: the proxy must never be able to rewrite its own config.
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+      # Caddy state (certificates when the TLS lane is ever enabled) and
+      # instance config live on named volumes on SYSTEM storage (§15:
+      # platform configuration is platform-administrator owned; keep service
+      # state off user-data volumes).
+      - type: volume
+        source: caddy_data
+        target: /data
+      - type: volume
+        source: caddy_config
+        target: /config
+    healthcheck:
+      # /healthz is served by the Caddyfile (information-free 200 "ok",
+      # loopback-visible only through the loopback-bound publish). busybox
+      # wget ships in the alpine image [U — Pi-gated: verify the probe binary
+      # exists and that this probe actually reaches /healthz; the probe's
+      # Host header is 127.0.0.1:80 while the site is {$PLATFORM_HOST:-localhost}
+      # — see SPR2-A8-04 F-3 and platform/README.md §5].
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "3", "http://127.0.0.1:80/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    # Controlled restart policy (§14): auto-restart on failure and on reboot,
+    # but a manual stop stays stopped across daemon restarts.
+    restart: unless-stopped
+    stop_grace_period: 10s
+    security_opt:
+      # Least privilege (§14): no privilege escalation inside the container.
+      - no-new-privileges:true
+    cap_drop:
+      # All Linux capabilities dropped except the one needed to bind the
+      # container-internal :80 listener (§14 least-privilege containers).
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    # NOTE: no Docker socket mount, no privileged mode, no host network mode
+    # (§14: "No Docker socket exposure to ordinary applications", least
+    # privilege). Non-root user mapping inside the container is a deployment
+    # hardening option (Pi-gated) — the official image runs as root and needs
+    # CAP_NET_BIND_SERVICE + writable /data for the TLS lane.
+    # ---- Conservative resource limits for the 8 GB Pi (§14). Caddy's idle
+    # footprint is small (≈ tens of MiB — runtime figures UNVERIFIED until
+    # target validation). 128 MiB ceiling bounds blast radius; 0.25 CPU keeps
+    # proxying from crowding media workloads (§9). Re-tune only from measured
+    # Pi evidence (§9.5).
+    mem_limit: 128m
+    mem_reservation: 32m
+    cpus: 0.25
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+networks:
+  # Dedicated platform-gateway bridge (§11.1 group isolation): this compose
+  # project shares no network with the media or backup groups. The control
+  # plane is reached over its unix socket (ADR-0004) — no TCP upstream path
+  # exists and no host-gateway mapping is used (dissolved, see header); media
+  # services stay on their own standalone host-loopback ports (one owner per
+  # port, ADR-0004 allocation table). No external network attached.
+  platform-gateway:
+    driver: bridge
+
+volumes:
+  # Named volumes (system-storage backed at deployment; §15 platform config).
+  caddy_data: {}
+  caddy_config: {}
