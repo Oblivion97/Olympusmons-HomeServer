@@ -406,6 +406,18 @@ describe('MediaView (mock fixtures)', () => {
     expect(target.textContent).toContain('download-staging-sample.bin');
     expect(target.textContent).toContain('throttle_pause_background_downloads');
   });
+
+  it('states the missing plan-timestamp contract instead of rendering "generated never" (LOW-C)', async () => {
+    const target = render(MediaView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="media-services"] tbody tr').length).toBe(7);
+    });
+    // ThrottlingPlanView has no timestamp field — the view says so explicitly
+    // (deferred-surface notice pattern), never a fabricated "generated never".
+    expect(target.textContent).toContain('No plan timestamp in the contract');
+    expect(target.textContent).toContain('no generated_at field');
+    expect(target.textContent).not.toContain('generated never');
+  });
 });
 
 describe('RolesView (reconciled identity shape)', () => {

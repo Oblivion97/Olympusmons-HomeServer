@@ -6,7 +6,7 @@
   import DisabledAction from '../lib/components/DisabledAction.svelte';
   import Notice from '../lib/components/Notice.svelte';
   import ProblemNotice from '../lib/components/ProblemNotice.svelte';
-  import { formatBitrate, formatBytes, formatTimestamp } from '../lib/format';
+  import { formatBitrate, formatBytes } from '../lib/format';
 
   /**
    * Media status stub (ARCHITECTURE §13 §6; media/README.md).
@@ -120,8 +120,27 @@
         {#each status.last_throttling_plan.reason_codes as code, codeIndex (code + String(codeIndex))}
           <code>{code}</code>{#if codeIndex < status.last_throttling_plan.reason_codes.length - 1}{', '}{/if}
         {/each}
-        · generated {formatTimestamp(null)}
       </p>
+      {#if live}
+        <Notice tone="warning" title="Plan metadata deferred (live API)">
+          The throttling plan carries <strong>no timestamp field</strong> in the
+          published contract (<code>ThrottlingPlanView</code> mirrors
+          <code>media/throttling.py ThrottlingPlan</code>: outcome, steps,
+          alternative, retry_advisable, reason_codes — nothing else), and the
+          persisted-plan surface is deferred (Q9/Q10, controlplane/README.md
+          §4). When a plan store lands, its provenance (generated_at, policy
+          profile) renders here. This display is the honest placeholder — no
+          fabricated timestamp is shown.
+        </Notice>
+      {:else}
+        <Notice tone="info" title="No plan timestamp in the contract">
+          The plan is a computed artifact — <code>ThrottlingPlanView</code> has
+          no generated_at field (LOW-C), and no plan store exists yet (Q10,
+          deferred). A timestamp renders here only when the deferred
+          media-status surface serves one; nothing is fabricated in the
+          meantime.
+        </Notice>
+      {/if}
       <ol class="plan">
         {#each status.last_throttling_plan.steps as step, index (step.action + String(index))}
           <li>
