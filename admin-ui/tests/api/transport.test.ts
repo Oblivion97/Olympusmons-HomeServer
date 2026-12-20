@@ -13,6 +13,7 @@ import { createValidatingTransport } from '../../api/adapters/validate';
 import { createHttpTransport } from '../../api/adapters/http';
 import { UnconfiguredApiTransport, createDefaultClient, resolveApiMode } from '../../api/config';
 import { ApiProblem, isApiProblem } from '../../api/errors';
+import { API_ERROR_CODES } from '../../api/types';
 
 /* ------------------------------------------------------------------ */
 /* Fetch-mock fixtures — RECONCILED shapes (controlplane/models.py)   */
@@ -268,7 +269,9 @@ describe('validating transport over the http adapter (fetch-mock, reconciled sha
     await expect(failing.request('/api/v1/volumes/fs%3Anope')).rejects.toMatchObject({
       code: 'unknown_volume',
     });
-    // Deferred surfaces (explorer, alerts, …) answer not_found on the live API.
+    // Deferred surfaces (explorer, admission stores, backup users, …) answer
+    // not_found on the live API. (Alerts are no longer deferred: the
+    // notifications list is served — SPR2-A0-05.)
     await expect(failing.request(ENDPOINTS.explorerSearch)).rejects.toMatchObject({
       code: 'not_found',
       status: 404,
@@ -379,6 +382,164 @@ describe('validating transport over the http adapter (fetch-mock, reconciled sha
     );
     expect(transport.source.mode).toBe('http');
     expect(transport.source.note).toContain('http://127.0.0.1:8080');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Notifications (SPR2-A0-05 reconciled shapes, ADR-0005 audience)    */
+/* ------------------------------------------------------------------ */
+
+const NOTIFICATIONS_RESPONSE = {
+  generated_at: '2026-12-19T18:30:00Z',
+  notifications: [
+    {
+      id: 1,
+      severity: 'critical',
+      source: 'storage',
+      code: 'storage_capacity_critical',
+      state: 'active',
+      count: 1,
+      created_at: '2026-12-19T17:20:00Z',
+      updated_at: '2026-12-19T17:20:00Z',
+      ack_by: null,
+      ack_at: null,
+      message: "Storage capacity critical on volume 'Backup Drive Bravo' (level: 85)",
+    },
+    {
+      id: 4,
+      severity: 'warning',
+      source: 'backup',
+      code: 'backup_stale',
+      state: 'acknowledged',
+      count: 1,
+      created_at: '2026-12-19T12:00:00Z',
+      updated_at: '2026-12-19T13:30:00Z',
+      ack_by: 'backup-administrator',
+      ack_at: '2026-12-19T13:30:00Z',
+      // R7-1: the GENERAL rendering — sensitive params are [redacted] server-side.
+      message: 'Backup for [redacted] is stale (36 h since last sync, limit 24 h)',
+    },
+  ],
+  count: 2,
+  total: 8,
+  limit: 2,
+  offset: 0,
+};
+
+describe('notifications endpoint over the http adapter (fetch-mock, SPR2-A0-05)', () => {
+  it('passes the reconciled notification page through the guards, filters included', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const transport = createValidatingTransport(
+      httpFixture((url, init) => {
+        calls.push({ url, init });
+        return jsonResponse(NOTIFICATIONS_RESPONSE);
+      }),
+    );
+    const client = createClient(transport);
+    const page = await client.listNotifications({
+      severity: 'warning',
+      source: 'backup',
+      state: 'acknowledged',
+      limit: 2,
+      offset: 0,
+    });
+    expect(page.count).toBe(2);
+    expect(page.total).toBe(8); // the honest, exact total
+    expect(page.notifications[1]?.message).toContain('[redacted]');
+    expect(page.notifications[1]?.ack_by).toBe('backup-administrator');
+    // All five filters travel as query params on the GET.
+    expect(calls[0]?.url).toBe(
+      'http://127.0.0.1:8080/api/v1/notifications?severity=warning&source=backup&state=acknowledged&limit=2&offset=0',
+    );
+    expect(calls[0]?.init.method).toBe('GET');
+  });
+
+  it('maps the notification error envelopes to typed problems exactly like the API', async () => {
+    // In-handler checks → validation_error (400):
+    const validator = createValidatingTransport(
+      httpFixture((url) =>
+        url.includes('severity=')
+          ? errorEnvelope(
+              'validation_error',
+              "unknown notification severity 'notice'; expected one of ['info', 'warning', 'critical']",
+              400,
+            )
+          : errorEnvelope('unavailable', 'x', 503),
+      ),
+    );
+    await expect(validator.request(ENDPOINTS.notifications, { query: { severity: 'notice' } }))
+      .rejects.toMatchObject({ code: 'validation_error', status: 400 });
+
+    // FastAPI Query constraints (limit/offset) → bad_request (400):
+    const constrained = createValidatingTransport(
+      httpFixture(() =>
+        errorEnvelope('bad_request', 'request does not match the API contract', 400),
+      ),
+    );
+    await expect(
+      constrained.request(ENDPOINTS.notifications, { query: { limit: '501' } }),
+    ).rejects.toMatchObject({ code: 'bad_request', status: 400 });
+  });
+
+  it('renders degraded states for notification-store failures (never fabricated data)', async () => {
+    const unavailable = createValidatingTransport(
+      httpFixture(() =>
+        errorEnvelope(
+          'unavailable',
+          'Notification store database is not configured (set OLYMPUS_NOTIFICATION_DB)',
+          503,
+        ),
+      ),
+    );
+    await expect(unavailable.request(ENDPOINTS.notifications)).rejects.toMatchObject({
+      code: 'unavailable',
+      status: 503,
+    });
+    const schema = createValidatingTransport(
+      httpFixture(() => errorEnvelope('schema_error', 'not an olympus notification store', 503)),
+    );
+    await expect(schema.request(ENDPOINTS.notifications)).rejects.toMatchObject({
+      code: 'schema_error',
+      status: 503,
+    });
+  });
+
+  it('pins the ADR-0005 vocabulary: mutations_disabled belongs to the mutation pair, never the list', () => {
+    // The client exposes no ack/resolve (GET-only), so 503 mutations_disabled
+    // can only ever be a mutation stubs' copy concern — the list surface
+    // cannot produce it. The vocabulary pins the code's existence.
+    expect(API_ERROR_CODES).toContain('mutations_disabled');
+    expect(API_ERROR_CODES).toContain('unknown_notification');
+  });
+
+  it('fails closed on notification contract drift', async () => {
+    // Missing the honest total → contract_violation.
+    const missingTotal = { ...NOTIFICATIONS_RESPONSE };
+    delete (missingTotal as Record<string, unknown>)['total'];
+    const noTotal = createValidatingTransport(httpFixture(() => jsonResponse(missingTotal)));
+    await expect(noTotal.request(ENDPOINTS.notifications)).rejects.toMatchObject({
+      code: 'contract_violation',
+    });
+
+    // A severity outside the store enum (the old 4-member UI assumption) →
+    // contract_violation, never rendered.
+    const withNotice = JSON.parse(JSON.stringify(NOTIFICATIONS_RESPONSE));
+    withNotice.notifications[0].severity = 'notice';
+    const badSeverity = createValidatingTransport(httpFixture(() => jsonResponse(withNotice)));
+    await expect(badSeverity.request(ENDPOINTS.notifications)).rejects.toMatchObject({
+      code: 'contract_violation',
+      message: expect.stringContaining('severity'),
+    });
+
+    // An empty message (R7-1: the GENERAL rendering is always present) →
+    // contract_violation.
+    const emptyMessage = JSON.parse(JSON.stringify(NOTIFICATIONS_RESPONSE));
+    emptyMessage.notifications[0].message = '';
+    const badMessage = createValidatingTransport(httpFixture(() => jsonResponse(emptyMessage)));
+    await expect(badMessage.request(ENDPOINTS.notifications)).rejects.toMatchObject({
+      code: 'contract_violation',
+      message: expect.stringContaining('message'),
+    });
   });
 });
 

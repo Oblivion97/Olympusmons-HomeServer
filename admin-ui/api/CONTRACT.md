@@ -58,10 +58,25 @@ banner):
 | `GET /api/v1/explorer/search` | **deferred** (later task) | the §7.6/§7.7 file-inventory indexer does not exist yet (storage/README §13) |
 | `GET /api/v1/admission/decisions` | **amended/deferred** | decisions are not persisted (the monitoring engine is a pure function with no store); evaluation is served by `POST /admission/evaluate`; a decision *store* would need its own task |
 | `GET /api/v1/admission/policy` | **deferred** | no policy store; the active policy is always `DEFAULT_ADMISSION_POLICY` (§9.4 conservative), documented in every evaluate response (`policy_profile` + `policy_note`) |
-| `GET /api/v1/alerts` | **deferred** | no notification-center contract/store exists (the envelope is an ASSUMPTION; acknowledgement is a mutation) |
 | `GET /api/v1/backup/users` | **deferred** | needs Syncthing telemetry (backup/README §8 plan, Pi-gated) + a policy store |
 | `GET /api/v1/media/status` | **deferred** | media group is AUTHORING ONLY; runtime health is Pi-gated; download-queue executor is a later task |
 | `GET /api/v1/volumes/{key}/audit` | **superseded** | replaced by `GET /api/v1/audit?volume_key={key}` — one audit surface covering BOTH registries (dependency events also carry `volume_key`) |
+
+**ANSWERED since SPR2-A6-02 (SPR2-A0-05, ADR-0005):** the notification center
+exists — `GET /api/v1/notifications` (route #10 in the inventory: severity
+`info|warning|critical`, `state` `active|acknowledged|resolved`, `source`
+equality; `limit` 1–500 default 50 and `offset` ≥ 0 as FastAPI constraints →
+`bad_request`; `total` exact; every item carries the `Audience.GENERAL`
+rendered `message`, never raw `template`/`params`). Plus the R2-for-runtime
+mutation pair `POST /api/v1/notifications/{id}/ack` and `…/resolve` — **these
+fail closed by default** (`503 mutations_disabled` unless
+`OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED` is exactly `1`, checked BEFORE any
+store access); the read-only UI client never calls them, and the Alerts view
+keeps ack/resolve as visible-disabled stubs with the ADR-0005 note
+("mutations stay disabled until authentication exists"). Unknown
+notification id → 404 `unknown_notification`; unauthorized actor → 403;
+illegal state → 409. The §12 store contract is integrated (SPR2-A7-03) and
+Q8 is ANSWERED (see §2.9/§5).
 
 Mutations (registration approval, allocation changes, eject execution,
 quota/retention changes, alert acknowledgement, download-queue control) do
@@ -334,15 +349,53 @@ dedicated dependency DB. Source: `storage/dependencies.py` via
 `controlplane/models.py` `DependencyRecordModel`. **The Volumes view renders
 this list per volume (carry-forward LOW-1).**
 
-### 2.9 Alerts — DEFERRED endpoint
+### 2.9 Notifications — INTEGRATED (SPR2-A0-05; ADR-0005 audience rule)
 
-**`AlertSeverity` / `AlertRecordView`** — ASSUMPTION envelope per
-ARCHITECTURE §12/§13 §9: `id`, `occurred_at`, `category`, `severity`
-(`info | notice | warning | critical`), `subject`, `message`,
-`acknowledged`, `references_volume_key`. Q8 **deferred**: no
-notification-center contract/store exists; acknowledgement is a mutation —
-disabled. The live API answers `not_found`; the view renders the typed
-degraded banner.
+**`NotificationSeverity` / `NOTIFICATION_SEVERITIES`** — the store's
+3-member enum `info | warning | critical`. Source: `monitoring/alerts.py`
+`AlertSeverity` (crosscheck-enforced server-side). **The old 4-member UI
+ASSUMPTION (with `notice`) is SUPERSEDED** — there is no `notice` severity
+in the published contract; the guard rejects it.
+
+**`NotificationState` / `NOTIFICATION_STATES`** — the lifecycle
+`active | acknowledged | resolved`. Source: `monitoring/alerts.py`
+`NotificationState`. Acknowledgement is no longer a boolean field: it is the
+state machine (ack stamps `ack_by`/`ack_at`; resolve preserves them).
+
+**`NOTIFICATION_RULE_SOURCES`** — the known sources of the published §12
+rule matrix (`backup | host | media | monitoring | storage`). The API's
+`source` filter is an EQUALITY filter on any non-empty string (store
+contract) — this list feeds the UI's filter control and is NOT a gate; the
+guard never rejects other source values.
+
+**`NotificationRecordView`** — mirrors `controlplane/models.py`
+`NotificationModel` (which mirrors the integrated store's
+`NotificationRecord` subset per the §4 reconciliation): `id` (int),
+`severity`, `source`, `code`, `state`, `count` (dedup coalescing),
+`created_at`, `updated_at`, `ack_by`, `ack_at`, `message`. The old
+`AlertRecordView` ASSUMPTION fields (`occurred_at`, `category`, `subject`,
+`acknowledged: boolean`, `references_volume_key`, string id) are gone.
+
+**Audience rule (ADR-0005, R7-1 — binding for the UI):** `message` is ALWAYS
+the `Audience.GENERAL` rendering produced by the package itself
+(`record.render(Audience.GENERAL)`); sensitive parameters render as
+`[redacted]` (`monitoring/alerts.py REDACTED_PLACEHOLDER`) and the raw
+`template`/`params` are deliberately NOT served. The UI renders `message`
+**verbatim** (plain text) and never re-derives, re-redacts, or augments it.
+
+**`NotificationListResponseView`** — mirrors `NotificationListResponse`:
+`generated_at`, `notifications`, `count` (items on this page), `total`
+(the EXACT number matching the filters across all pages — the store has no
+count operation, so the API fetches the filtered set once and slices;
+admin-scale by design per ADR-0005), `limit`, `offset`.
+
+**Mutations (visible-disabled stubs only):** `POST /api/v1/notifications/{id}/ack`
+and `…/resolve` are R2-for-runtime, fail-closed by default
+(`503 mutations_disabled` unless the deployment gate is exactly `1`).
+The read-only client exposes NEITHER; the Alerts view carries the ADR-0005
+note ("mutations stay disabled until authentication exists") on the stub
+copy. `503 mutations_disabled` is therefore a MUTATION-stub concern only —
+it is never rendered as a list-surface error.
 
 ## 3. Error model — ADOPTED (no longer an assumption)
 
@@ -360,6 +413,8 @@ Body shape (every error response, never a stack trace —
 | `validation_error` | `storage.registry.ValidationError` / dependency `ValidationError` (400; also the API's own in-handler `state`-filter check on `GET /volumes`) |
 | `schema_error` | `storage.registry.SchemaError` / `DependencySchemaError` — **503** (fail-closed open refusal) |
 | `unknown_volume` | `storage.registry.UnknownVolume` (404) |
+| `unknown_notification` | `monitoring.alerts.NotificationNotFound` (404; ADR-0005) |
+| `mutations_disabled` | **503** — the ADR-0005 R2-for-runtime gate: ack/resolve fail closed by default unless `OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED` is exactly `1` (belongs ONLY to the mutation stubs' copy in the UI, never a list-surface error) |
 | `snapshot_error` | `monitoring.snapshot.SnapshotError` (422) |
 | `admission_policy_error` | `monitoring.policy.AdmissionPolicyError` (422) |
 | `policy_error` | `backup.policy.PolicyError` (the class exists; cannot occur on this read-only surface) |
@@ -410,7 +465,7 @@ decisions).
 | Q5 | Carry `ResourceSnapshot` beside each `Decision` | **answered: yes** — `AdmissionEvaluateResponse` carries `snapshot` next to `decision` + `policy_profile`/`policy_note` provenance |
 | Q6 | Dependency registry schema reconciliation | **answered** — §7.9 shipped in SPR2-A2-01; the API serves the exact `DependencyRecord.to_dict()` shape; the UI draft `DependencyRecordView` was replaced by those fields |
 | Q7 | `audit_events.details`: parse or raw string? | **answered: parse** — served as a JSON object (the registries parse the TEXT column via `json.loads`) |
-| Q8 | Notification-center envelope | **deferred** — no published contract, no alert store; `AlertRecordView` remains an assumption envelope (mock-only) |
+| Q8 | Notification-center envelope | **answered (SPR2-A0-05)** — `GET /api/v1/notifications` serves the integrated store's `NotificationRecord` subset + the GENERAL-audience rendered `message` (ADR-0005 audience rule; R7-1). Ack/resolve exist as the R2-for-runtime mutation pair, fail-closed by default. The UI draft's `AlertRecordView` assumption (4-member severity with `notice`, `occurred_at`/`subject`/`category`/`references_volume_key`) is superseded — see §2.9. Notification audit events are not exposed by this API (later task if needed). |
 | Q9 | Media status envelope (compose vs runtime) | **deferred** — media group untouched (authoring only; runtime Pi-gated) |
 | Q10 | Download-queue contract | **deferred** — no qBittorrent executor exists |
 | Q11 | Byte-count JSON encoding | **answered: JSON numbers** — C3 adopted (all values far below 2^53) |

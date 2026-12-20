@@ -53,7 +53,6 @@ function integratedApiTransport(): AdminTransport {
     ENDPOINTS.explorerSearch,
     ENDPOINTS.admissionDecisions,
     ENDPOINTS.admissionPolicy,
-    ENDPOINTS.alerts,
     ENDPOINTS.backupUsers,
     ENDPOINTS.mediaStatus,
   ]);
@@ -112,7 +111,7 @@ describe('App shell', () => {
     alertsButton?.click();
     flushSync();
     await vi.waitFor(() => {
-      expect(target.querySelector('[data-testid="alert-feed"]')).not.toBeNull();
+      expect(target.querySelector('[data-testid="notification-feed"]')).not.toBeNull();
     });
     const current = [...target.querySelectorAll('nav button')].find((b) =>
       b.getAttribute('aria-current') === 'page',
@@ -274,16 +273,6 @@ describe('http-mode rendering (fetch-mocked, reconciled shapes)', () => {
   });
 
   it('renders the deferred surfaces as visible degraded banners (not_found)', async () => {
-    const alertsTarget = render(AlertsView, { client: httpModeClient });
-    await vi.waitFor(() => {
-      expect(alertsTarget.querySelector('[data-testid="problem-banner"]')).not.toBeNull();
-    });
-    const banner = alertsTarget.querySelector('[data-testid="problem-banner"]')?.textContent ?? '';
-    expect(banner).toContain('not_found');
-    // The deferred notice explains WHY the surface is missing.
-    expect(alertsTarget.textContent).toContain('deferred server-side');
-    expect(alertsTarget.querySelector('[data-testid="alert-feed"]')).toBeNull();
-
     const explorerTarget = render(ExplorerView, { client: httpModeClient });
     expect(explorerTarget.textContent).toContain('deferred server-side');
     explorerTarget
@@ -294,6 +283,21 @@ describe('http-mode rendering (fetch-mocked, reconciled shapes)', () => {
         'not_found',
       );
     });
+  });
+
+  it('renders the notifications feed through the live path (no longer deferred)', async () => {
+    const target = render(AlertsView, { client: httpModeClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="notification-row"]').length).toBeGreaterThan(
+        0,
+      );
+    });
+    // The deferred notice is GONE; the live notice is present.
+    expect(target.textContent).not.toContain('deferred server-side');
+    expect(target.textContent).toContain('Live notification data');
+    expect(target.textContent).toContain('Audience.GENERAL');
+    expect(target.textContent).toContain('[redacted]');
+    expect(target.querySelector('[data-testid="paging-summary"]')?.textContent).toContain('12');
   });
 });
 
@@ -360,18 +364,131 @@ describe('AdmissionView (mock fixtures)', () => {
   });
 });
 
-describe('AlertsView (mock fixtures)', () => {
-  it('renders the feed with severities and disabled acknowledgement', async () => {
+describe('AlertsView (notifications API, both modes)', () => {
+  it('renders the reconciled feed: GENERAL messages verbatim, states, ack attribution', async () => {
     const target = render(AlertsView, { client: mockClient });
     await vi.waitFor(() => {
-      expect(target.querySelectorAll('[data-testid="alert-feed"] li').length).toBe(4);
+      expect(target.querySelectorAll('[data-testid="notification-row"]').length).toBe(12);
     });
-    expect(target.textContent).toContain('Ejection blocked');
-    expect(target.textContent).toContain('unacknowledged');
-    const ackButtons = [...target.querySelectorAll('button[disabled]')];
-    expect(ackButtons.length).toBe(4);
+    // Messages render verbatim — [redacted] appears exactly as the API served it.
+    expect(target.textContent).toContain('Backup job failed: [redacted]');
+    expect(target.textContent).toContain('Backup for [redacted] is stale');
+    expect(target.textContent).toContain("Storage capacity critical on volume 'Backup Drive Bravo'");
+    // Lifecycle states render; ack attribution shows for the acknowledged row.
+    expect(target.textContent).toContain('acknowledged');
+    expect(target.textContent).toContain('resolved');
+    expect(target.textContent).toContain('ack by backup-administrator');
+    // Dedup counts shown when coalesced.
+    expect(target.textContent).toContain('occurrences merged');
     expect(target.textContent).toContain('Not available in scaffold');
     expect(target.querySelector('[aria-live="polite"]')).not.toBeNull();
+    // The honest total in the paging summary.
+    expect(target.querySelector('[data-testid="paging-summary"]')?.textContent).toContain('12');
+  });
+
+  it('carries the ADR-0005 note on the mutation stubs (mutations stay disabled until auth)', async () => {
+    const target = render(AlertsView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="notification-row"]').length).toBe(12);
+    });
+    const stubText = target.textContent ?? '';
+    expect(stubText).toContain('disabled until authentication exists');
+    expect(stubText).toContain('ADR-0005');
+    // Active rows carry BOTH stubs; acknowledged rows carry resolve only;
+    // resolved rows carry none. 6 active ×2 + 1 acknowledged ×1 = 13 stubs
+    // (the count is scoped to the DisabledAction stubs, excluding the pager).
+    const disabledButtons = [...target.querySelectorAll('.stub button[disabled]')];
+    expect(disabledButtons.length).toBe(13);
+    for (const button of disabledButtons) {
+      expect(button.getAttribute('aria-disabled')).toBe('true');
+    }
+  });
+
+  it('filters by severity/source/state and resets to the first page', async () => {
+    const target = render(AlertsView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="notification-row"]').length).toBe(12);
+    });
+    const severity = target.querySelector<HTMLSelectElement>('[data-testid="severity-filter"]')!;
+    severity.value = 'critical';
+    severity.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="notification-row"]').length).toBe(2);
+    });
+    expect(target.querySelectorAll('[data-testid="notification-state"]')[0]?.textContent).toBe(
+      'active',
+    );
+
+    const source = target.querySelector<HTMLSelectElement>('[data-testid="source-filter"]')!;
+    source.value = 'host';
+    source.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="notifications-empty"]')).not.toBeNull();
+    });
+    expect(target.textContent).toContain('No notifications match the current filters');
+    expect(target.querySelector('[data-testid="problem-banner"]')).toBeNull();
+  });
+
+  it('pages with honest totals (limit 10 → two pages, prev/next wired)', async () => {
+    const target = render(AlertsView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="notification-row"]').length).toBe(12);
+    });
+    const limitSelect = target.querySelector<HTMLSelectElement>('[data-testid="limit-filter"]')!;
+    limitSelect.value = '10';
+    limitSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="notification-row"]').length).toBe(10);
+    });
+    expect(target.querySelector('[data-testid="paging-summary"]')?.textContent).toContain(
+      '10 of 12',
+    );
+    expect((target.querySelector('[data-testid="prev-page"]') as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    const next = target.querySelector('[data-testid="next-page"]') as HTMLButtonElement;
+    next.click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="paging-summary"]')?.textContent).toContain(
+        'from item 11',
+      );
+    });
+    expect(target.querySelectorAll('[data-testid="notification-row"]').length).toBe(2);
+    expect(
+      (target.querySelector('[data-testid="next-page"]') as HTMLButtonElement).disabled,
+    ).toBe(true);
+    const prev = target.querySelector('[data-testid="prev-page"]') as HTMLButtonElement;
+    prev.click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="paging-summary"]')?.textContent).toContain(
+        'from item 1',
+      );
+    });
+  });
+
+  it('shows the degraded banner when the notifications call fails (never fabricated data)', async () => {
+    const failingTransport: AdminTransport = {
+      source: { mode: 'http', note: 'live control-plane API at http://127.0.0.1:8080' },
+      request: () =>
+        Promise.reject(
+          new ApiProblem(
+            'unavailable',
+            'Notification store database is not configured (set OLYMPUS_NOTIFICATION_DB)',
+            { status: 503 },
+          ),
+        ),
+    };
+    const target = render(AlertsView, { client: createClient(failingTransport) });
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="problem-banner"]')).not.toBeNull();
+    });
+    const banner = target.querySelector('[data-testid="problem-banner"]')?.textContent ?? '';
+    expect(banner).toContain('OLYMPUS_NOTIFICATION_DB');
+    expect(banner).toContain('never fabricates data');
+    expect(target.querySelector('[data-testid="notification-row"]')).toBeNull();
+    // 503 mutations_disabled is a MUTATION-stub concern — the LIST error
+    // copy never claims it.
+    expect(banner).not.toContain('mutations_disabled');
   });
 });
 

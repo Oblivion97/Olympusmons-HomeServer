@@ -1,0 +1,93 @@
+﻿# SPR2-A6-04 evidence — verbatim command transcripts (bundled runtime)
+#
+# Task: SPR2-A6-04 (AlertsView wired to the live notifications API, SPR2-A0-05),
+# branch task/SPR2-A6-04, worktree .worktrees/a6d.
+# Date: 2026-12-21 (Asia/Dhaka). Bundled runtime: node v24.21.0 + pnpm 11.28.5,
+# rolldown-vite override, --configLoader native, vitest threads pool (unchanged
+# sandbox adaptations from SPR1-A6-01 / SPR2-A6-02 / SPR2-A6-03).
+#
+# Exit codes: install 0, build 0, test 0, check 0. Non-fatal stderr noise is the
+# documented lines: vite-plugin-svelte experimental-support warning, svelte-check's
+# own "failed to load config" (falls back to --tsconfig, 0 errors), the pnpm
+# self-update notice, and PowerShell redirection records around stderr capture.
+#
+# ============================ node --version ============================
+
+v24.21.0
+
+EXIT_NODE=0
+11.28.5
+
+EXIT_PNPM=0
+# ============================ pnpm install ==============================
+Already up to date
+Done in 534ms using pnpm v11.28.5
+Update available! 11.28.5 → 12.30.1.
+Changelog: https://pnpm.io/v/12.30.1
+To update, run: Invoke-WebRequest https://get.pnpm.io/install.ps1 -UseBasicParsing | Invoke-Expression
+
+EXIT_INSTALL=0
+# ============================ pnpm run build ============================
+node.exe : $ vite build --configLoader native
+At line:17 char:572
++ ... ===========" | Add-Content $log; & $node $pnpm run build 2>&1 | Out-S ...
++                                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ($ vite build --configLoader native:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+12:39:24 AM [vite-plugin-svelte] !!! Support for vite 8 beta in vite-plugin-svelte is experimental (rolldown: 
+1.0.0-beta.53, vite: 7.3.1) !!!
+	See https://github.com/sveltejs/vite-plugin-svelte/issues/1143 for a list of known issues and to report feedback.
+rolldown-vite v7.3.1 building client environment for production...
+[2K
+transforming...✓ 147 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.48 kB │ gzip:  0.31 kB
+dist/assets/index-Dkd_VK42.css   13.25 kB │ gzip:  2.75 kB
+dist/assets/index-DaR3RqC-.js   160.11 kB │ gzip: 48.98 kB
+✓ built in 1.48s
+
+EXIT_BUILD=0
+# ============================ pnpm run test =============================
+node.exe : $ vitest run --configLoader native
+At line:17 char:778
++ ... ============" | Add-Content $log; & $node $pnpm run test 2>&1 | Out-S ...
++                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ($ vitest run --configLoader native:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+12:39:28 AM [vite-plugin-svelte] !!! Support for vite 8 beta in vite-plugin-svelte is experimental (rolldown: 
+1.0.0-beta.53, vite: 7.3.1) !!!
+	See https://github.com/sveltejs/vite-plugin-svelte/issues/1143 for a list of known issues and to report feedback.
+
+ RUN  v4.1.12 C:/Users/mahmudu.hasan/Documents/Exp Work Space/Olympusmons/.worktrees/a6d/admin-ui
+
+ ✓ tests/api/client.test.ts (17 tests) 20ms
+ ✓ tests/api/contract-roundtrip.test.ts (53 tests) 37ms
+ ✓ tests/api/transport.test.ts (23 tests) 28ms
+ ✓ tests/views/views-smoke.test.ts (28 tests) 2000ms
+
+ Test Files  4 passed (4)
+      Tests  121 passed (121)
+   Start at  00:39:28
+   Duration  3.77s (transform 1.15s, setup 0ms, import 1.55s, tests 2.09s, environment 2.11s)
+
+
+EXIT_TEST=0
+# ============================ pnpm run check ============================
+node.exe : $ svelte-check --tsconfig ./tsconfig.json
+At line:17 char:982
++ ... ===========" | Add-Content $log; & $node $pnpm run check 2>&1 | Out-S ...
++                                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ($ svelte-check ..../tsconfig.json:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+failed to load config from c:\Users\mahmudu.hasan\Documents\Exp Work 
+Space\Olympusmons\.worktrees\a6d\admin-ui\vite.config.ts
+Loading svelte-check in workspace: c:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a6d\admin-ui
+Getting Svelte diagnostics...
+
+svelte-check found 0 errors and 0 warnings
+
+EXIT_CHECK=0

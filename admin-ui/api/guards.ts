@@ -29,6 +29,8 @@ import {
   DEPENDENCY_STATUSES,
   MEDIA_CAPABILITIES,
   MEDIA_SERVICE_NAMES,
+  NOTIFICATION_SEVERITIES,
+  NOTIFICATION_STATES,
   PROTECTION_ACTION_ORDER,
   ROLE_IDS,
   THRESHOLD_LEVELS,
@@ -40,9 +42,6 @@ import {
   type AdmissionPolicyView,
   type AdmissionReasonView,
   type ActiveStreamView,
-  type AlertListResponse,
-  type AlertRecordView,
-  type AlertSeverity,
   type AllocationSummary,
   type AlternativeOptionView,
   type AuditEvent,
@@ -65,6 +64,10 @@ import {
   type MetricStatus,
   type MountSafetyDecisionView,
   type MountSafetyReason,
+  type NotificationListResponseView,
+  type NotificationRecordView,
+  type NotificationSeverity,
+  type NotificationState,
   type ReadingView,
   type RetentionPolicyView,
   type RoleId,
@@ -784,26 +787,34 @@ export function parseInventoryCoverage(raw: unknown): InventoryCoverage {
 }
 
 /* ------------------------------------------------------------------ */
-/* Alerts                                                             */
+/* Notifications (SPR2-A0-05 — reconciled store shape)                */
 /* ------------------------------------------------------------------ */
 
-export function parseAlertRecord(raw: unknown): AlertRecordView {
+/**
+ * One stored notification, served WITHOUT raw parameters (R7-1/ADR-0005).
+ * `message` is the Audience.GENERAL rendering — the guard checks only that
+ * it is a non-empty string; the UI renders it VERBATIM and never re-derives
+ * or re-redacts it. `source` is a free-form string (the store contract's
+ * equality filter — the known rule-matrix sources are documented, not
+ * gated).
+ */
+export function parseNotificationRecord(raw: unknown): NotificationRecordView {
   const ctx = new GuardContext();
-  const o = obj(ctx, raw, 'alert');
+  const o = obj(ctx, raw, 'notification');
+  const message = str(ctx, o, 'message');
+  if (message.length === 0) fail(ctx, 'message', 'non-empty string', message);
   return {
-    id: str(ctx, o, 'id'),
-    occurred_at: str(ctx, o, 'occurred_at'),
-    category: str(ctx, o, 'category'),
-    severity: enumOf<AlertSeverity>(ctx, o['severity'], 'severity', [
-      'info',
-      'notice',
-      'warning',
-      'critical',
-    ] as const),
-    subject: str(ctx, o, 'subject'),
-    message: str(ctx, o, 'message'),
-    acknowledged: bool(ctx, o, 'acknowledged'),
-    references_volume_key: nullableStr(ctx, o, 'references_volume_key'),
+    id: num(ctx, o, 'id'),
+    severity: enumOf<NotificationSeverity>(ctx, o['severity'], 'severity', NOTIFICATION_SEVERITIES),
+    source: str(ctx, o, 'source'),
+    code: str(ctx, o, 'code'),
+    state: enumOf<NotificationState>(ctx, o['state'], 'state', NOTIFICATION_STATES),
+    count: num(ctx, o, 'count'),
+    created_at: str(ctx, o, 'created_at'),
+    updated_at: str(ctx, o, 'updated_at'),
+    ack_by: nullableStr(ctx, o, 'ack_by'),
+    ack_at: nullableStr(ctx, o, 'ack_at'),
+    message,
   };
 }
 
@@ -987,12 +998,16 @@ export function parseAdmissionPolicyResponse(raw: unknown): AdmissionPolicyRespo
   };
 }
 
-export function parseAlertListResponse(raw: unknown): AlertListResponse {
+export function parseNotificationListResponse(raw: unknown): NotificationListResponseView {
   const ctx = new GuardContext();
-  const o = obj(ctx, raw, 'alert list');
+  const o = obj(ctx, raw, 'notification list');
   return {
-    alerts: arr(ctx, o, 'alerts', (c, entry) => parseAlertRecord(entry)),
     generated_at: str(ctx, o, 'generated_at'),
+    notifications: arr(ctx, o, 'notifications', (c, entry) => parseNotificationRecord(entry)),
+    count: num(ctx, o, 'count'),
+    total: num(ctx, o, 'total'),
+    limit: num(ctx, o, 'limit'),
+    offset: num(ctx, o, 'offset'),
   };
 }
 

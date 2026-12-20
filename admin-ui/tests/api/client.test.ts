@@ -97,7 +97,7 @@ describe('typed client over the mock adapter (reconciled shapes)', () => {
     expect(coverage.last_reconciled_at).toBeNull();
   });
 
-  it('serves admission, alerts, backup and media fixtures (deferred server-side surfaces)', async () => {
+  it('serves admission, notifications, backup and media fixtures (notifications INTEGRATED)', async () => {
     const decisions = await client.listAdmissionDecisions();
     expect(decisions.decisions.map((d) => d.decision.outcome)).toEqual([
       'temporarily_reject',
@@ -107,8 +107,15 @@ describe('typed client over the mock adapter (reconciled shapes)', () => {
     const policy = await client.getAdmissionPolicy();
     expect(policy.policy.requires_benchmark_evidence).toBe(true);
 
-    const alerts = await client.listAlerts();
-    expect(alerts.alerts.length).toBeGreaterThanOrEqual(3);
+    const notifications = await client.listNotifications();
+    expect(notifications.total).toBe(12);
+    expect(notifications.count).toBe(12);
+    expect(new Set(notifications.notifications.map((n) => n.state))).toEqual(
+      new Set(['active', 'acknowledged', 'resolved']),
+    );
+    // ADR-0005 (R7-1): sensitive parameters are already redacted server-side.
+    const failed = notifications.notifications.find((n) => n.code === 'backup_job_failed');
+    expect(failed?.message).toBe('Backup job failed: [redacted]');
 
     const backup = await client.listBackupStatus();
     expect(backup.users.map((u) => u.state)).toEqual(['fresh', 'stale']);
@@ -117,6 +124,28 @@ describe('typed client over the mock adapter (reconciled shapes)', () => {
     const media = await client.getMediaStatus();
     expect(media.services).toHaveLength(7);
     expect(media.services.every((s) => s.runtime_state === 'not_deployed')).toBe(true);
+  });
+
+  it('pages and filters notifications with the API constraints (SPR2-A0-05)', async () => {
+    const page = await client.listNotifications({ limit: 3, offset: 6 });
+    expect(page.count).toBe(3);
+    expect(page.total).toBe(12);
+    expect(page.offset).toBe(6);
+    expect(page.limit).toBe(3);
+
+    const filtered = await client.listNotifications({ severity: 'critical' });
+    expect(filtered.total).toBe(2);
+    expect(filtered.notifications.every((n) => n.severity === 'critical')).toBe(true);
+
+    await expect(client.listNotifications({ severity: 'notice' as never })).rejects.toMatchObject(
+      { code: 'validation_error' },
+    );
+    await expect(client.listNotifications({ limit: 0 })).rejects.toMatchObject({
+      code: 'bad_request',
+    });
+    await expect(client.listNotifications({ offset: -1 })).rejects.toMatchObject({
+      code: 'bad_request',
+    });
   });
 
   it('serves the reconciled identity responses (roles + capabilities)', async () => {
@@ -155,8 +184,9 @@ describe('validating wrapper over the mock adapter (default client shape)', () =
     expect(audit.count).toBe(4);
     const roles = await client.getIdentityRoles();
     expect(roles.roles[0]?.role_id).toBe('platform_administrator');
-    const alerts = await client.listAlerts();
-    expect(alerts.alerts.length).toBeGreaterThan(0);
+    const notifications = await client.listNotifications();
+    expect(notifications.total).toBe(12);
+    expect(notifications.notifications[0]?.message.length).toBeGreaterThan(0);
   });
 });
 

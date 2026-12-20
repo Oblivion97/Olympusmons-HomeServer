@@ -12,11 +12,15 @@
  * SPR2-A6-02: reconciled with the integrated control-plane API. The mock
  * mirrors the real routes and shapes: volume detail without inline audit and
  * with `thresholds`/`guard` always null (Q4), the merged `/audit` surface,
- * the §7.9 `/volumes/{key}/dependencies` route (Q6), and the reconciled
- * identity responses. Deferred server-side surfaces (explorer, admission
- * stores, alerts, backup users, media status) keep fixture service for
+ * the §7.9 `/volumes/{key}/dependencies` route (Q6), the reconciled
+ * identity responses, and the integrated notifications list (SPR2-A0-05,
+ * ADR-0005 audience rule). Deferred server-side surfaces (explorer,
+ * admission stores, backup users, media status) keep fixture service for
  * development — marked in `ENDPOINTS` and CONTRACT.md §1.
  */
+
+const DEFAULT_NOTIFICATION_LIMIT = 50;
+const MAX_NOTIFICATION_LIMIT = 500;
 
 import type { AdminTransport, TransportSource } from '../client';
 import { ApiProblem } from '../errors';
@@ -29,7 +33,7 @@ import {
   parseMediaServiceStatus,
   parseAdmissionDecisionItem,
   parseAdmissionPolicy,
-  parseAlertRecord,
+  parseNotificationRecord,
   parseRetentionPolicy,
   parseRoleView,
   parseThrottlingPlan,
@@ -38,8 +42,11 @@ import {
   parseAuditEvent,
 } from '../guards';
 import {
+  NOTIFICATION_SEVERITIES,
+  NOTIFICATION_STATES,
   VOLUME_STATES,
   type AuditResponse,
+  type NotificationListResponseView,
   type VolumeDetailResponse,
   type VolumeRecord,
 } from '../types';
@@ -47,7 +54,7 @@ import {
   GENERATED_AT,
   buildAdmissionDecisions,
   buildAdmissionPolicy,
-  buildAlerts,
+  buildNotifications,
   buildAllocation,
   buildBackupUsers,
   buildDependencies,
@@ -86,7 +93,7 @@ export class MockAdapter implements AdminTransport {
   private readonly coverage: ReturnType<typeof parseInventoryCoverage>;
   private readonly decisions: ReturnType<typeof parseAdmissionDecisionItem>[];
   private readonly policy: ReturnType<typeof parseAdmissionPolicy>;
-  private readonly alerts: ReturnType<typeof parseAlertRecord>[];
+  private readonly notifications: ReturnType<typeof parseNotificationRecord>[];
   private readonly users: ReturnType<typeof parseBackupUserStatus>[];
   private readonly retention: ReturnType<typeof parseRetentionPolicy>;
   private readonly services: ReturnType<typeof parseMediaServiceStatus>[];
@@ -106,7 +113,7 @@ export class MockAdapter implements AdminTransport {
     this.coverage = parseInventoryCoverage(buildInventoryCoverage());
     this.decisions = buildAdmissionDecisions().map(parseAdmissionDecisionItem);
     this.policy = parseAdmissionPolicy(buildAdmissionPolicy());
-    this.alerts = buildAlerts().map(parseAlertRecord);
+    this.notifications = buildNotifications().map(parseNotificationRecord);
     this.users = buildBackupUsers().map(parseBackupUserStatus);
     this.retention = parseRetentionPolicy(buildRetentionPolicy());
     this.services = buildMediaServices().map(parseMediaServiceStatus);
@@ -206,6 +213,99 @@ export class MockAdapter implements AdminTransport {
     };
   }
 
+  /**
+   * Notification list page (SPR2-A0-05 store shape), mirroring the live
+   * handler (controlplane/app.py): severity/state filters validated as
+   * 400 `validation_error` (in-handler checks), `source` must be a
+   * non-empty string, `limit` (1–500) and `offset` (≥ 0) are FastAPI
+   * Query constraints → out-of-range/non-integer values answer 400
+   * `bad_request` ("request does not match the API contract"). Newest-first
+   * by created_at; `total` is the exact count matching the filters; the
+   * page is the offset slice.
+   */
+  private notificationsResponse(query: Record<string, string>): NotificationListResponseView {
+    const severity = query['severity'];
+    if (severity !== undefined && severity !== '') {
+      if (!(NOTIFICATION_SEVERITIES as readonly string[]).includes(severity)) {
+        throw new ApiProblem(
+          'validation_error',
+          `unknown notification severity '${severity}'; expected one of ${JSON.stringify(
+            NOTIFICATION_SEVERITIES,
+          )}`,
+        );
+      }
+    }
+    const state = query['state'];
+    if (state !== undefined && state !== '') {
+      if (!(NOTIFICATION_STATES as readonly string[]).includes(state)) {
+        throw new ApiProblem(
+          'validation_error',
+          `unknown notification state '${state}'; expected one of ${JSON.stringify(
+            NOTIFICATION_STATES,
+          )}`,
+        );
+      }
+    }
+    const source = query['source'];
+    if (source !== undefined && source.trim() === '') {
+      throw new ApiProblem(
+        'validation_error',
+        'source filter must be a non-empty string (store contract: equality filter)',
+      );
+    }
+    const rawLimit = query['limit'] ?? String(DEFAULT_NOTIFICATION_LIMIT);
+    const limit = Number(rawLimit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_NOTIFICATION_LIMIT) {
+      throw new ApiProblem('bad_request', 'request does not match the API contract', {
+        details: [
+          {
+            loc: ['query', 'limit'],
+            msg: `Input should be an integer between 1 and ${MAX_NOTIFICATION_LIMIT}`,
+            type: 'int_parsing',
+          },
+        ],
+      });
+    }
+    const rawOffset = query['offset'] ?? '0';
+    const offset = Number(rawOffset);
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new ApiProblem('bad_request', 'request does not match the API contract', {
+        details: [
+          {
+            loc: ['query', 'offset'],
+            msg: 'Input should be greater than or equal to 0',
+            type: 'greater_than_equal',
+          },
+        ],
+      });
+    }
+
+    let records = [...this.notifications];
+    if (severity !== undefined && severity !== '') {
+      records = records.filter((n) => n.severity === severity);
+    }
+    if (source !== undefined) {
+      records = records.filter((n) => n.source === source);
+    }
+    if (state !== undefined && state !== '') {
+      records = records.filter((n) => n.state === state);
+    }
+    // Newest-first (created_at), stable within equal stamps.
+    records.sort((a, b) =>
+      a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : a.id - b.id,
+    );
+    const total = records.length;
+    const page = records.slice(offset, offset + limit);
+    return {
+      generated_at: GENERATED_AT,
+      notifications: page,
+      count: page.length,
+      total,
+      limit,
+      offset,
+    };
+  }
+
   private route(path: string, query: Record<string, string>): unknown {
     const volumeDetail = /^\/api\/v1\/volumes\/([^/]+)$/.exec(path);
     if (volumeDetail) {
@@ -280,8 +380,8 @@ export class MockAdapter implements AdminTransport {
         return { decisions: this.decisions, generated_at: GENERATED_AT };
       case '/api/v1/admission/policy':
         return { policy: this.policy, generated_at: GENERATED_AT };
-      case '/api/v1/alerts':
-        return { alerts: this.alerts, generated_at: GENERATED_AT };
+      case '/api/v1/notifications':
+        return this.notificationsResponse(query);
       case '/api/v1/backup/users':
         return { users: this.users, retention: this.retention, generated_at: GENERATED_AT };
       case '/api/v1/media/status':
