@@ -26,6 +26,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a2-storage-2 | SPR2-A2-01 → SPR2-A2-02 | `.worktrees/a2` | `task/SPR2-A2-01` → `task/SPR2-A2-02` | Both **INTEGRATED**; worktree idle |
 | a2-storage-3 | SPR2-A2-03 | `.worktrees/a2b` | `task/SPR2-A2-03` | Inventory model + quirk fix — **complete + review APPROVE (salvaged); integration pending** |
 | a5-backup-2 | SPR2-A5-01 | `.worktrees/a5b` | `task/SPR2-A5-01` | Recovery manifest model — **implementation complete; awaiting batched A8 review** |
+| api-notifications | SPR2-A0-05 | `.worktrees/apib` | `task/SPR2-A0-05` | Notifications API — **implementation complete; awaiting batched A8 review** |
 | a6-ux-2 | SPR2-A6-02 → SPR2-A6-03 | `.worktrees/a6b` → `.worktrees/a6c` | `task/SPR2-A6-02` → `task/SPR2-A6-03` | UI wiring integrated (`06e61f8`); **doc/error-map pass complete — awaiting batched A8 review** |
 | api-integration | SPR2-A0-01..04 | `.worktrees/api` → `.worktrees/plat` → `.worktrees/plat2` | `task/SPR2-A0-01` → `task/SPR2-A0-04` | API + platform integrated; **validator hardening complete — awaiting batched A8 review** |
 | a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **INTEGRATED (`0cc0e67`); worktree idle** |
