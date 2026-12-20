@@ -15,6 +15,12 @@ time).
 * ``authorize`` — :func:`is_allowed` and introspection helpers, deny-by-default.
 * ``grants``    — explicit, auditable, revocable grants for the two cross-user
                   backup capabilities; never implied by any role.
+* ``sessions``  — the §6 session/device inventory and revocation substrate
+                  (SPR2-A3-01): :class:`SessionRecord` + :class:`SessionStore`
+                  on a dedicated ``session-schema`` v1 SQLite DB.  Session
+                  validity gates AUTHENTICATION only; capability evaluation is
+                  untouched.  No credential logic: the gateway supplies opaque
+                  ids (see ``identity/README.md``, sessions section).
 """
 
 from __future__ import annotations
@@ -30,6 +36,20 @@ from .grants import (
     grant_allows,
     is_allowed_with_explicit_grants,
     is_well_formed_grant,
+)
+from .sessions import (
+    AuditEvent,
+    SESSION_SCHEMA_STATEMENTS,
+    SESSION_SCHEMA_STAMP,
+    SESSION_SCHEMA_VERSION,
+    SessionExistsError,
+    SessionInvalidError,
+    SessionRecord,
+    SessionSchemaError,
+    SessionStore,
+    SessionStoreError,
+    SessionUnknownError,
+    SessionValidationError,
 )
 from .model import (
     ACCESS_ANOTHER_USERS_FILES,
@@ -85,6 +105,19 @@ __all__ = [
     "grant_allows",
     "is_allowed_with_explicit_grants",
     "is_well_formed_grant",
+    # sessions (SPR2-A3-01)
+    "AuditEvent",
+    "SESSION_SCHEMA_STATEMENTS",
+    "SESSION_SCHEMA_STAMP",
+    "SESSION_SCHEMA_VERSION",
+    "SessionExistsError",
+    "SessionInvalidError",
+    "SessionRecord",
+    "SessionSchemaError",
+    "SessionStore",
+    "SessionStoreError",
+    "SessionUnknownError",
+    "SessionValidationError",
     # model — enums
     "Domain",
     "Role",
