@@ -7,12 +7,21 @@ has been deployed or executed, the Caddy binary is absent on the dev host, and
 deployment is a separate, Pi-gated, owner-approved task. Target behaviour
 claims are **pending — Pi-gated** (AGENT_SYSTEM §2 rule 5).
 
+**Remediation context (2026-12-20):** SPR2-A8-04 REJECTED the first authoring
+(F-1 HIGH: the `/api/v1/*` route could not work as documented — port 8080 was
+triple-claimed and `host.docker.internal` cannot reach a host-loopback-bound
+uvicorn from a bridged container). The remediation follows **ADR-0004** (the
+control plane is exposed to the gateway over a **UNIX DOMAIN SOCKET** — no TCP
+port — with a cross-group port allocation table in §3 below). The F-1/F-2
+remediation was recovered from a failed agent session and audited/completed
+against ADR-0004 + SPR2-A8-04 (recovery session, same task ID SPR2-A0-02).
+
 Files:
 
 | File | Purpose |
 |---|---|
-| `compose.yaml` | Caddy service: pinned image + re-verified digest, config volume, host-loopback-published entry port by default, healthcheck, restart/logging/limits, dedicated bridge network |
-| `Caddyfile.template` | Routing: admin UI (static), `/api/v1/*` + `/openapi.json` → controlplane, `/healthz`; commented Seerr standalone-port pattern (5055), Jellyfin placeholder, TLS lane, basic-auth placeholder |
+| `compose.yaml` | Caddy service: pinned image + re-verified digest, config volume, control-plane **unix-socket directory** mount (ADR-0004), host-loopback-published entry port by default, healthcheck, restart/logging/limits, dedicated bridge network |
+| `Caddyfile.template` | Routing: admin UI (static), `/api/v1/*` + `/openapi.json` → controlplane **unix socket** (ADR-0004), `/healthz`; commented Seerr standalone-port pattern (5055), Jellyfin placeholder, TLS lane, basic-auth placeholder |
 | `validate_platform.py` | Stdlib structural checker (rules in its docstring); run: `python platform/validate_platform.py` |
 
 ---
@@ -20,38 +29,62 @@ Files:
 ## 1. Routing map (at deployment)
 
 ```
-LAN / Tailscale user ──► Pi host (entry port, loopback-bound by default)
-                             │  docker publish ${ENTRY_BIND_ADDRESS:-127.0.0.1}:${ENTRY_PORT:-8080} → container :80
-                             ▼
-                        Caddy (platform group)
-                             │ route
-        ┌────────────────────┼────────────────────────────────┐
-        │ /api/v1/*, /openapi.json        │ /healthz          │ everything else
-        ▼                                 ▼                   ▼
-   controlplane API               "ok" 200 (liveness)   admin UI static build
-   (host uvicorn 127.0.0.1:8080,                        ({$ADMIN_UI_ROOT},
-    read-only, SPR2-A0-01)                               SPA fallback index.html)
+Tunnel user (SSH / Tailscale) ──► Pi host (entry port, host-loopback-bound by default)
+                                     │  docker publish
+                                     │  ${ENTRY_BIND_ADDRESS:-127.0.0.1}:${ENTRY_PORT:-8080} → container :80
+                                     ▼
+                                Caddy (platform group)
+                                     │ route
+        ┌────────────────────────────┼────────────────────────────────┐
+        │ /api/v1/*, /openapi.json   │ /healthz                       │ everything else
+        ▼                            ▼                                ▼
+  controlplane API (HOST process,   "ok" 200 (liveness)          admin UI static build
+  unix domain socket — NO TCP                                    ({$ADMIN_UI_ROOT},
+  port; reverse_proxy unix/…;                                     SPA fallback index.html)
+  ADR-0004; SPR2-A0-01 read-only
+  surface)
 ```
 
-Upstreams are host-loopback services reached via the compose
-`extra_hosts: host.docker.internal:host-gateway` mapping:
+Upstreams (ADR-0004 contract; the first authoring's host-gateway path was
+rejected by SPR2-A8-04 F-1 and is dissolved):
 
-* controlplane (SPR2-A0-01): host uvicorn on `127.0.0.1:8080`
-  (`{$CONTROLPLANE_UPSTREAM:-host.docker.internal:8080}`); read-only surface —
-  GET routes + the pure `POST /api/v1/admission/evaluate`.
+* **controlplane (SPR2-A0-01):** a HOST process (ADR-0001: it needs mount/udev
+  authority, so containerizing it is not an option). Caddy reaches it over its
+  **Unix domain socket** — `reverse_proxy unix/{$CONTROLPLANE_SOCKET_PATH:-/run/olympus/controlplane/controlplane.sock}`;
+  the socket DIRECTORY is bind-mounted into the gateway container read-write
+  (connecting requires WRITE permission on the socket file; the permission
+  scoping is a deployment decision, §4 checklist). The control plane holds
+  **NO TCP port**: the uvicorn TCP form documented in controlplane/README.md
+  (`--host 127.0.0.1 --port 8080`) is **development-only** per ADR-0004 — at
+  deployment the API runs `uvicorn --uds <socket> controlplane.app:create_app
+  --factory` (the app's actual import form, controlplane/README.md §1).
+  Read-only surface: GET routes + the pure `POST /api/v1/admission/evaluate`.
+* Why the old host-gateway path was wrong (recorded so it is not re-introduced):
+  from a bridged container, `host.docker.internal` (via `host-gateway`)
+  resolves to the docker bridge gateway IP — **not** host loopback — so a
+  uvicorn bound to `127.0.0.1` has no listener there; and the only Docker
+  mechanism that could carry gateway-IP traffic to a loopback-published port
+  is container-side DNAT whose backend for the entry port is the Caddy
+  container itself (a self-loop). ADR-0004 dissolves the mechanism: any
+  `host.docker.internal`/`host-gateway` artifact is validator-rejected
+  (`compose.expose.no-host-gateway`, `caddy.route.no-tcp-controlplane`).
 * Seerr (:5055) and Jellyfin (:8096): published by the **media group itself**
   (host loopback default, media/README.md §9). The platform group does NOT
   route them today — both stay on their standalone ports until subpath/BASE_URL
   support is confirmed on the Pi (ARCHITECTURE §5 note; survey [U]). The
-  Caddyfile's commented blocks document the future fronting pattern and its
-  coordination rule: **one owner per port** — if the platform group ever fronts
-  Seerr, the media group must stop publishing 5055.
+  Caddyfile's commented fronting patterns target Seerr/Jellyfin's OWN
+  containers over an **intra-network TCP hop** (upstreams set at deployment on
+  a shared compose network — none invented: an unset `{$SEERR_UPSTREAM}` /
+  `{$JELLYFIN_UPSTREAM}` fails Caddy config validation, fail-closed). The
+  coordination rule is **one owner per port** (§3 table): if the platform group
+  ever fronts Seerr, the media group must stop publishing 5055.
 
 ## 2. Exposure matrix (default vs R3 widening)
 
 | Surface | Default (this authoring) | Widening — who/what gate |
 |---|---|---|
-| Entry port (UI + API) | `${ENTRY_BIND_ADDRESS:-127.0.0.1}:${ENTRY_PORT:-8080}` — host loopback only; access via SSH/Tailscale tunnel (§14) | Bind a LAN/Tailscale interface or change the port — **R3, owner-gated** at deployment |
+| Entry port (UI + API) | `${ENTRY_BIND_ADDRESS:-127.0.0.1}:${ENTRY_PORT:-8080}` — host loopback only; access via SSH/Tailscale tunnel (§14). **ENTRY_PORT is the Caddy entry port ONLY** (§3 table — the control plane holds no TCP port) | Bind a LAN/Tailscale interface or change the port — **R3, owner-gated** at deployment |
+| Control-plane upstream | Unix domain socket — **no TCP surface exists**; reachability is bounded by the socket DIRECTORY's permission scope (who may connect), decided at deployment (§4 checklist) | Not a "widening" this group can make: exposing the control plane over TCP would need a new ADR + R3 review (ADR-0004) |
 | TLS / port 443 | Not published; `auto_https off`; commented `# TLS-LANE (R3)` block only | Enable the TLS/Tailscale cert lane + publish 443 — **R3** (see §4) |
 | Caddy admin API (:2019) | `admin 127.0.0.1:2019` INSIDE the container; never published | Never widen (R3 if ever needed) |
 | Seerr :5055 | Media-group-published, host loopback default (media/README §9) | Widening the media group's bind is **R3**; platform fronting is **R2/R3** |
@@ -67,22 +100,53 @@ loopback discipline where it exists (`admin` endpoint; any future `bind`
 directive is validator-enforced to loopback-only) and documents the model at
 the entry site. Widening either layer is R3.
 
-## 3. Hardening defaults (ARCHITECTURE §14)
+**Docker caveat — sibling containers (documented Docker DNAT behavior,
+Pi-gated verification step in §5):** a port published to *host loopback* can
+still be reachable from *other containers on the same host* via the docker
+bridge gateway IP (long-standing Docker DNAT behavior, e.g. moby/moby#22050
+family). This does NOT weaken the LAN-only guarantee (LAN hosts still cannot
+reach the port without R3), but "published to host loopback" must not be read
+as "unreachable from sibling containers". The unix-socket upstream is
+deliberately free of this class of issue (no TCP path to protect), and the
+gateway container itself sees no media/backup network (§11.1 isolation).
+
+## 3. Cross-group port allocation (ADR-0004) + hardening defaults
+
+**Port allocation table (ADR-0004 §2 — the authoritative record; ANY new
+service claim must check this table before taking a port):**
+
+| Port / surface | Owner | Default binding | Notes |
+|---|---|---|---|
+| **8080** | Caddy ENTRY (this group) | host loopback (`${ENTRY_BIND_ADDRESS:-127.0.0.1}:${ENTRY_PORT:-8080}`) | **ENTRY_PORT is the Caddy entry port ONLY.** The media group's qBittorrent WebUI default is also 8080 (media/README.md §9 — configurable): 8080 is claimed here, so the media deployment must configure a different WebUI port. One owner per port. |
+| **2019** | Caddy admin (this group) | container-internal loopback, never published | R3 to widen |
+| Unix socket `<CONTROLPLANE_SOCKET_DIR>/controlplane.sock` | controlplane (HOST process) | n/a — **no TCP** | Reached by Caddy via `reverse_proxy unix/…`; socket DIRECTORY bind-mounted into the gateway container (read-write; permission scoping is the §4 checklist item) |
+| **5055** | Seerr (media group) | host loopback default | Standalone port per ARCHITECTURE §5 until subpath support confirmed [U] |
+| **8096** | Jellyfin (media group, future) | host loopback default | Same [U] rule as Seerr |
+| **22000/tcp + 22000/quic, 21027/udp** | Syncthing (backup group) | per backup-group docs | Recorded for coordination (ADR-0004) |
+| controlplane TCP | — | **NO TCP** (unix socket) | A TCP listener for the control plane would be a new ADR + R3 exposure decision |
+
+**Hardening defaults (ARCHITECTURE §14):**
 
 * Image pinned `library/caddy:2.11.9-alpine@sha256:<manifest-list digest>` —
   never `:latest`; digest-pinned pull re-verified at deployment (survey §3).
 * `restart: unless-stopped`, healthcheck on `/healthz` (information-free),
   `no-new-privileges:true`, `cap_drop: [ALL]` + `cap_add: [NET_BIND_SERVICE]`,
   `mem_limit 128m / cpus 0.25 / pids_limit 64`, json-file log rotation.
-* No Docker socket mount, no privileged mode, no host network mode; config
-  mounted **read-only** (the proxy cannot rewrite its own config).
+* No Docker socket mount, no privileged mode, no host network mode, no
+  host-gateway mapping (dissolved, ADR-0004); routing config mounted
+  **read-only** (the proxy cannot rewrite its own routing).
+* Control-plane socket directory bind-mounted read-write into the gateway
+  container (`${CONTROLPLANE_SOCKET_DIR:?…}` → `/run/olympus/controlplane`) —
+  deliberately NOT read-only (connecting requires write permission on the
+  socket file) and deliberately NARROW (the container sees only that runtime
+  directory, never `/run`); validator rule `compose.expose.controlplane-socket`.
 * Dedicated `platform-gateway` bridge network (group isolation, §11.1).
 * Admin basic-auth: **placeholder, commented** — the hash comes from the Pi
   secret store / gitignored deployment `.env` (`caddy hash-password` →
   `ADMIN_BASIC_AUTH_HASH`); never committed (AGENT_SYSTEM §11; §14). Gateway
   protection is IN ADDITION to each application's own authentication (§5).
 
-## 4. TLS / Tailscale (deployment-phase, R3)
+## 4. TLS / Tailscale (deployment-phase, R3) + socket-permission checklist
 
 * This authoring ships **HTTP only with `auto_https off`**: no certificate
   acquisition, no automatic redirects. Any `tls`/443/https artifact must carry
@@ -93,15 +157,46 @@ the entry site. Widening either layer is R3.
   where supported" — the choice and its evidence are deployment records).
 * Certificates/key material live in Caddy's `/data` named volume on system
   storage — never in this repository (§11).
+* **Control-plane socket permissions (deployment checklist item, ADR-0004):**
+  the socket directory (`CONTROLPLANE_SOCKET_DIR`) and the socket file inside
+  it must be scoped so that exactly the gateway container may connect —
+  connecting requires WRITE permission on the socket file. The mode (e.g. a
+  dedicated group + restricted directory permissions) is an owner decision at
+  deployment, together with the `uvicorn --uds` systemd unit that creates the
+  socket (ADR-0004 "Consequences"). Both are deployment records, not authored
+  here (R1 authoring-only).
 
 ## 5. Validation (dev host vs Pi)
 
 * **Dev host (this task):** structural only — `python platform/
-  validate_platform.py` (stdlib; rules: pin+digest, loopback binds, TLS-lane
-  markers, no active basic_auth, Seerr standalone-port pattern, no wildcard
-  site, hardening blocks). 81→5 test modules in `tests/platform/` include
-  mutation probes (0.0.0.0 bind, missing digest, wildcard host, auto_https on,
-  active basic_auth — each must FAIL).
+  validate_platform.py` (stdlib; rules: pin+digest, loopback binds, no
+  host-gateway, ADR-0004 unix-socket contract (Caddyfile upstream + compose
+  socket-dir mount), TLS-lane markers, no active basic_auth, Seerr
+  standalone-port pattern, no wildcard site, hardening blocks). The 3 test
+  modules in `tests/platform/` (70 tests, incl. `_helpers.py` + `__init__.py`
+  among the 5 Python files) include mutation probes — every mutated violation
+  must FAIL with its named rule id: 0.0.0.0 bind, missing/tampered digest,
+  wildcard host, `auto_https on`, active basic_auth, active Seerr subpath,
+  docker-socket mount, host networking, TCP/host-gateway controlplane upstream
+  restored, unix proxy removed, socket-dir mount removed/read-only, plus the
+  F-2 evasion class (commented-out `security_opt`/`cap_drop`/`cap_add`/
+  `restart`/`mem_limit`/`healthcheck`/`logging` blocks and the `/api/v1/*`
+  route, and `cap_add: # note` + extra capability — none may pass).
+* **[U] assumptions to verify at deployment (Pi-gated; SPR2-A8-04 F-3/F-4):**
+  * busybox `wget` ships in the alpine image (healthcheck probe binary) —
+    verify on the Pi; switch to an available form if absent.
+  * The healthcheck probe (`http://127.0.0.1:80/healthz`, Host: 127.0.0.1:80)
+    actually exercises the `/healthz` route: the only site is
+    `{$PLATFORM_HOST:-localhost}:80`, so if the deployed Caddy answers
+    unmatched hosts with its empty 200, the probe passes without testing
+    `/healthz` — verify the behavior and, if needed, probe with an explicit
+    matching `Host:` header.
+  * Sibling-container reachability of loopback-published ports (§2 caveat) —
+    record the deployed Docker version's actual behavior.
+  * Socket-directory permission scoping (§4) — record the decision.
+  * (Dissolved by ADR-0004: the former "host-gateway reachability" [U] item —
+    no host-gateway path exists anymore, so there is nothing to verify; the
+    unix-socket path replaces it.)
 * **Pi-gated deployment steps (NOT executed here):** `caddy validate --config
   /etc/caddy/Caddyfile`, `docker compose config`, digest re-verification of
   the pulled image, and a live routing check of every route in §1.
@@ -132,5 +227,6 @@ Registry API (primary source, survey method):
 
 No deployment, no container execution, no TLS certificates, no real hostnames,
 no secrets, no media-group or backup-group changes, no firewall rules (R3 at
-deployment), no CI. Structural validation only on the dev host; everything
-runtime-shaped is Pi-gated.
+deployment), no CI, no changes to `controlplane/` (its README TCP annotation
+is A0-owned — ADR-0004 governs deployment). Structural validation only on the
+dev host; everything runtime-shaped is Pi-gated.
