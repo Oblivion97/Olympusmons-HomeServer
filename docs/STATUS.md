@@ -112,6 +112,8 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A0-05 | A0-delegated | [agents/briefs/SPR2-A0-05.md](../agents/briefs/SPR2-A0-05.md) | **Implementation complete — PASS** (136/136; route inventory 13+OpenAPI incl. gating; raw sensitive params never served — test-proven; mutations fail-closed by default; ADR-0005 proposal authored) on `task/SPR2-A0-05` (3 commits); **A0 RATIFIES ADR-0005 as written** (status line flips to Accepted at integration); awaiting batched A8-09 |
 | SPR2-A5-01 | A5 | [agents/briefs/SPR2-A5-01.md](../agents/briefs/SPR2-A5-01.md) | **Integrated** — merged `6850d15` (+3,624 lines); post-merge backup 237/237 both runtimes |
 | SPR2-A0-05 | A0-delegated | [agents/briefs/SPR2-A0-05.md](../agents/briefs/SPR2-A0-05.md) | **Integrated** — merged `6a306cd` (+2,026 lines); post-merge controlplane 136/136; ADR-0005 status flipped to ACCEPTED |
+| SPR2-A6-04 | A6 | [agents/briefs/SPR2-A6-04.md](../agents/briefs/SPR2-A6-04.md) | In progress — AlertsView wiring to live notifications API (worktree `.worktrees/a6d`, branch `task/SPR2-A6-04`) |
+| SPR2-A3-01 | A3 | [agents/briefs/SPR2-A3-01.md](../agents/briefs/SPR2-A3-01.md) | In progress — auth/session groundwork: session store + revocation, ADR-0005 prerequisite (worktree `.worktrees/a3b`, branch `task/SPR2-A3-01`) |
 | SPR2-A8-09 | A8 | [agents/briefs/SPR2-A8-09.md](../agents/briefs/SPR2-A8-09.md) | **Completed — APPROVE BOTH** (34 probes incl. SHA-256 store-hash proofs; ADR-0005 consistency endorsed; 5 Low fold-backs to later polish/auth tasks); report: [docs/reviews/SPR2-A8-09.md](reviews/SPR2-A8-09.md) |
 
 **Sprint 2 wave 4 — COMPLETE, tagged `v0.7-phase10-groundwork`.** Platform spans 10 modules —
