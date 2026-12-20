@@ -20,9 +20,14 @@ Enforced rules (each violation prints a stable rule id):
                            internal/host-gateway path (dissolved by ADR-0004);
                            the control-plane UNIX socket DIRECTORY is
                            bind-mounted (ADR-0004: the upstream contract's
-                           compose half — no TCP path exists).
+                           compose half — no TCP path exists) with YAML style
+                           normalized (read_only/readOnly in any letter case,
+                           quoted scalars, trailing slashes — L-3).
   compose.harden.*         restart policy, healthcheck, logging caps, memory/
-                           CPU limits, no-new-privileges, cap_drop ALL.
+                           CPU limits, no-new-privileges, cap_drop ALL;
+                           cap_add/cap_drop entries are checked in BOTH YAML
+                           styles (block lists and flow-style `[…]` brackets,
+                           L-1).
   caddy.tls.*              auto_https off (TLS is a deployment-phase R3 lane);
                            any TLS/443/https artifact must carry the
                            "TLS-LANE (R3)" marker on the same or previous line.
@@ -33,10 +38,13 @@ Enforced rules (each violation prints a stable rule id):
   caddy.route.*            the /api/v1 upstream is the ADR-0004 UNIX SOCKET
                            (`reverse_proxy unix/<socket>` — the control plane
                            has NO TCP port; host.docker.internal upstreams are
-                           dissolved); Seerr keeps its standalone port 5055
-                           (standalone pattern present as a comment; NO active
-                           /seerr subpath route); /openapi.json and /healthz
-                           routed.
+                           dissolved); the unix/TCP check is BLOCK-SCOPED and
+                           multi-handle aware: every active handle block for a
+                           controlplane route must carry the unix upstream and
+                           no TCP upstream (L-2); Seerr keeps its standalone
+                           port 5055 (standalone pattern present as a comment;
+                           NO active /seerr subpath route); /openapi.json and
+                           /healthz routed.
   caddy.sites.*            no wildcard site header (no `*`, no `*.domain`).
 
 All hardening/routing/exposure presence checks run against ACTIVE lines only
@@ -317,25 +325,19 @@ def check_compose_hardening(text: str):
     require_key("compose.harden.caps", "cap_drop", "cap_drop block")
     require_key("compose.harden.caps", "cap_add", "cap_add block")
 
-    # cap_drop entries (comment-stripped): ALL is required.
-    drop_entries = [
-        entry
-        for _number, raw in _block_lines(text, "cap_drop")
-        if (entry := raw.split("#", 1)[0].strip()[2:].strip())
-    ]
+    # cap_drop entries (comment-stripped, BOTH YAML styles — L-1): ALL is
+    # required. Flow style (`cap_drop: [ALL]`) is checked identically.
+    drop_entries = _cap_entries(text, "cap_drop")
     if "ALL" not in drop_entries:
         violations.append((
             "compose.harden.caps",
             "cap_drop must include ALL (least privilege, ARCHITECTURE section 14)",
         ))
 
-    # cap_add entries (comment-stripped): whitelist; a trailing comment on the
-    # header or an entry cannot smuggle a capability past the scan (F-2).
-    add_entries = [
-        entry
-        for _number, raw in _block_lines(text, "cap_add")
-        if (entry := raw.split("#", 1)[0].strip()[2:].strip())
-    ]
+    # cap_add entries (comment-stripped, BOTH YAML styles — L-1): whitelist; a
+    # trailing comment on the header or an entry, or a flow-style bracket,
+    # cannot smuggle a capability past the scan (F-2 + L-1).
+    add_entries = _cap_entries(text, "cap_add")
     for cap in add_entries:
         if cap not in ALLOWED_CAPS:
             violations.append((
@@ -373,6 +375,30 @@ def check_compose_hardening(text: str):
     return violations
 
 
+def _cap_entries(text: str, key: str):
+    """All capability entries of a ``cap_add``/``cap_drop`` key, in BOTH YAML
+    styles (L-1, SPR2-A8-07): block-style list entries (``- CAP``) and
+    flow-style inline sequences (``cap_add: [SYS_ADMIN, NET_BIND_SERVICE]``,
+    including a bracket followed by an inline comment). Entries are
+    comment-stripped; flow-style with an empty bracket contributes nothing.
+    """
+    entries = []
+    for _number, raw in _block_lines(text, key):
+        entry = raw.split("#", 1)[0].strip()[2:].strip()
+        if entry:
+            entries.append(entry)
+    for number, code, _raw in active_lines(text):
+        match = re.match(rf"^\s*{re.escape(key)}\s*:\s*\[([^\]]*)\]", code)
+        if match is None:
+            continue
+        content = match.group(1).split("#", 1)[0]
+        for item in content.split(","):
+            item = item.strip().strip('"').strip("'")
+            if item:
+                entries.append(item)
+    return entries
+
+
 def check_compose_controlplane_socket(text: str):
     """Rule id: compose.expose.controlplane-socket. The compose half of the
     ADR-0004 upstream contract: the control-plane UNIX socket DIRECTORY must
@@ -382,7 +408,12 @@ def check_compose_controlplane_socket(text: str):
     (connecting to a unix socket requires WRITE permission on the socket
     file). A missing mount would leave /api/v1 pointing at a socket that does
     not exist inside the container — a silent 502 the healthcheck cannot see
-    (it only probes /healthz)."""
+    (it only probes /healthz).
+
+    L-3 (SPR2-A8-07): YAML style is NORMALIZED so it cannot evade the rule —
+    the read-only key may be spelled ``read_only`` or ``readOnly`` in any
+    letter case, the value may be quoted, and the target comparison strips
+    quotes and trailing slashes."""
     violations = []
     socket_groups = [
         group for group in _volume_entry_groups(text)
@@ -397,8 +428,20 @@ def check_compose_controlplane_socket(text: str):
             "${CONTROLPLANE_SOCKET_DIR:?…}",
         ))
         return violations
-    if not any("target: /run/olympus/controlplane" in group
-               for group in socket_groups):
+
+    def normalized_target(group):
+        """The group's target: value with the key case/spacing normalized and
+        the scalar de-quoted and de-slashed (L-3)."""
+        match = re.search(r"(?im)^\s*target\s*:\s*['\"]?([^'\"]+?)['\"]?\s*$",
+                          group)
+        if match is None:
+            return None
+        return match.group(1).strip().rstrip("/")
+
+    if not any(
+        normalized_target(group) == "/run/olympus/controlplane"
+        for group in socket_groups
+    ):
         violations.append((
             "compose.expose.controlplane-socket",
             "the socket directory must be mounted at /run/olympus/"
@@ -414,13 +457,19 @@ def check_compose_controlplane_socket(text: str):
             "deployment instead of silently mounting nothing)",
         ))
     for group in socket_groups:
-        if "read_only: true" in group:
-            violations.append((
-                "compose.expose.controlplane-socket",
-                "the socket-directory mount must NOT be read_only "
-                "(connecting to a unix socket requires WRITE permission on "
-                "the socket file; ADR-0004)",
-            ))
+        # Any truthy read-only flag defeats the contract — in every spelling
+        # and quoting style (L-3): read_only/readOnly, any letter case, bare
+        # or quoted scalar. A falsy value (false/0/no) is compliant.
+        for match in re.finditer(r"(?im)^\s*read_?only\s*:\s*(.+)$", group):
+            value = match.group(1).split("#", 1)[0].strip().strip('"').strip("'")
+            if value.lower() in ("true", "1", "yes", "y", "on"):
+                violations.append((
+                    "compose.expose.controlplane-socket",
+                    "the socket-directory mount must NOT be read_only "
+                    f"(found read-only flag {match.group(1).strip()!r}; "
+                    "connecting to a unix socket requires WRITE permission "
+                    "on the socket file; ADR-0004)",
+                ))
     return violations
 
 
@@ -498,14 +547,55 @@ def check_caddyfile_auth_and_admin(text: str):
     return violations
 
 
+#: The route matchers that MUST map to the ADR-0004 unix-socket upstream.
+CONTROLPLANE_ROUTE_MATCHERS = ("/api/v1/*", "/openapi.json")
+
+
+def _handle_blocks(text: str):
+    """Yield (start_line, matcher, codes) for every ACTIVE Caddy ``handle``
+    block (L-2, SPR2-A8-07): the block opens at a line matching
+    ``handle <matcher> {`` and closes at the ``}`` at the SAME indent as the
+    opener (the authored Caddyfile uses tabs; handle bodies are one level
+    deeper). Comments and blank lines are skipped; every collected line is
+    comment-stripped. Named matchers (``handle @name``) are out of scope —
+    the required route form is pinned by the presence checks."""
+    blocks = []
+    lines = text.splitlines()
+    open_stack = []  # (start_line, matcher, indent, codes)
+    for number, raw in enumerate(lines, start=1):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        code = raw.split("#", 1)[0].rstrip()
+        cs = code.strip()
+        indent = len(code) - len(code.lstrip())
+        opener = re.match(r"^handle\s+(\S+)\s*\{$", cs)
+        if opener:
+            open_stack.append((number, opener.group(1), indent, []))
+            continue
+        if open_stack:
+            if cs == "}" and indent == open_stack[-1][2]:
+                start, matcher, _indent, codes = open_stack.pop()
+                blocks.append((start, matcher, codes))
+                continue
+            open_stack[-1][3].append(cs)
+    return blocks
+
+
 def check_caddyfile_routing(text: str):
     """Rule ids: caddy.route.seerr-standalone, caddy.route.no-seerr-subpath,
     caddy.route.api-upstream, caddy.route.unix-socket, caddy.route.no-tcp-
     controlplane, caddy.route.openapi, caddy.route.healthz.
 
     F-2 (SPR2-A8-04): route presence is judged on ACTIVE lines only — a
-    commented-out route block can no longer satisfy a presence rule. The
-    controlplane upstream MUST be the ADR-0004 unix socket (no TCP)."""
+    commented-out route block can no longer satisfy a presence rule.
+    L-2 (SPR2-A8-07): the ADR-0004 unix check is BLOCK-SCOPED and
+    multi-handle aware — EVERY active handle block matching a controlplane
+    route matcher (``/api/v1/*``, ``/openapi.json``) must itself contain a
+    ``reverse_proxy unix/<socket>`` upstream and must contain NO TCP upstream
+    (any ``reverse_proxy`` that is not ``unix/`` inside such a block is a
+    violation). A single-handle TCP swap can no longer hide behind the other
+    handle's unix proxy."""
     violations = []
     active_pairs = list(active_lines(text))
     active_text = "\n".join(code for _n, code, _raw in active_pairs)
@@ -535,14 +625,32 @@ def check_caddyfile_routing(text: str):
     ):
         if needle not in active_text:
             violations.append((rule, f"missing {label} (active)"))
-    # ADR-0004 (F-1): the active controlplane upstream is the unix socket;
-    # a TCP/host-gateway controlplane path must never return.
-    if "reverse_proxy unix/" not in active_text:
-        violations.append((
-            "caddy.route.unix-socket",
-            "the active /api/v1 upstream must be 'reverse_proxy unix/<socket>' "
-            "(ADR-0004: controlplane exposed over a Unix domain socket, no TCP)",
-        ))
+    # L-2: block-scoped, multi-handle-aware unix/TCP check per controlplane
+    # route block (ADR-0004: the control plane has NO TCP port).
+    blocks = _handle_blocks(text)
+    controlplane_blocks = [
+        (start, matcher, codes)
+        for start, matcher, codes in blocks
+        if matcher in CONTROLPLANE_ROUTE_MATCHERS
+    ]
+    for start, matcher, codes in controlplane_blocks:
+        if not any(code.startswith("reverse_proxy unix/") for code in codes):
+            violations.append((
+                "caddy.route.unix-socket",
+                f"handle {matcher} (line {start}) has no 'reverse_proxy "
+                "unix/<socket>' upstream — the controlplane route MUST map "
+                "to the ADR-0004 unix socket (no TCP port exists)",
+            ))
+        for offset, code in enumerate(codes):
+            if code.startswith("reverse_proxy") and not code.startswith(
+                "reverse_proxy unix/"
+            ):
+                violations.append((
+                    "caddy.route.no-tcp-controlplane",
+                    f"handle {matcher} (line {start + 1 + offset}) serves a "
+                    f"controlplane route over TCP: {code!r} — dissolved by "
+                    "ADR-0004 (unix-socket upstream only)",
+                ))
     for number, code, _raw in active_pairs:
         if "host.docker.internal" in code:
             violations.append((

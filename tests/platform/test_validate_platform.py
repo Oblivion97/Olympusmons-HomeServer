@@ -1,14 +1,15 @@
-"""Validator tests (SPR2-A0-02): the authored files must PASS, and every
+﻿"""Validator tests (SPR2-A0-02): the authored files must PASS, and every
 mutated violation must FAIL with its rule id.
 
 Mutation probes (brief acceptance 1 + the delegated instruction): tmp copies
-with (a) a 0.0.0.0 bind, (b) the digest stripped, (c) a wildcard host — plus
+with (a) a 0.0.0.0 bind, (b) the digest stripped, (c) a wildcard host â€” plus
 auto_https on, an uncommented basic_auth, an active Seerr subpath, a Docker
-socket mount and host networking — each must be REJECTED.
+socket mount and host networking â€” each must be REJECTED.
 """
 
 from __future__ import annotations
 
+import re
 import unittest
 
 from _helpers import (
@@ -149,7 +150,7 @@ class MutationProbeTests(unittest.TestCase):
 
 
 class EvasionProbeTests(unittest.TestCase):
-    """F-2 permanent probes (SPR2-A8-04 §6 + ADR-0004 §4): commenting a
+    """F-2 permanent probes (SPR2-A8-04 Â§6 + ADR-0004 Â§4): commenting a
     hardening/routing block out can no longer satisfy or evade a rule, and a
     tolerant header match cannot smuggle an extra capability."""
 
@@ -266,7 +267,7 @@ class EvasionProbeTests(unittest.TestCase):
 
 class Adr0004ProbeTests(unittest.TestCase):
     """F-1 permanent probes: the controlplane upstream stays a unix socket
-    (ADR-0004) — the dissolved TCP/host-gateway path must be rejected."""
+    (ADR-0004) â€” the dissolved TCP/host-gateway path must be rejected."""
 
     @classmethod
     def setUpClass(cls):
@@ -313,7 +314,7 @@ class Adr0004ProbeTests(unittest.TestCase):
     def test_probe_socket_dir_mount_removed_must_fail(self):
         # ADR-0004 compose half: without the socket-directory mount the
         # Caddyfile's unix upstream points at a socket that does not exist
-        # inside the container — silent 502s the healthcheck cannot see.
+        # inside the container â€” silent 502s the healthcheck cannot see.
         mutated = self.compose.replace(
             "      - type: bind\n"
             "        source: ${CONTROLPLANE_SOCKET_DIR:?set "
@@ -339,6 +340,213 @@ class Adr0004ProbeTests(unittest.TestCase):
         self.assert_rejected(mutated, self.caddyfile,
                              "compose.expose.controlplane-socket",
                              "socket mount made read-only")
+
+
+class FlowStyleCapTests(unittest.TestCase):
+    """L-1 regression (SPR2-A8-07): flow-style cap lists (`cap_add: [â€¦]`,
+    `cap_drop: [ALL]`) must be parsed and checked exactly like block style â€”
+    the whitelist catches an extra capability, and a compliant flow-style
+    cap_drop is accepted instead of false-failing."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.compose = COMPOSE_PATH.read_text(encoding="utf-8")
+        cls.caddyfile = CADDYFILE_PATH.read_text(encoding="utf-8")
+
+    def assert_rejected(self, compose, caddyfile, rule_id, label):
+        exit_code, output = run_validator(compose, caddyfile)
+        self.assertEqual(exit_code, 1, f"{label}: expected rejection, got OK")
+        self.assertIn(rule_id, output, f"{label}: rule id not reported")
+
+    def test_flow_style_cap_add_extra_cap_rejected(self):
+        # RED-FIRST (SPR2-A8-07 probe P13): pre-fix, this PASSED the CLI â€”
+        # the whitelist never saw flow-style entries.
+        mutated = self.compose.replace(
+            "    cap_add:\n      - NET_BIND_SERVICE",
+            "    cap_add: [SYS_ADMIN, NET_BIND_SERVICE]",
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.harden.caps", "flow-style SYS_ADMIN")
+
+    def test_flow_style_cap_add_inline_comment_rejected(self):
+        mutated = self.compose.replace(
+            "    cap_add:\n      - NET_BIND_SERVICE",
+            "    cap_add: [SYS_ADMIN]  # note",
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.harden.caps",
+                             "flow-style SYS_ADMIN with inline comment")
+
+    def test_flow_style_cap_drop_all_accepted(self):
+        # RED-FIRST (the inverse direction): pre-fix, `cap_drop: [ALL]`
+        # false-failed ("must include ALL") because block-only parsing never
+        # saw the flow entries; the fix must accept the compliant form.
+        mutated = re.sub(
+            r"    cap_drop:\n(      #[^\n]*\n)*      - ALL\n",
+            "    cap_drop: [ALL]\n",
+            self.compose,
+            count=1,
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        exit_code, output = run_validator(mutated, self.caddyfile)
+        self.assertEqual(exit_code, 0, output)
+        self.assertNotIn("compose.harden.caps", output)
+
+    def test_cap_entry_helper_covers_both_styles(self):
+        compose = (
+            "services:\n  caddy:\n"
+            "    cap_add: [SYS_ADMIN, NET_BIND_SERVICE]  # note\n"
+            "    cap_drop:\n      - ALL\n"
+            "    cap_drop: [MKNOD]\n"
+        )
+        self.assertEqual(
+            validator._cap_entries(compose, "cap_add"),
+            ["SYS_ADMIN", "NET_BIND_SERVICE"],
+        )
+        self.assertEqual(
+            validator._cap_entries(compose, "cap_drop"), ["ALL", "MKNOD"]
+        )
+
+
+class BlockScopedUnixRouteTests(unittest.TestCase):
+    """L-2 regression (SPR2-A8-07): the CLI unix check is block-scoped and
+    multi-handle aware â€” swapping ONE handle's upstream to TCP must fail the
+    CLI (pre-fix, the other handle's unix proxy satisfied the presence check)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.compose = COMPOSE_PATH.read_text(encoding="utf-8")
+        cls.caddyfile = CADDYFILE_PATH.read_text(encoding="utf-8")
+
+    def assert_rejected(self, compose, caddyfile, rule_id, label):
+        exit_code, output = run_validator(compose, caddyfile)
+        self.assertEqual(exit_code, 1, f"{label}: expected rejection, got OK")
+        self.assertIn(rule_id, output, f"{label}: rule id not reported")
+
+    def _swap_one_proxy(self, matcher, tcp):
+        """Replace the reverse_proxy line INSIDE the named handle block with a
+        TCP upstream, leaving the other handle's unix proxy untouched (the
+        handle line is tab-indented, its body two tabs)."""
+        return self.caddyfile.replace(
+            f"\thandle {matcher} {{\n\t\treverse_proxy unix/"
+            "{$CONTROLPLANE_SOCKET_PATH:-/run/olympus/controlplane/"
+            "controlplane.sock}",
+            f"\thandle {matcher} {{\n\t\treverse_proxy {tcp}",
+        )
+
+    def test_single_handle_tcp_swap_api_v1_rejected(self):
+        # RED-FIRST (SPR2-A8-07 probes P17/P17b): pre-fix the CLI passed this.
+        mutated = self._swap_one_proxy("/api/v1/*", "127.0.0.1:8080")
+        self.assertNotEqual(mutated, self.caddyfile, "probe must change the file")
+        self.assert_rejected(self.compose, mutated,
+                             "caddy.route.unix-socket",
+                             "/api/v1 handle swapped to TCP (missing unix)")
+        self.assert_rejected(self.compose, mutated,
+                             "caddy.route.no-tcp-controlplane",
+                             "/api/v1 handle swapped to TCP (TCP in block)")
+
+    def test_single_handle_tcp_swap_openapi_rejected(self):
+        mutated = self._swap_one_proxy("/openapi.json", "controlplane-api:8080")
+        self.assertNotEqual(mutated, self.caddyfile, "probe must change the file")
+        self.assert_rejected(self.compose, mutated,
+                             "caddy.route.unix-socket",
+                             "/openapi.json handle swapped to TCP")
+        self.assert_rejected(self.compose, mutated,
+                             "caddy.route.no-tcp-controlplane",
+                             "/openapi.json handle swapped to TCP")
+
+    def test_handle_block_scanner_finds_controlplane_blocks(self):
+        blocks = validator._handle_blocks(self.caddyfile)
+        matchers = {matcher for _s, matcher, _c in blocks}
+        self.assertIn("/api/v1/*", matchers)
+        self.assertIn("/openapi.json", matchers)
+        self.assertIn("/healthz", matchers)
+        for start, matcher, codes in blocks:
+            if matcher in validator.CONTROLPLANE_ROUTE_MATCHERS:
+                unix_lines = [c for c in codes if c.startswith("reverse_proxy unix/")]
+                self.assertTrue(unix_lines, f"{matcher} block lacks unix upstream")
+
+
+class SocketRuleStyleTests(unittest.TestCase):
+    """L-3 regression (SPR2-A8-07): YAML style cannot evade (or false-fail)
+    the socket-dir mount rule â€” read_only/readOnly in any letter case and
+    quoting must be recognized; quoted/trailing-slash targets must normalize."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.compose = COMPOSE_PATH.read_text(encoding="utf-8")
+        cls.caddyfile = CADDYFILE_PATH.read_text(encoding="utf-8")
+
+    def assert_rejected(self, compose, caddyfile, rule_id, label):
+        exit_code, output = run_validator(compose, caddyfile)
+        self.assertEqual(exit_code, 1, f"{label}: expected rejection, got OK")
+        self.assertIn(rule_id, output, f"{label}: rule id not reported")
+
+    def _socket_target(self):
+        return "        target: /run/olympus/controlplane\n"
+
+    def test_read_only_capital_true_rejected(self):
+        # RED-FIRST (SPR2-A8-07 L-3): pre-fix `read_only: True` (valid YAML)
+        # PASSED â€” the literal `read_only: true` match missed it.
+        mutated = self.compose.replace(
+            self._socket_target(),
+            self._socket_target() + "        read_only: True\n",
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.expose.controlplane-socket",
+                             "read_only: True (capital B)")
+
+    def test_read_only_key_readonly_variant_rejected(self):
+        mutated = self.compose.replace(
+            self._socket_target(),
+            self._socket_target() + "        readOnly: true\n",
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.expose.controlplane-socket",
+                             "readOnly variant key")
+
+    def test_read_only_quoted_true_rejected(self):
+        mutated = self.compose.replace(
+            self._socket_target(),
+            self._socket_target() + '        read_only: "true"\n',
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.expose.controlplane-socket",
+                             "quoted read_only: \"true\"")
+
+    def test_read_only_false_accepted(self):
+        mutated = self.compose.replace(
+            self._socket_target(),
+            self._socket_target() + "        read_only: false\n",
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        exit_code, output = run_validator(mutated, self.caddyfile)
+        self.assertEqual(exit_code, 0, output)
+
+    def test_quoted_target_accepted(self):
+        # RED-FIRST (the fix direction): pre-fix the quoted target false-
+        # failed the mount check; the fix must normalize the scalar.
+        mutated = self.compose.replace(
+            self._socket_target(),
+            '        target: "/run/olympus/controlplane"\n',
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        exit_code, output = run_validator(mutated, self.caddyfile)
+        self.assertEqual(exit_code, 0, output)
+
+    def test_trailing_slash_target_accepted(self):
+        mutated = self.compose.replace(
+            self._socket_target(),
+            "        target: /run/olympus/controlplane/\n",
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        exit_code, output = run_validator(mutated, self.caddyfile)
+        self.assertEqual(exit_code, 0, output)
 
 
 class RuleFunctionUnitTests(unittest.TestCase):
