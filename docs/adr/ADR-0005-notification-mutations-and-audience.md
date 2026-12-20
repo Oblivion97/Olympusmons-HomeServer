@@ -1,9 +1,11 @@
 # ADR-0005 — Notification mutations and the audience rule (control-plane API)
 
-- **Status:** PROPOSAL — authored by the delegated integration engineer
-  (SPR2-A0-05); **A0 ratifies (or amends) at review.** Implementation is
-  complete and machine-checked on the branch `task/SPR2-A0-05`, but the
-  runtime enablement decision below is deliberately NOT made by this task.
+- **Status:** ACCEPTED — authored by the delegated integration engineer
+  (SPR2-A0-05); **A0 ratified as written at integration (2026-12-20, commit `6a306cd`),
+  endorsed by A8 review SPR2-A8-09 (all 5 decisions verified against the code).** The
+  runtime enablement decision below is deliberately NOT granted by the code approval:
+  `OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED=1` on any deployment remains R2 owner-gated
+  per decision 3 until authentication exists (development/testing only).
 - **Date:** 2026-12-20
 - **Deciders:** A0 Lead Orchestrator (ratification pending)
 - **Extends:** ADR-0003 §2 (read-only first; every future mutating endpoint
