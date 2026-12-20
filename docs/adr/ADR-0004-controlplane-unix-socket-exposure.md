@@ -15,11 +15,14 @@ the host (ADR-0001 — it needs mount/udev authority), so containerizing it is n
 ## Decision
 
 1. **The control-plane API is exposed to the gateway over a Unix domain socket — no TCP port.**
-   - Deployment run form: `uvicorn --uds <RUNTIME_DIR>/controlplane.sock controlplane.app:app`
-     (dev/loopback TCP remains available for development only).
+   - Deployment run form: `uvicorn controlplane.app:create_app --factory --uds <RUNTIME_DIR>/controlplane.sock`
+     (the app exposes `create_app` as a factory; corrected run-form per SPR2-A0-02 recovery — the
+     originally drafted `--uds … controlplane.app:app` form would not import). Dev/loopback TCP
+     remains available for development only.
    - Caddy proxies via `reverse_proxy unix/<socket-path>`; the socket DIRECTORY is bind-mounted into
      the Caddy container (connection requires write permission on the socket file — permission model
-     documented at deployment).
+     documented at deployment; the platform validator enforces the mount's presence, rule
+     `compose.expose.controlplane-socket`).
    - A Unix socket has no network exposure by construction: no port collisions, no LAN/Tailscale
      surface, no firewall implications. This is the least-exposure option consistent with ADR-0001.
 2. **Cross-group port allocation table** (maintained in `platform/README.md`): 8080 = Caddy entry
