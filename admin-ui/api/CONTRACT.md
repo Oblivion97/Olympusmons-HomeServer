@@ -357,14 +357,14 @@ Body shape (every error response, never a stack trace —
 |---|---|
 | `capacity_violation` | `storage.allocation.CapacityViolation` (409) |
 | `illegal_transition` | `storage.registry.IllegalTransition` (409) |
-| `validation_error` | `storage.registry.ValidationError` / dependency `ValidationError` (400; also the API's own param validation, e.g. a bad `state` filter or `limit`) |
+| `validation_error` | `storage.registry.ValidationError` / dependency `ValidationError` (400; also the API's own in-handler `state`-filter check on `GET /volumes`) |
 | `schema_error` | `storage.registry.SchemaError` / `DependencySchemaError` — **503** (fail-closed open refusal) |
 | `unknown_volume` | `storage.registry.UnknownVolume` (404) |
 | `snapshot_error` | `monitoring.snapshot.SnapshotError` (422) |
 | `admission_policy_error` | `monitoring.policy.AdmissionPolicyError` (422) |
 | `policy_error` | `backup.policy.PolicyError` (the class exists; cannot occur on this read-only surface) |
 | `pruning_not_allowed` | `backup.policy.PruningNotAllowed` (same — cannot occur here) |
-| `not_found`, `bad_request`, `unauthorized`, `forbidden`, `unavailable`, `internal` | transport-level, emitted by the API (`controlplane/app.py` `_HTTP_CODE_MAP`). A 405 maps to **`bad_request`** with the explicit message "method not allowed: this API is read-only" — the vocabulary deliberately has no `method_not_allowed` code. |
+| `not_found`, `bad_request`, `unauthorized`, `forbidden`, `unavailable`, `internal` | transport-level, emitted by the API (`controlplane/app.py` `_HTTP_CODE_MAP`). A 405 maps to **`bad_request`** with the explicit message "method not allowed: this API is read-only" — the vocabulary deliberately has no `method_not_allowed` code. A FastAPI request-validation failure (e.g. an out-of-range or non-integer audit `limit` — the `Query(ge=1, le=500)` constraint) **also maps to `bad_request`** ("request does not match the API contract", with the per-field `details` array) — LOW-A, verified live: NOT `validation_error`, which is reserved for the registries' own errors and the `state` filter. |
 
 Client-side only: `contract_violation` — a response failed the shape guard
 (`api/guards.ts` via `api/adapters/validate.ts`); the UI shows it as
