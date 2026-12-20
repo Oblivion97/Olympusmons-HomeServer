@@ -932,5 +932,71 @@ class ReReviewRegressions(RegistryTestBase):
             )
 
 
+class BacklogQuirkRegressions(RegistryTestBase):
+    """SPR2-A2-03 (SPR2-A8-01 backlog quirk): ``allocation_summary()`` on a
+    volume whose PERSISTED capacity is NULL used to raise ``TypeError``
+    (``int(None)`` inside the summary build) instead of failing closed.
+
+    Post-fix contract: it raises :class:`CapacityViolation` — never
+    ``TypeError`` — with a label consistent with the
+    ``target_allocation_inconsistent`` corruption semantics (F-5,
+    SPR2-A8-01): persisted allocations require known capacity, so a NULL
+    persisted capacity behind allocation state is a violation of the
+    registry invariant surfaced loudly, never a crash.
+    """
+
+    def _registered_null_capacity_key(self):
+        """A registered volume that never received a capacity (NULL)."""
+        record = self.register_media_volume()
+        self.registry.transition(record.volume_key, "request_registration", actor="admin")
+        self.registry.transition(
+            record.volume_key, "approve", actor="admin", mount_point="/srv/media"
+        )
+        self.assertIsNone(self.registry.get(record.volume_key).capacity_bytes)
+        return record.volume_key
+
+    def _insert_allocation_row(self, volume_key, domain=DOMAIN_MEDIA, budget=500):
+        """Direct-SQL persisted allocation row (bypasses the API, like a
+        legacy/direct-write database; mirrors the F1 legacy-state test)."""
+        volume_id = self.registry.find_by_key(volume_key).id
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            conn.execute(
+                "INSERT INTO allocations (volume_id, domain, budget_bytes, "
+                "created_at, updated_at) VALUES (?, ?, ?, 'x', 'x')",
+                (volume_id, domain, budget),
+            )
+            conn.commit()
+
+    def test_null_capacity_with_persisted_allocations_raises_capacity_violation(self):
+        """The corruption shape: allocation rows persisted under a NULL
+        capacity. Pre-fix this raised TypeError; post-fix it must raise
+        CapacityViolation (fail closed, never a crash)."""
+        key = self._registered_null_capacity_key()
+        self._insert_allocation_row(key, domain=DOMAIN_MEDIA, budget=500)
+        with self.assertRaises(CapacityViolation):
+            self.registry.allocation_summary(key)
+
+    def test_null_capacity_without_allocations_raises_capacity_violation(self):
+        """Even with zero allocation rows, a summary cannot be built from an
+        unknown capacity: CapacityViolation, never TypeError."""
+        key = self._registered_null_capacity_key()
+        self.assertEqual(self.registry.get_allocations(key), {})
+        with self.assertRaises(CapacityViolation):
+            self.registry.allocation_summary(key)
+
+    def test_null_capacity_violation_message_names_the_persisted_state_invariant(self):
+        """The corruption label must be consistent with the
+        ``target_allocation_inconsistent`` semantics: persisted allocations
+        require known capacity (possible corruption), not a Python error."""
+        key = self._registered_null_capacity_key()
+        self._insert_allocation_row(key, domain=DOMAIN_BACKUP, budget=100)
+        with self.assertRaises(CapacityViolation) as ctx:
+            self.registry.allocation_summary(key)
+        message = str(ctx.exception)
+        self.assertIn("persisted allocations require known capacity", message)
+        self.assertIn("target_allocation_inconsistent", message)
+        self.assertIn(key, message)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
