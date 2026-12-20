@@ -26,7 +26,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a2-storage-2 | SPR2-A2-01 → SPR2-A2-02 | `.worktrees/a2` | `task/SPR2-A2-01` → `task/SPR2-A2-02` | Both **INTEGRATED**; worktree idle |
 | a2-storage-3 | SPR2-A2-03 | `.worktrees/a2b` | `task/SPR2-A2-03` | Inventory model + quirk fix — **complete + review APPROVE (salvaged); integration pending** |
 | a6-ux-2 | SPR2-A6-02 → SPR2-A6-03 | `.worktrees/a6b` → `.worktrees/a6c` | `task/SPR2-A6-02` → `task/SPR2-A6-03` | UI wiring integrated (`06e61f8`); **doc/error-map pass complete — awaiting batched A8 review** |
-| api-integration | SPR2-A0-01 → SPR2-A0-02(+r1) | `.worktrees/api` → `.worktrees/plat` | `task/SPR2-A0-01` → `task/SPR2-A0-02` | API integrated; **platform group INTEGRATED (`41dd4c7`); worktree idle** |
+| api-integration | SPR2-A0-01..04 | `.worktrees/api` → `.worktrees/plat` → `.worktrees/plat2` | `task/SPR2-A0-01` → `task/SPR2-A0-04` | API + platform integrated; **validator hardening complete — awaiting batched A8 review** |
 | a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **INTEGRATED (`0cc0e67`); worktree idle** |
 
 **Sprint 2 wave 1 — COMPLETE, tagged `v0.4-phase5-groundwork`.** Platform now spans 7 modules
@@ -106,7 +106,7 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A0-02 | A0-delegated | [agents/briefs/SPR2-A0-02.md](../agents/briefs/SPR2-A0-02.md) | **Integrated** — merged `41dd4c7` (+2,367 lines); post-merge platform 70/70 + validator OK; A0 fold-back applied (controlplane README TCP-annotation) |
 | SPR2-A0-03 | A0-delegated | (remediation of SPR2-A0-02, same branch `task/SPR2-A0-02`) | **Integrated with SPR2-A0-02** (`41dd4c7`) — the recovery + limited re-review path completed the reject→fix→approve cycle |
 | SPR2-A7-03 | A7 | [agents/briefs/SPR2-A7-03.md](../agents/briefs/SPR2-A7-03.md) | In progress — alert/notification center model (worktree `.worktrees/a7b`, branch `task/SPR2-A7-03`) |
-| SPR2-A0-04 | A0-delegated | [agents/briefs/SPR2-A0-04.md](../agents/briefs/SPR2-A0-04.md) | In progress — platform validator hardening (L-1..L-4) (worktree `.worktrees/plat2`, branch `task/SPR2-A0-04`) |
+| SPR2-A0-04 | A0-delegated | [agents/briefs/SPR2-A0-04.md](../agents/briefs/SPR2-A0-04.md) | **Implementation complete — PASS** (86/86 tests; L-1/L-2/L-3 red-first; L-4 knob forwarded end-to-end per A0 direction; all prior probes intact) on `task/SPR2-A0-04` (4 commits); awaiting batched A8 micro-review |
 | SPR2-A6-03 | A6 | [agents/briefs/SPR2-A6-03.md](../agents/briefs/SPR2-A6-03.md) | **Implementation complete — PASS** (105/105 vitest; LOW-A red-first aligned to the LIVE error map; LOW-B honest totals; LOW-C deferred-notice pattern) on `task/SPR2-A6-03` (4 commits); awaiting batched A8 micro-review with the other wave-3 tasks |
 | SPR2-A8-07 | A8 | [agents/briefs/SPR2-A8-07.md](../agents/briefs/SPR2-A8-07.md) | **Completed — APPROVE** (F-1/F-2 fixed; 32 own probes incl. socket-mount + evasion + TCP-restoration; 70/70 regression; 4 Low non-blocking → platform backlog); report: [docs/reviews/SPR2-A8-07.md](reviews/SPR2-A8-07.md) |
 | SPR2-A8-03 | A8 | [agents/briefs/SPR2-A8-03.md](../agents/briefs/SPR2-A8-03.md) | **Completed — APPROVE** (9/9 checklist; 78-check probe script incl. SHA-256 no-write proof and OpenAPI enumeration; 1 Low folded at integration); report: [docs/reviews/SPR2-A8-03.md](reviews/SPR2-A8-03.md) |
