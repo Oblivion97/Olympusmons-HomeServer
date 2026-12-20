@@ -22,18 +22,19 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a3-identity | SPR1-A3-01 → SPR1-A3-02 | `.worktrees/a3` | `task/SPR1-A3-02` | Identity core + fixes — **BOTH INTEGRATED (`ff4c159`, `6dfc538`); worktree idle** |
 | a4-media | SPR1-A4-01 → SPR1-A4-02 | `.worktrees/a4` | `task/SPR1-A4-01` → `task/SPR1-A4-02` | Both **INTEGRATED** (`e56d052`, `bb5a60c`); worktree idle |
 | a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-01` → `task/SPR1-A5-02` | Both **INTEGRATED** (`5fc56ac`, `f9278a8`); worktree idle |
-| a7-reliability | SPR1-A7-01/02 → SPR2-A7-03 | `.worktrees/a7` → `.worktrees/a7b` | `task/SPR1-A7-02` → `task/SPR2-A7-03` | Alert center — **implementation complete; batched A8 review in progress** |
+| a7-reliability | SPR1-A7-01/02 → SPR2-A7-03 | `.worktrees/a7` → `.worktrees/a7b` | `task/SPR1-A7-02` → `task/SPR2-A7-03` | Alert center — **INTEGRATED (`e4901cb`); worktree idle** |
 | a2-storage-2 | SPR2-A2-01 → SPR2-A2-02 | `.worktrees/a2` | `task/SPR2-A2-01` → `task/SPR2-A2-02` | Both **INTEGRATED**; worktree idle |
 | a2-storage-3 | SPR2-A2-03 | `.worktrees/a2b` | `task/SPR2-A2-03` | Inventory model + quirk fix — **complete + review APPROVE (salvaged); integration pending** |
 | a6-ux-2 | SPR2-A6-02 → SPR2-A6-03 | `.worktrees/a6b` → `.worktrees/a6c` | `task/SPR2-A6-02` → `task/SPR2-A6-03` | UI wiring integrated (`06e61f8`); **doc/error-map pass complete — awaiting batched A8 review** |
 | api-integration | SPR2-A0-01..04 | `.worktrees/api` → `.worktrees/plat` → `.worktrees/plat2` | `task/SPR2-A0-01` → `task/SPR2-A0-04` | API + platform integrated; **validator hardening complete — awaiting batched A8 review** |
 | a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **INTEGRATED (`0cc0e67`); worktree idle** |
 
-**Sprint 2 wave 1 — COMPLETE, tagged `v0.4-phase5-groundwork`.** Platform now spans 7 modules
-(storage, identity, monitoring, media, backup, admin-ui, controlplane) — 803 tests green
-(715 dual-runtime + 81 API + 7 evidence net), 14 A8 review gates. Remaining pre-deployment
-surface: UI wiring (consumes the API + reconciliation table), admin-UI carry-forwards,
-allocation_summary quirk. Then: deployment phase (Pi-gated).
+**Sprint 2 — COMPLETE including wave 3, tagged `v0.6-sprint2-wave3`.** Platform spans 8 modules —
+storage 377, identity 99, monitoring 251, media 155, backup 140, admin-ui 105, controlplane 81,
+platform 86 = **1,378 tests** green under their documented runtimes, **25 A8 review gates**.
+R7-1 rule for the future notifications API: responses carry RENDERED/REDACTED messages, never raw
+sensitive params. Remaining pre-deployment surface: notifications API endpoints (store now ready),
+auth gateway, deferred surfaces; then the deployment phase (Pi-gated).
 | a1-scout | SPR1-A1-02 | main worktree (report-only, no branch) | — | ARM64 image survey — **COMPLETE; report committed by A0; worktree idle** |
 | a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | Admission policy — **INTEGRATED into `main` (`7ce5b7e`); worktree idle** |
 
@@ -105,10 +106,10 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A8-04 | A8 | [agents/briefs/SPR2-A8-04.md](../agents/briefs/SPR2-A8-04.md) | **Completed — REJECT (1 HIGH F-1 upstream contract; 1 Medium F-2 validator comment-blindness; 3 Low); re-review limited to F-1+F-2**; report: [docs/reviews/SPR2-A8-04.md](reviews/SPR2-A8-04.md) |
 | SPR2-A0-02 | A0-delegated | [agents/briefs/SPR2-A0-02.md](../agents/briefs/SPR2-A0-02.md) | **Integrated** — merged `41dd4c7` (+2,367 lines); post-merge platform 70/70 + validator OK; A0 fold-back applied (controlplane README TCP-annotation) |
 | SPR2-A0-03 | A0-delegated | (remediation of SPR2-A0-02, same branch `task/SPR2-A0-02`) | **Integrated with SPR2-A0-02** (`41dd4c7`) — the recovery + limited re-review path completed the reject→fix→approve cycle |
-| SPR2-A7-03 | A7 | [agents/briefs/SPR2-A7-03.md](../agents/briefs/SPR2-A7-03.md) | **Implementation complete — PASS** (251/251 both runtimes; §12 rule matrix, dedicated store, redaction by construction; no invented thresholds) on `task/SPR2-A7-03` (4 commits); awaiting batched A8-08 |
-| SPR2-A8-08 | A8 | [agents/briefs/SPR2-A8-08.md](../agents/briefs/SPR2-A8-08.md) | In progress — batched review of A6-03 / A0-04 / A7-03 (fresh instance, main worktree) |
-| SPR2-A0-04 | A0-delegated | [agents/briefs/SPR2-A0-04.md](../agents/briefs/SPR2-A0-04.md) | **Implementation complete — PASS** (86/86 tests; L-1/L-2/L-3 red-first; L-4 knob forwarded end-to-end per A0 direction; all prior probes intact) on `task/SPR2-A0-04` (4 commits); awaiting batched A8 micro-review |
-| SPR2-A6-03 | A6 | [agents/briefs/SPR2-A6-03.md](../agents/briefs/SPR2-A6-03.md) | **Implementation complete — PASS** (105/105 vitest; LOW-A red-first aligned to the LIVE error map; LOW-B honest totals; LOW-C deferred-notice pattern) on `task/SPR2-A6-03` (4 commits); awaiting batched A8 micro-review with the other wave-3 tasks |
+| SPR2-A7-03 | A7 | [agents/briefs/SPR2-A7-03.md](../agents/briefs/SPR2-A7-03.md) | **Integrated** — merged `e4901cb` (+4,440 lines); post-merge monitoring 251/251 both runtimes |
+| SPR2-A8-08 | A8 | [agents/briefs/SPR2-A8-08.md](../agents/briefs/SPR2-A8-08.md) | **Completed — APPROVE ALL THREE** (suites re-run independently; red-first re-derived for A6/A0; 16+32 probes; R0-1 polish applied, R7-1 handoff rule recorded for the notifications-API task); report: [docs/reviews/SPR2-A8-08.md](reviews/SPR2-A8-08.md) |
+| SPR2-A0-04 | A0-delegated | [agents/briefs/SPR2-A0-04.md](../agents/briefs/SPR2-A0-04.md) | **Integrated** — merged `fa0446c`; post-merge platform 86/86 (+ A0 R0-1 polish corrected after an initial scripting error — see `298fd58`) |
+| SPR2-A6-03 | A6 | [agents/briefs/SPR2-A6-03.md](../agents/briefs/SPR2-A6-03.md) | **Integrated** — merged `4d089ca`; post-merge admin-ui 105/105 |
 | SPR2-A8-07 | A8 | [agents/briefs/SPR2-A8-07.md](../agents/briefs/SPR2-A8-07.md) | **Completed — APPROVE** (F-1/F-2 fixed; 32 own probes incl. socket-mount + evasion + TCP-restoration; 70/70 regression; 4 Low non-blocking → platform backlog); report: [docs/reviews/SPR2-A8-07.md](reviews/SPR2-A8-07.md) |
 | SPR2-A8-03 | A8 | [agents/briefs/SPR2-A8-03.md](../agents/briefs/SPR2-A8-03.md) | **Completed — APPROVE** (9/9 checklist; 78-check probe script incl. SHA-256 no-write proof and OpenAPI enumeration; 1 Low folded at integration); report: [docs/reviews/SPR2-A8-03.md](reviews/SPR2-A8-03.md) |
 | SPR2-A2-01 | A2 | [agents/briefs/SPR2-A2-01.md](../agents/briefs/SPR2-A2-01.md) | **Integrated** — merged `680889d` (+6,691 lines); post-merge storage 302/302 both runtimes; pointer fix SPR1-A9-03 merged after (`28bcd99`) |
