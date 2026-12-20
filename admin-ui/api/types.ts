@@ -1011,30 +1011,101 @@ export interface InventoryCoverage {
 }
 
 /* =========================================================================
- * Alerts / notification center (source: ARCHITECTURE §12 notification list)
+ * Notifications (SPR2-A0-05, integrated; ADR-0005 audience rule)
+ * source: monitoring/alerts.py NotificationStore/NotificationRecord via
+ * controlplane/models.py NotificationModel / NotificationListResponse
  * ========================================================================= */
 
-/** Severity scale for the admin feed. ASSUMPTION: no notification-center
- *  contract is published yet; the scale follows the §12 notification list
- *  semantics (drive events, threshold warnings, backup staleness, eject
- *  blocked). Flagged in CONTRACT.md §5 Q8. */
-export type AlertSeverity = 'info' | 'notice' | 'warning' | 'critical';
+/** Notification severities — the store's 3-member enum. Source:
+ *  monitoring/alerts.py `AlertSeverity` (crosscheck-enforced server-side).
+ *  The old 4-member UI ASSUMPTION (`info | notice | warning | critical`) is
+ *  SUPERSEDED — there is no `notice` severity in the published contract. */
+export type NotificationSeverity = 'info' | 'warning' | 'critical';
+
+export const NOTIFICATION_SEVERITIES: readonly NotificationSeverity[] = [
+  'info',
+  'warning',
+  'critical',
+] as const;
+
+/** Notification lifecycle states. Source: monitoring/alerts.py
+ *  `NotificationState` (`active | acknowledged | resolved`). */
+export type NotificationState = 'active' | 'acknowledged' | 'resolved';
+
+export const NOTIFICATION_STATES: readonly NotificationState[] = [
+  'active',
+  'acknowledged',
+  'resolved',
+] as const;
 
 /**
- * One alert record. ASSUMPTION envelope per ARCHITECTURE §12 (in-dashboard
- * notification center first; acknowledgement exists in §13 §9 "alert history
- * and acknowledgement"). Acknowledgement is a mutation — disabled in this
- * read-only scaffold.
+ * The distinct sources of the published §12 rule matrix
+ * (monitoring/README.md §12 `DEFAULT_ALERT_RULES`). NOTE: the API's `source`
+ * filter is an EQUALITY filter on any non-empty string (the store contract) —
+ * this list documents the known set for the UI's filter control; it does NOT
+ * gate the filter, and the guard does not reject other source values.
+ * Source: controlplane/models.py `NOTIFICATION_RULE_SOURCES`.
  */
-export interface AlertRecordView {
-  id: string;
-  occurred_at: string;
-  category: string;
-  severity: AlertSeverity;
-  subject: string;
+export const NOTIFICATION_RULE_SOURCES: readonly string[] = [
+  'backup',
+  'host',
+  'media',
+  'monitoring',
+  'storage',
+] as const;
+
+/**
+ * One stored notification, served WITHOUT raw parameters (R7-1).
+ *
+ * RECONCILED (SPR2-A0-05): the old `AlertRecordView` ASSUMPTION
+ * (`occurred_at`, `category`, `subject`, `acknowledged: boolean`,
+ * `references_volume_key`, 4-member severity) is superseded by the
+ * integrated store shape: `severity` is the 3-member enum, `code`/`state`/
+ * `count` replace the assumed fields, acknowledgement lives in `state` +
+ * `ack_by`/`ack_at`, and the only human-readable text is `message` — the
+ * **`Audience.GENERAL` rendering produced by the package itself**
+ * (`record.render(Audience.GENERAL)`), in which sensitive parameters render
+ * as `[redacted]` (monitoring/alerts.py `REDACTED_PLACEHOLDER`). The UI
+ * renders `message` VERBATIM and never re-derives or re-redacts: the raw
+ * `template`/`params` are deliberately not served (ADR-0005, R7-1; pinned
+ * server-side by test_notifications_fail_closed.py). Ack/resolve are the
+ * R2-for-runtime mutation pair, fail-closed by default — the UI keeps them
+ * as visible-disabled stubs (ADR-0005 note: mutations stay disabled until
+ * authentication exists).
+ */
+export interface NotificationRecordView {
+  id: number;
+  severity: NotificationSeverity;
+  source: string;
+  code: string;
+  state: NotificationState;
+  /** Dedup coalescing count (how many occurrences this record merged). */
+  count: number;
+  created_at: string;
+  updated_at: string;
+  ack_by: string | null;
+  ack_at: string | null;
+  /** The Audience.GENERAL rendering (ADR-0005) — display verbatim. */
   message: string;
-  acknowledged: boolean;
-  references_volume_key: string | null;
+}
+
+/**
+ * Notification list page (newest-first) with explicit paging (the brief
+ * mandates paging here per ADR-0005; `total` is the EXACT number of records
+ * matching the filters across all pages — the store has no count operation,
+ * so the API fetches the filtered set once and slices the page;
+ * admin-scale by design). `count` = items on THIS page. Source:
+ * controlplane/models.py `NotificationListResponse`.
+ */
+export interface NotificationListResponseView {
+  generated_at: string;
+  notifications: NotificationRecordView[];
+  /** Items on THIS page. */
+  count: number;
+  /** Records matching the filters across all pages (exact). */
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 /* =========================================================================
@@ -1065,10 +1136,13 @@ export interface ApiErrorBody {
  * `SchemaError`, `UnknownVolume`; monitoring — `SnapshotError`,
  * `AdmissionPolicyError`; backup — `PolicyError`, `PruningNotAllowed`;
  * plus transport-level codes the API emits (not_found, bad_request,
- * unauthorized, forbidden, unavailable, internal). `contract_violation` is a
- * CLIENT-side guard code: a response that does not match the published shape.
- * It is never emitted by the API (controlplane/models.py `API_ERROR_CODES`
- * deliberately omits it).
+ * unauthorized, forbidden, unavailable, internal) and the ADR-0005
+ * notification additions `mutations_disabled` (503 — the R2-for-runtime gate;
+ * belongs ONLY to the ack/resolve mutation stubs' copy, never the list
+ * surface) and `unknown_notification` (404).
+ * `contract_violation` is a CLIENT-side guard code: a response that does not
+ * match the published shape. It is never emitted by the API
+ * (controlplane/models.py `API_ERROR_CODES` deliberately omits it).
  */
 export const API_ERROR_CODES: readonly string[] = [
   'capacity_violation',
@@ -1076,10 +1150,12 @@ export const API_ERROR_CODES: readonly string[] = [
   'validation_error',
   'schema_error',
   'unknown_volume',
+  'unknown_notification',
   'snapshot_error',
   'admission_policy_error',
   'policy_error',
   'pruning_not_allowed',
+  'mutations_disabled',
   'not_found',
   'bad_request',
   'unauthorized',
@@ -1194,12 +1270,6 @@ export interface AdmissionEvaluateResponseView {
   snapshot: ResourceSnapshotView;
   policy_profile: 'default_conservative_9_4';
   policy_note: string;
-}
-
-/** DEFERRED (mock-only): no notification-center contract exists (Q8). */
-export interface AlertListResponse {
-  alerts: AlertRecordView[];
-  generated_at: string;
 }
 
 /** DEFERRED (mock-only): needs Syncthing telemetry + a policy store (Q8/§4). */

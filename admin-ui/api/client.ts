@@ -14,7 +14,6 @@
 import type {
   AdmissionDecisionListResponse,
   AdmissionPolicyResponse,
-  AlertListResponse,
   AuditResponse,
   BackupStatusListResponse,
   DependencyListResponse,
@@ -22,6 +21,9 @@ import type {
   IdentityCapabilitiesResponse,
   IdentityRolesResponse,
   MediaStatusResponse,
+  NotificationListResponseView,
+  NotificationSeverity,
+  NotificationState,
   VolumeDetailResponse,
   VolumeListResponse,
   VolumeState,
@@ -62,16 +64,33 @@ export const ENDPOINTS = {
   /** Merged audit surface (both registries) — replaces the old per-volume
    *  audit route. `volume_key`/`category`/`limit` travel as query params. */
   audit: '/api/v1/audit',
+  /** Notification list page (SPR2-A0-05, integrated; ADR-0005 audience rule).
+   *  Filters: severity/source(state)/state(lifecycle); limit/offset paging
+   *  with an exact `total`. Ack/resolve POSTs exist but are R2-for-runtime,
+   *  fail-closed by default — this read-only client never calls them. */
+  notifications: '/api/v1/notifications',
   identityRoles: '/api/v1/identity/roles',
   identityCapabilities: '/api/v1/identity/capabilities',
   // DEFERRED server-side (mock-only fixtures):
   explorerSearch: '/api/v1/explorer/search',
   admissionDecisions: '/api/v1/admission/decisions',
   admissionPolicy: '/api/v1/admission/policy',
-  alerts: '/api/v1/alerts',
   backupUsers: '/api/v1/backup/users',
   mediaStatus: '/api/v1/media/status',
 } as const;
+
+/** Query params of `GET /api/v1/notifications` (all optional; the API
+ *  validates them exactly as here — see CONTRACT.md §1). */
+export interface NotificationQuery {
+  severity?: NotificationSeverity;
+  /** Equality filter on any non-empty string (store contract). */
+  source?: string;
+  state?: NotificationState;
+  /** Page size; the API constraint is 1–500 (out-of-range → bad_request). */
+  limit?: number;
+  /** Items to skip; the API constraint is ≥ 0 (violations → bad_request). */
+  offset?: number;
+}
 
 export interface OlympusAdminClient {
   /** Data-source metadata (mode + human note) for honest view labelling. */
@@ -85,7 +104,7 @@ export interface OlympusAdminClient {
   searchFiles(query: string): Promise<FileSearchResponse>;
   listAdmissionDecisions(): Promise<AdmissionDecisionListResponse>;
   getAdmissionPolicy(): Promise<AdmissionPolicyResponse>;
-  listAlerts(): Promise<AlertListResponse>;
+  listNotifications(query?: NotificationQuery): Promise<NotificationListResponseView>;
   listBackupStatus(): Promise<BackupStatusListResponse>;
   getMediaStatus(): Promise<MediaStatusResponse>;
   getIdentityRoles(): Promise<IdentityRolesResponse>;
@@ -116,7 +135,17 @@ export function createClient(transport: AdminTransport): OlympusAdminClient {
       transport.request<AdmissionDecisionListResponse>(ENDPOINTS.admissionDecisions),
     getAdmissionPolicy: () =>
       transport.request<AdmissionPolicyResponse>(ENDPOINTS.admissionPolicy),
-    listAlerts: () => transport.request<AlertListResponse>(ENDPOINTS.alerts),
+    listNotifications: (query?: NotificationQuery) => {
+      const params: Record<string, string> = {};
+      if (query?.severity !== undefined) params['severity'] = query.severity;
+      if (query?.source !== undefined && query.source !== '') params['source'] = query.source;
+      if (query?.state !== undefined) params['state'] = query.state;
+      if (query?.limit !== undefined) params['limit'] = String(query.limit);
+      if (query?.offset !== undefined) params['offset'] = String(query.offset);
+      return transport.request<NotificationListResponseView>(ENDPOINTS.notifications, {
+        query: params,
+      });
+    },
     listBackupStatus: () => transport.request<BackupStatusListResponse>(ENDPOINTS.backupUsers),
     getMediaStatus: () => transport.request<MediaStatusResponse>(ENDPOINTS.mediaStatus),
     getIdentityRoles: () => transport.request<IdentityRolesResponse>(ENDPOINTS.identityRoles),

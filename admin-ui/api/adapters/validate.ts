@@ -18,7 +18,6 @@ import { contractViolation } from '../errors';
 import {
   parseAdmissionDecisionListResponse,
   parseAdmissionPolicyResponse,
-  parseAlertListResponse,
   parseAuditResponse,
   parseBackupStatusListResponse,
   parseDependencyListResponse,
@@ -26,6 +25,7 @@ import {
   parseIdentityCapabilitiesResponse,
   parseIdentityRolesResponse,
   parseMediaStatusResponse,
+  parseNotificationListResponse,
   parseVolumeDetailResponse,
   parseVolumeListResponse,
 } from '../guards';
@@ -36,13 +36,13 @@ type ResponseParser = (raw: unknown) => unknown;
 const EXACT_PARSERS: Readonly<Record<string, ResponseParser>> = {
   [ENDPOINTS.volumes]: parseVolumeListResponse,
   [ENDPOINTS.audit]: parseAuditResponse,
+  [ENDPOINTS.notifications]: parseNotificationListResponse,
   [ENDPOINTS.identityRoles]: parseIdentityRolesResponse,
   [ENDPOINTS.identityCapabilities]: parseIdentityCapabilitiesResponse,
   // DEFERRED server-side (mock-only fixtures) — still guard-pinned:
   [ENDPOINTS.explorerSearch]: parseFileSearchResponse,
   [ENDPOINTS.admissionDecisions]: parseAdmissionDecisionListResponse,
   [ENDPOINTS.admissionPolicy]: parseAdmissionPolicyResponse,
-  [ENDPOINTS.alerts]: parseAlertListResponse,
   [ENDPOINTS.backupUsers]: parseBackupStatusListResponse,
   [ENDPOINTS.mediaStatus]: parseMediaStatusResponse,
 };
