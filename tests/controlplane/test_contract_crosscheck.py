@@ -9,11 +9,13 @@ set and behavior matrix is compared against the actual published packages —
 from __future__ import annotations
 
 import dataclasses
+import json
 import unittest
 
 from controlplane import models
 
-from monitoring import evaluate_admission
+from monitoring import Audience, DEFAULT_ALERT_RULES, REDACTED_PLACEHOLDER, evaluate_admission
+from monitoring.alerts import AlertSeverity, NotificationState, NotificationStore
 from monitoring.decision import AdmissionOutcome, PROTECTION_ACTION_ORDER, Decision, Reason
 from monitoring.policy import (
     CONSERVATIVE_MAX_DIRECT_PLAY_STREAMS,
@@ -398,6 +400,97 @@ class IdentityContractCrosscheck(unittest.TestCase):
                         is_allowed([role], domain, capability),
                         f"{role.value}/{domain.value}/{capability} evaluates deny",
                     )
+
+
+class NotificationContractCrosscheck(unittest.TestCase):
+    """SPR2-A0-05: the notification surface vs the monitoring store contract.
+
+    Crosschecks the mirrored vocabularies against the LIVE enums, the served
+    field set against the R7-1 serialization rule (rendered-not-raw), and the
+    live responses against ``NotificationRecord.render(Audience.GENERAL)``.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        clear_env()
+        cls.world = build_world(with_notifications=True)
+        cls.payload = cls.world.client.get("/api/v1/notifications").json()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.world.close()
+
+    def test_severities_and_states_mirror_the_live_enums(self):
+        self.assertEqual(
+            models.NOTIFICATION_SEVERITIES, tuple(s.value for s in AlertSeverity)
+        )
+        self.assertEqual(
+            models.NOTIFICATION_STATES, tuple(s.value for s in NotificationState)
+        )
+        self.assertEqual(len(AlertSeverity), 3)
+        self.assertEqual(len(NotificationState), 3)
+
+    def test_rule_matrix_sources_match_the_documented_set(self):
+        # The API does not gate the source filter on this set (the store's
+        # source filter is an equality filter on any non-empty string); the
+        # constant exists so the UI knows the known source vocabulary.
+        self.assertEqual(
+            models.NOTIFICATION_RULE_SOURCES,
+            tuple(sorted({rule.source for rule in DEFAULT_ALERT_RULES})),
+        )
+
+    def test_served_field_set_is_the_r7_1_general_audience_subset(self):
+        # R7-1 (review SPR2-A8-08): non-admin responses carry the RENDERED
+        # message, never the raw to_dict() params. The API therefore serves
+        # exactly this subset + message — template/params are ABSENT.
+        served = set(models.NotificationModel.model_fields)
+        self.assertEqual(
+            served,
+            {"id", "severity", "source", "code", "state", "count",
+             "created_at", "updated_at", "ack_by", "ack_at", "message"},
+        )
+        self.assertNotIn("template", served)
+        self.assertNotIn("params", served)
+
+    def test_redaction_placeholder_is_the_package_constant(self):
+        self.assertEqual(REDACTED_PLACEHOLDER, "[redacted]")
+
+    def test_live_messages_match_the_package_general_rendering(self):
+        # Every served message equals the package's own GENERAL rendering of
+        # the same record — the API renders through the package, it never
+        # re-implements redaction.
+        records = {record.id: record for record in self.world.store.list()}
+        for item in self.payload["notifications"]:
+            record = records[item["id"]]
+            self.assertEqual(item["message"], record.render(Audience.GENERAL))
+            self.assertIn(item["state"], models.NOTIFICATION_STATES)
+            self.assertIn(item["severity"], models.NOTIFICATION_SEVERITIES)
+            models.NotificationModel.model_validate(item)
+
+    def test_sensitive_params_survive_nothing_raw_in_the_response(self):
+        # The fixture records carry sensitive params (folder, download path).
+        # Neither the raw values nor a params/template key may appear in the
+        # response body at all.
+        raw = json.dumps(self.payload)
+        self.assertNotIn("family-photos", raw)
+        self.assertNotIn("alice-private", raw)
+        for item in self.payload["notifications"]:
+            self.assertNotIn("params", item)
+            self.assertNotIn("template", item)
+        redacted_items = [item for item in self.payload["notifications"]
+                          if item["code"] in ("backup_stale", "download_paused")]
+        self.assertTrue(redacted_items)
+        for item in redacted_items:
+            self.assertIn("[redacted]", item["message"])
+
+    def test_error_codes_vocabulary_carries_the_new_codes(self):
+        self.assertIn("mutations_disabled", models.API_ERROR_CODES)
+        self.assertIn("unknown_notification", models.API_ERROR_CODES)
+
+    def test_store_open_contract_constants_are_the_published_ones(self):
+        # The API constructs the store with the package defaults documented
+        # in monitoring/README.md §12 (schema v1, default authorized actor).
+        self.assertEqual(NotificationStore.SCHEMA_VERSION, 1)
 
 
 class ErrorContractCrosscheck(unittest.TestCase):

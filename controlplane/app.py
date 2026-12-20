@@ -1,25 +1,34 @@
-"""FastAPI application factory for the Olympus Mons control plane (SPR2-A0-01).
+"""FastAPI application factory for the Olympus Mons control plane (SPR2-A0-01,
+extended by SPR2-A0-05).
 
-READ-ONLY API (ADR-0003 §2): GET routes plus one pure-computation POST
-(``/api/v1/admission/evaluate``). There is NO mutating endpoint — no eject
-execution, no registration/approval, no pruning, no user management — and the
-machine-checked ``tests/controlplane/test_route_safety.py`` pins the exact
-route inventory. Any future mutating route requires its own brief, an R2/R3
-risk classification and an owner gate.
+GET routes plus two POST groups (ADR-0003 §2, ADR-0005):
+
+* ``/api/v1/admission/evaluate`` — pure computation, no state.
+* ``/api/v1/notifications/{id}/ack`` and ``/resolve`` — R2-FOR-RUNTIME
+  mutations, fail-closed by default: they exist but return 503
+  ``mutations_disabled`` unless ``OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED``
+  is set to exactly ``1``, and deployment enablement additionally requires
+  authentication to exist (ADR-0005 proposal). The machine-checked
+  ``tests/controlplane/test_route_safety.py`` pins the exact route
+  inventory INCLUDING this gating.
 
 Data access (fail closed):
 
-* The two SQLite registries are opened from env-configured paths —
-  ``OLYMPUS_VOLUME_DB`` (volume registry) and ``OLYMPUS_DEPENDENCY_DB``
-  (dependency registry, dedicated DB per SPR2-A2-01).
+* The SQLite registries are opened from env-configured paths —
+  ``OLYMPUS_VOLUME_DB`` (volume registry), ``OLYMPUS_DEPENDENCY_DB``
+  (dependency registry) and ``OLYMPUS_NOTIFICATION_DB`` (notification
+  store, dedicated DB per monitoring/README.md §12).
 * Missing configuration, missing/uninitialized/unreadable databases and
   foreign schemas produce structured 503-style errors — never stack traces.
-* The API only ever calls READ methods of the published packages
-  (``list_volumes``, ``find_by_key``, ``allocation_summary``, ``events``,
-  ``list_by_volume``, ``EjectCoordinator.scan``/``decide``,
-  ``evaluate_admission``, identity model constants). The one constructor-side
-  effect is the registries' own documented idempotent schema-recovery on open;
-  the API refuses zero-byte (uninitialized) files so it never creates schema.
+* The API only ever calls the packages' published methods. The
+  constructor-side effect is the packages' own documented idempotent
+  schema-recovery on open; the API refuses zero-byte (uninitialized) files
+  so it never creates or initializes a database.
+
+Audience rule (ADR-0005, review SPR2-A8-08 R7-1): without authentication
+every caller is unauthenticated, so EVERY notification-bearing response
+serves the ``Audience.GENERAL`` rendering — sensitive parameters render as
+``[redacted]`` and raw parameter values never leave the store.
 
 No CORS middleware is installed (same-origin serving is a later task); no
 authentication exists yet (reconciliation Q1: deferred to the Phase 5 gateway
@@ -68,6 +77,17 @@ from identity.model import (
     ROLE_DISPLAY_NAMES,
 )
 from monitoring import evaluate_admission
+from monitoring.alerts import (
+    AlertSeverity,
+    Audience,
+    NotificationNotFound,
+    NotificationPermissionError,
+    NotificationSchemaError,
+    NotificationState,
+    NotificationStateError,
+    NotificationStore,
+    NotificationStoreError,
+)
 from monitoring.decision import Decision
 from monitoring.policy import AdmissionPolicyError, DEFAULT_ADMISSION_POLICY
 from monitoring.readings import MetricStatus, Reading, Trend
@@ -101,6 +121,12 @@ from controlplane.models import (
     HealthResponse,
     IdentityCapabilitiesResponse,
     IdentityRolesResponse,
+    NOTIFICATION_STATES,
+    NOTIFICATION_SEVERITIES,
+    NotificationActionRequest,
+    NotificationListResponse,
+    NotificationModel,
+    NotificationMutationResponse,
     ReadingModel,
     ResourceSnapshotModel,
     RoleModel,
@@ -120,6 +146,9 @@ logger = logging.getLogger("olympus.controlplane")
 
 ENV_VOLUME_DB = "OLYMPUS_VOLUME_DB"
 ENV_DEPENDENCY_DB = "OLYMPUS_DEPENDENCY_DB"
+ENV_NOTIFICATION_DB = "OLYMPUS_NOTIFICATION_DB"
+ENV_NOTIFICATION_MUTATIONS_ENABLED = "OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED"
+ENV_NOTIFICATION_ACTORS = "OLYMPUS_NOTIFICATION_ACTORS"
 
 #: The actor string recorded by read-only flows that accept one (none of the
 #: API's calls audit anything; kept for explicitness in the coordinator API).
@@ -143,6 +172,23 @@ POLICY_NOTE = (
 DEFAULT_AUDIT_LIMIT = 50
 MAX_AUDIT_LIMIT = 500
 
+DEFAULT_NOTIFICATION_LIMIT = 50
+MAX_NOTIFICATION_LIMIT = 500
+
+#: R2-FOR-RUNTIME (ADR-0005): the ack/resolve endpoints are the API's first
+#: mutating surface. They fail CLOSED: disabled unless the environment enables
+#: them EXPLICITLY, and — per the ADR-0005 proposal — deployment enablement
+#: additionally requires authentication to exist. The gate is checked BEFORE
+#: any store interaction, so a disabled deployment never even opens the store
+#: for a mutation.
+MUTATIONS_DISABLED_NOTE = (
+    "Notification mutations (ack/resolve) are disabled by default (ADR-0005, "
+    "R2-for-runtime): set OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED to exactly 1 "
+    "to enable them in this process, and note that deployment enablement "
+    "additionally requires authentication to exist (the Phase 5 gateway "
+    "task). No notification state was changed."
+)
+
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
@@ -150,17 +196,43 @@ MAX_AUDIT_LIMIT = 500
 
 @dataclass(frozen=True)
 class ControlPlaneSettings:
-    """Runtime configuration. Explicit arguments (tests) override the env."""
+    """Runtime configuration. Explicit arguments (tests) override the env.
+
+    ``notification_mutations_enabled`` is parsed FAIL-CLOSED: only the exact
+    string ``"1"`` enables the mutations (unset, ``"true"``, ``"yes"``,
+    ``"0"``, ``"1 "`` — anything else — keeps them disabled).
+    ``notification_actors`` is ``None`` (store default ``("admin",)``) or an
+    explicit non-empty tuple parsed from ``OLYMPUS_NOTIFICATION_ACTORS``;
+    an env value that parses to no actors stays ``()`` and is refused at
+    store-open time (503, fail closed) rather than silently widened.
+    """
 
     volume_db: Optional[str]
     dependency_db: Optional[str]
+    notification_db: Optional[str]
+    notification_mutations_enabled: bool = False
+    notification_actors: Optional[Tuple[str, ...]] = None
 
     @classmethod
     def load(
         cls,
         volume_db: Optional[str] = None,
         dependency_db: Optional[str] = None,
+        notification_db: Optional[str] = None,
+        notification_mutations_enabled: Optional[bool] = None,
+        notification_actors: Optional[Tuple[str, ...]] = None,
     ) -> "ControlPlaneSettings":
+        if notification_mutations_enabled is None:
+            notification_mutations_enabled = (
+                os.environ.get(ENV_NOTIFICATION_MUTATIONS_ENABLED) == "1"
+            )
+        parsed_actors = notification_actors
+        if parsed_actors is None:
+            raw_actors = os.environ.get(ENV_NOTIFICATION_ACTORS)
+            if raw_actors is not None:
+                parsed_actors = tuple(
+                    actor.strip() for actor in raw_actors.split(",") if actor.strip()
+                )
         return cls(
             volume_db=volume_db if volume_db is not None else os.environ.get(ENV_VOLUME_DB),
             dependency_db=(
@@ -168,6 +240,13 @@ class ControlPlaneSettings:
                 if dependency_db is not None
                 else os.environ.get(ENV_DEPENDENCY_DB)
             ),
+            notification_db=(
+                notification_db
+                if notification_db is not None
+                else os.environ.get(ENV_NOTIFICATION_DB)
+            ),
+            notification_mutations_enabled=notification_mutations_enabled,
+            notification_actors=parsed_actors,
         )
 
 
@@ -212,7 +291,7 @@ _HTTP_CODE_MAP: Dict[int, Tuple[str, Optional[str]]] = {
     401: ("unauthorized", None),
     403: ("forbidden", None),
     404: ("not_found", None),
-    405: ("bad_request", "method not allowed: this API is read-only"),
+    405: ("bad_request", "method not allowed on this route"),
     406: ("bad_request", None),
     413: ("bad_request", None),
     414: ("bad_request", None),
@@ -239,9 +318,10 @@ def _install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(SchemaError)
     @app.exception_handler(DependencySchemaError)
+    @app.exception_handler(NotificationSchemaError)
     async def handle_schema_error(request: Request, exc: Exception) -> JSONResponse:
         # Refused opens (foreign tables/shapes/versions, unreadable files):
-        # the documented contract is SchemaError with zero writes.
+        # the documented contract is a zero-write SchemaError refusal.
         return respond(503, "schema_error", str(exc))
 
     @app.exception_handler(UnknownVolume)
@@ -275,6 +355,37 @@ def _install_error_handlers(app: FastAPI) -> None:
     async def handle_registry_error(request: Request, exc: RegistryError) -> JSONResponse:
         # A registry failure outside the documented subclasses: fail closed.
         return respond(500, "internal", f"registry error: {exc}")
+
+    @app.exception_handler(NotificationNotFound)
+    async def handle_notification_not_found(
+        request: Request, exc: NotificationNotFound
+    ) -> JSONResponse:
+        return respond(404, "unknown_notification", str(exc))
+
+    @app.exception_handler(NotificationPermissionError)
+    async def handle_notification_permission(
+        request: Request, exc: NotificationPermissionError
+    ) -> JSONResponse:
+        # The store refused the caller-supplied actor (not in
+        # authorized_actors). Until authentication exists (ADR-0005) the
+        # body's actor is a claim, not a proof — the refusal is the
+        # fail-closed answer, and the store recorded the refusal audit event.
+        return respond(403, "forbidden", str(exc))
+
+    @app.exception_handler(NotificationStateError)
+    async def handle_notification_state(
+        request: Request, exc: NotificationStateError
+    ) -> JSONResponse:
+        return respond(409, "illegal_transition", str(exc))
+
+    @app.exception_handler(NotificationStoreError)
+    async def handle_notification_store_error(
+        request: Request, exc: NotificationStoreError
+    ) -> JSONResponse:
+        # Base catch-all for unexpected notification-store failures —
+        # persisted corruption is surfaced loudly (F-1 style), never hidden
+        # and never a stack trace.
+        return respond(500, "internal", f"notification store error: {exc}")
 
     @app.exception_handler(RequestValidationError)
     async def handle_request_validation(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -347,6 +458,54 @@ def _open_dependency_registry(settings: ControlPlaneSettings) -> DependencyRegis
         raise ApiError(503, "schema_error", str(exc)) from exc
 
 
+def _open_notification_store(settings: ControlPlaneSettings) -> NotificationStore:
+    """Open the notification store with the same fail-closed posture as the
+    registries: never configured-implicitly, never initialized by the API."""
+    db_path = _open_sqlite_db("Notification store", settings.notification_db, ENV_NOTIFICATION_DB)
+    actors = settings.notification_actors
+    if actors is not None and not actors:
+        raise _fail_unavailable(
+            f"notification store actor configuration is empty "
+            f"({ENV_NOTIFICATION_ACTORS} is set but names no actor)"
+        )
+    try:
+        if actors is None:
+            return NotificationStore(str(db_path))
+        return NotificationStore(str(db_path), authorized_actors=actors)
+    except sqlite3.Error as exc:
+        raise _fail_unavailable(
+            f"notification store database cannot be opened: {exc}"
+        ) from exc
+    except NotificationSchemaError as exc:  # pragma: no cover — also handled by the handler
+        raise ApiError(503, "schema_error", str(exc)) from exc
+
+
+def _require_mutations_enabled(settings: ControlPlaneSettings) -> None:
+    """R2-FOR-RUNTIME gate (ADR-0005): mutations are fail-closed by default.
+
+    Checked BEFORE any store interaction — a disabled deployment never even
+    opens the notification store for a mutation.
+    """
+    if not settings.notification_mutations_enabled:
+        raise ApiError(503, "mutations_disabled", MUTATIONS_DISABLED_NOTE)
+
+
+def _validated_actor(raw: object) -> str:
+    """Validate the request-body actor (ADR-0005 actor model): required,
+    non-empty after stripping; the stripped value is what the store sees
+    (clean audit attribution). Membership is the STORE's decision, not ours.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        raise ApiError(
+            400,
+            "validation_error",
+            "actor is required for notification mutations: a non-empty actor "
+            "name in the request body (until authentication exists it is "
+            "validated, never trusted blindly — ADR-0005)",
+        )
+    return raw.strip()
+
+
 def _require_volume(registry: StorageRegistry, volume_key: str):
     """Resolve a volume or raise the documented 404 (unknown_volume)."""
     record = registry.find_by_key(volume_key)
@@ -380,6 +539,30 @@ def allocation_model(summary: AllocationSummary) -> AllocationSummaryModel:
 
 def dependency_model(record) -> DependencyRecordModel:
     return DependencyRecordModel(**record.to_dict())
+
+
+def notification_model(record) -> NotificationModel:
+    """Store record → API mirror WITHOUT raw parameters (R7-1, ADR-0005).
+
+    ``message`` is ALWAYS rendered for ``Audience.GENERAL``: without
+    authentication every caller is unauthenticated, so sensitive parameters
+    are replaced by the package's redaction placeholder. The raw
+    ``template``/``params`` are deliberately not mirrored — nothing raw
+    leaves the store through this API.
+    """
+    return NotificationModel(
+        id=record.id,
+        severity=record.severity.value,
+        source=record.source,
+        code=record.code,
+        state=record.state.value,
+        count=record.count,
+        created_at=record.created_at,
+        updated_at=record.updated_at,
+        ack_by=record.ack_by,
+        ack_at=record.ack_at,
+        message=record.render(Audience.GENERAL),
+    )
 
 
 def scan_report_model(report) -> EjectScanReportModel:
@@ -496,27 +679,45 @@ def admission_decision_model(decision: Decision) -> AdmissionDecisionModel:
 # ---------------------------------------------------------------------------
 
 DESCRIPTION = (
-    "Olympus Mons control-plane HTTP API — READ-ONLY (ADR-0003): GET routes "
-    "plus one pure-computation POST (/api/v1/admission/evaluate). No mutating "
-    "endpoint exists; the route inventory is machine-checked "
-    "(tests/controlplane/test_route_safety.py). Consumes the published module "
-    "contracts: storage registry + dependencies + eject preview, monitoring "
-    "admission evaluation, identity roles/capabilities, and the audit trails "
-    "of both registries. Reconciles admin-ui/api/CONTRACT.md (Q1–Q13) — see "
-    "controlplane/README.md."
+    "Olympus Mons control-plane HTTP API — ADR-0003 read surfaces plus the "
+    "SPR2-A0-05 notification surfaces (ADR-0005): GET routes, the pure-"
+    "computation admission POST, and the R2-for-runtime notification ack/"
+    "resolve mutations which fail CLOSED by default (503 mutations_disabled "
+    "unless OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED is exactly 1; deployment "
+    "enablement additionally requires authentication to exist). Every "
+    "notification-bearing response serves the Audience.GENERAL rendering — "
+    "raw sensitive parameters never leave the store. The route inventory is "
+    "machine-checked (tests/controlplane/test_route_safety.py). Consumes the "
+    "published module contracts: storage registry + dependencies + eject "
+    "preview, monitoring admission evaluation + notification store, identity "
+    "roles/capabilities, and the audit trails of the registries. Reconciles "
+    "admin-ui/api/CONTRACT.md — see controlplane/README.md."
 )
 
 
 def create_app(
     volume_db: Optional[str] = None,
     dependency_db: Optional[str] = None,
+    notification_db: Optional[str] = None,
+    notification_mutations_enabled: Optional[bool] = None,
+    notification_actors: Optional[Tuple[str, ...]] = None,
 ) -> FastAPI:
-    """Build the read-only control-plane app.
+    """Build the control-plane app.
 
-    ``volume_db``/``dependency_db`` override the environment for tests;
-    production configures ``OLYMPUS_VOLUME_DB`` / ``OLYMPUS_DEPENDENCY_DB``.
+    ``volume_db``/``dependency_db``/``notification_db`` override the
+    environment for tests; production configures ``OLYMPUS_VOLUME_DB`` /
+    ``OLYMPUS_DEPENDENCY_DB`` / ``OLYMPUS_NOTIFICATION_DB``.
+    ``notification_mutations_enabled``/``notification_actors`` likewise
+    override ``OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED`` (only the exact
+    string ``1`` enables it) and ``OLYMPUS_NOTIFICATION_ACTORS``.
     """
-    settings = ControlPlaneSettings.load(volume_db=volume_db, dependency_db=dependency_db)
+    settings = ControlPlaneSettings.load(
+        volume_db=volume_db,
+        dependency_db=dependency_db,
+        notification_db=notification_db,
+        notification_mutations_enabled=notification_mutations_enabled,
+        notification_actors=notification_actors,
+    )
     app = FastAPI(
         title="Olympus Mons Control Plane API",
         version=SOFTWARE_VERSION,
@@ -536,10 +737,16 @@ def create_app(
     @app.get(API_PREFIX + "/health", response_model=HealthResponse, tags=["health"])
     def health() -> HealthResponse:
         checks: Dict[str, str] = {}
-        for name, opener in (
+        checks_to_run = [
             ("volume_registry", _open_volume_registry),
             ("dependency_registry", _open_dependency_registry),
-        ):
+        ]
+        # The notification store is a THIRD dependency (SPR2-A0-05) — checked
+        # only when it is configured; unconfigured surfaces 503 `unavailable`
+        # on the notification endpoints themselves (fail closed).
+        if settings.notification_db is not None:
+            checks_to_run.append(("notification_store", _open_notification_store))
+        for name, opener in checks_to_run:
             try:
                 opener(settings)
                 checks[name] = "ok"
@@ -557,7 +764,7 @@ def create_app(
             service=SERVICE_NAME,
             api_version=API_VERSION,
             status="ok",
-            read_only=True,
+            read_only=not settings.notification_mutations_enabled,
             checks=checks,
             time=_now_iso(),
         )
@@ -771,6 +978,132 @@ def create_app(
             backup_capabilities=sorted(BACKUP_CAPABILITIES),
             cross_user_grant_capabilities=sorted(CROSS_USER_BACKUP_CAPABILITIES),
             cells=cells,
+        )
+
+    # -------------------------------------------------------- notifications
+    # SPR2-A0-05 (ADR-0005): list is read-only; ack/resolve are R2-FOR-RUNTIME
+    # and fail CLOSED by default. Every response serves Audience.GENERAL.
+
+    @app.get(
+        API_PREFIX + "/notifications",
+        response_model=NotificationListResponse,
+        tags=["notifications"],
+    )
+    def list_notifications(
+        severity: Optional[str] = Query(default=None, description="filter by severity"),
+        source: Optional[str] = Query(default=None, description="filter by source (equality)"),
+        state: Optional[str] = Query(default=None, description="filter by lifecycle state"),
+        limit: int = Query(
+            default=DEFAULT_NOTIFICATION_LIMIT,
+            ge=1,
+            le=MAX_NOTIFICATION_LIMIT,
+            description="maximum items returned per page",
+        ),
+        offset: int = Query(default=0, ge=0, description="number of items to skip"),
+    ) -> NotificationListResponse:
+        """List notifications (read-only, newest-first) with explicit paging.
+
+        EVERY item is rendered for ``Audience.GENERAL`` (ADR-0005 audience
+        rule): sensitive parameters render as ``[redacted]`` and raw
+        ``template``/``params`` are never served. Filters mirror the store
+        contract (severity/source/state equality); ``total`` is the exact
+        count of matching records (the store has no count operation, so the
+        API fetches the filtered set once and slices the page).
+        """
+        if severity is not None and severity not in NOTIFICATION_SEVERITIES:
+            raise ApiError(
+                400,
+                "validation_error",
+                f"unknown notification severity {severity!r}; expected one of "
+                f"{list(NOTIFICATION_SEVERITIES)}",
+            )
+        if state is not None and state not in NOTIFICATION_STATES:
+            raise ApiError(
+                400,
+                "validation_error",
+                f"unknown notification state {state!r}; expected one of "
+                f"{list(NOTIFICATION_STATES)}",
+            )
+        if source is not None and not source.strip():
+            raise ApiError(
+                400,
+                "validation_error",
+                "source filter must be a non-empty string (store contract: "
+                "equality filter)",
+            )
+        store = _open_notification_store(settings)
+        records = store.list(
+            severity=AlertSeverity(severity) if severity is not None else None,
+            source=source,
+            state=NotificationState(state) if state is not None else None,
+        )
+        total = len(records)
+        page = records[offset : offset + limit]
+        return NotificationListResponse(
+            generated_at=_now_iso(),
+            notifications=[notification_model(record) for record in page],
+            count=len(page),
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.post(
+        API_PREFIX + "/notifications/{notification_id}/ack",
+        response_model=NotificationMutationResponse,
+        tags=["notifications"],
+    )
+    def notification_ack(
+        notification_id: int,
+        body: NotificationActionRequest,
+    ) -> NotificationMutationResponse:
+        """Acknowledge a notification (ADR-0005, R2-for-runtime).
+
+        Fail-closed by default: 503 ``mutations_disabled`` unless
+        OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED is exactly 1. The body must
+        carry a non-empty ``actor`` (validated, never trusted blindly — the
+        store's authorized_actors check authorizes it). Unknown id → 404
+        ``unknown_notification``; unauthorized actor → 403; refused state
+        → 409 ``illegal_transition``. Store refusals are audited by the
+        store itself.
+        """
+        _require_mutations_enabled(settings)  # R2 gate BEFORE any store access
+        actor = _validated_actor(body.actor)
+        store = _open_notification_store(settings)
+        record = store.ack(notification_id, actor=actor)
+        return NotificationMutationResponse(
+            generated_at=_now_iso(),
+            action="ack",
+            notification=notification_model(record),
+        )
+
+    @app.post(
+        API_PREFIX + "/notifications/{notification_id}/resolve",
+        response_model=NotificationMutationResponse,
+        tags=["notifications"],
+    )
+    def notification_resolve(
+        notification_id: int,
+        body: NotificationActionRequest,
+    ) -> NotificationMutationResponse:
+        """Resolve a notification (ADR-0005, R2-for-runtime).
+
+        Fail-closed by default: 503 ``mutations_disabled`` unless
+        OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED is exactly 1. The body must
+        carry a non-empty ``actor`` (validated, never trusted blindly — the
+        store's authorized_actors check authorizes it). Unknown id → 404
+        ``unknown_notification``; unauthorized actor → 403; repeated
+        resolves are store-side no-ops (audited). Ack stamps are preserved
+        when resolving an acknowledged record.
+        """
+        _require_mutations_enabled(settings)  # R2 gate BEFORE any store access
+        actor = _validated_actor(body.actor)
+        store = _open_notification_store(settings)
+        record = store.resolve(notification_id, actor=actor)
+        return NotificationMutationResponse(
+            generated_at=_now_iso(),
+            action="resolve",
+            notification=notification_model(record),
         )
 
     return app

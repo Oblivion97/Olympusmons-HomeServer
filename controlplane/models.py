@@ -188,6 +188,11 @@ API_ERROR_CODES: tuple = (
     "forbidden",
     "unavailable",
     "internal",
+    # ADR-0005 (SPR2-A0-05): notification-mutation codes. ``mutations_disabled``
+    # is the fail-closed gating code (default-off switch); ``unknown_notification``
+    # mirrors the notification store's NotificationNotFound refusal.
+    "mutations_disabled",
+    "unknown_notification",
 )
 
 # ---------------------------------------------------------------------------
@@ -573,6 +578,85 @@ class IdentityCapabilitiesResponse(_ApiModel):
     backup_capabilities: List[str]
     cross_user_grant_capabilities: List[str]
     cells: List[CapabilityCellModel]
+
+
+# ---------------------------------------------------------------------------
+# Monitoring — notification store (SPR2-A0-05; ADR-0005 audience rule)
+# ---------------------------------------------------------------------------
+
+#: monitoring.alerts.AlertSeverity values (crosschecked against the live enum).
+NOTIFICATION_SEVERITIES: tuple = ("info", "warning", "critical")
+
+#: monitoring.alerts.NotificationState values (crosschecked against the enum).
+NOTIFICATION_STATES: tuple = ("active", "acknowledged", "resolved")
+
+#: The distinct sources of the published rule matrix (monitoring/README.md §12,
+#: ``DEFAULT_ALERT_RULES``; crosschecked against the live package). The API's
+#: ``source`` filter is an EQUALITY filter on any non-empty string (the store
+#: contract) — this tuple documents the known set, it does not gate the filter.
+NOTIFICATION_RULE_SOURCES: tuple = ("backup", "host", "media", "monitoring", "storage")
+
+
+class NotificationModel(_ApiModel):
+    """One stored notification, served WITHOUT raw parameters (R7-1).
+
+    The audience rule (ADR-0005): without authentication every caller is
+    unauthenticated, so ``message`` is ALWAYS the ``Audience.GENERAL``
+    rendering — sensitive parameters render as ``[redacted]``. The store
+    record's raw ``template`` and ``params`` are deliberately NOT served:
+    raw sensitive parameter values must never leave the store through this
+    API (pinned by tests; review SPR2-A8-08 R7-1).
+    """
+
+    id: int
+    severity: Literal["info", "warning", "critical"]
+    source: str
+    code: str
+    state: Literal["active", "acknowledged", "resolved"]
+    count: int
+    created_at: str
+    updated_at: str
+    ack_by: Optional[str] = None
+    ack_at: Optional[str] = None
+    message: str
+
+
+class NotificationListResponse(_ApiModel):
+    """Notification list page (newest-first) with explicit paging fields.
+
+    ``total`` is the exact number of records matching the filters: the store
+    contract has no count operation, so the API fetches the filtered set once
+    and slices the page (admin-scale by design — dedup coalescing bounds
+    per-rule record growth; the cost is documented in ADR-0005/README).
+    """
+
+    generated_at: str
+    notifications: List[NotificationModel]
+    count: int  # items on THIS page
+    total: int  # records matching the filters across all pages
+    limit: int
+    offset: int
+
+
+class NotificationActionRequest(_ApiModel):
+    """Body of the gated ack/resolve POSTs (ADR-0005 actor model).
+
+    Until authentication exists the caller SUPPLIES the actor; the API only
+    validates it is a non-empty string (after stripping) and passes it to the
+    store, whose ``authorized_actors`` membership check authorizes it — the
+    actor is never trusted blindly.
+    """
+
+    actor: Optional[str] = None
+
+
+class NotificationMutationResponse(_ApiModel):
+    """Result of a gated ack/resolve: the updated notification. The audience
+    rule applies to mutations too — ``message`` is the GENERAL rendering."""
+
+    generated_at: str
+    action: Literal["ack", "resolve"]
+    notification: NotificationModel
 
 
 # ---------------------------------------------------------------------------

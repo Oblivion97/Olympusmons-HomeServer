@@ -3,7 +3,7 @@
 Fixture DBs only (gitignored ``tmp/``; ``*.sqlite3`` never committed) — no
 real devices, no secrets. Seeding uses ONLY the published packages' public
 write APIs (the same one an operator would use), so the API under test reads
-realistic registry state.
+realistic registry/store state.
 """
 
 from __future__ import annotations
@@ -15,11 +15,18 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from monitoring import (
+    AlertSeverity,
+    Audience,
+    FiredAlert,
+    NotificationParam,
+    NotificationStore,
+)
 from storage.dependencies import DependencyRecord, DependencyRegistry
 from storage.discovery import DiscoveredVolume
 from storage.identity import VolumeIdentity
@@ -27,6 +34,9 @@ from storage.registry import StorageRegistry
 
 ENV_VOLUME_DB = "OLYMPUS_VOLUME_DB"
 ENV_DEPENDENCY_DB = "OLYMPUS_DEPENDENCY_DB"
+ENV_NOTIFICATION_DB = "OLYMPUS_NOTIFICATION_DB"
+ENV_NOTIFICATION_MUTATIONS_ENABLED = "OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED"
+ENV_NOTIFICATION_ACTORS = "OLYMPUS_NOTIFICATION_ACTORS"
 
 WORKSPACE_TMP = Path(__file__).resolve().parents[2] / "tmp" / "spr2-a0-01-tests"
 
@@ -92,7 +102,12 @@ def discovered(
 
 @dataclass
 class World:
-    """One seeded fixture world: both registries + the app under test."""
+    """One seeded fixture world: both registries + the app under test.
+
+    ``store``/``notification_db`` exist only when the world was built with
+    ``with_notifications=True``; the fixture store instance shares the same
+    DB path AND the same authorized-actors tuple as the app's own store.
+    """
 
     volume_db: Path
     dependency_db: Path
@@ -102,10 +117,15 @@ class World:
     client: TestClient
     keys: Dict[str, str] = field(default_factory=dict)  # role name → volume_key
     ids: Dict[str, int] = field(default_factory=dict)   # role name → volume id
+    notification_db: Optional[Path] = None
+    store: Optional[NotificationStore] = None
+    notification_actors: Tuple[str, ...] = ("admin", "oncall")
 
     def close(self) -> None:
         cleanup_db_files(self.volume_db)
         cleanup_db_files(self.dependency_db)
+        if self.notification_db is not None:
+            cleanup_db_files(self.notification_db)
 
 
 def seed_volume_registry(db_path: Path) -> tuple:
@@ -224,18 +244,136 @@ def seed_dependency_registry(db_path: Path, keys: Dict[str, str]) -> DependencyR
     return dependencies
 
 
+def download_pause_alert(path: str = "/srv/media/inbox/alice-private",
+                         code: str = "download_paused",
+                         source: str = "media") -> FiredAlert:
+    """A download-path fixture alert (R7-1 redaction proof).
+
+    Shaped like the §12 ``download_paused`` rule (info/media) but carrying a
+    SENSITIVE path parameter — the real rule has no params, so this fixture
+    exists precisely to prove that a sensitive download path never leaks
+    through the API and renders as ``[redacted]``.
+    """
+    return FiredAlert(
+        code=code,
+        severity=AlertSeverity.INFO,
+        source=source,
+        template="Download paused for '{path}'",
+        params=(NotificationParam(name="path", value=path, sensitive=True),),
+        detail="storage pressure",
+    )
+
+
+def seed_notification_store(
+    db_path: Path,
+    actors: Tuple[str, ...] = ("admin", "oncall"),
+) -> NotificationStore:
+    """Create the notification store with a deterministic mixed set:
+
+    id 1 storage_capacity_warning · resolved        (volume param, non-sensitive)
+    id 2 backup_stale             · acknowledged    (folder param, SENSITIVE)
+    id 3 download_paused          · active          (path param, SENSITIVE)
+    id 4 backup_job_failed        · active          (job param, non-sensitive)
+    id 5 storage_capacity_critical· active          (volume param, non-sensitive)
+    id 6 playback_admission_rejected · active       (no params)
+
+    Emission order is id order; ``list()`` is newest-first (id DESC).
+    """
+    store = NotificationStore(str(db_path), authorized_actors=actors)
+    now = datetime.now(timezone.utc)
+
+    def emit_record(alert: FiredAlert, *, ack: bool = False, resolve: bool = False):
+        record, _created = store.emit(alert, actor="fixture-emitter", now=now)
+        if ack:
+            store.ack(record.id, actor="admin", now=now + timedelta(minutes=1))
+        if resolve:
+            store.resolve(record.id, actor="admin", now=now + timedelta(minutes=2))
+        return record
+
+    emit_record(FiredAlert(
+        code="storage_capacity_warning",
+        severity=AlertSeverity.WARNING,
+        source="storage",
+        template="Storage capacity warning on volume '{volume}' (level: {level})",
+        params=(
+            NotificationParam(name="volume", value="media-vol"),
+            NotificationParam(name="level", value="warning"),
+        ),
+        detail="fixture",
+    ), resolve=True)
+    emit_record(FiredAlert(
+        code="backup_stale",
+        severity=AlertSeverity.WARNING,
+        source="backup",
+        template="Backup for '{folder}' is stale ({age_hours} h)",
+        params=(
+            NotificationParam(name="folder", value="/srv/backup/family-photos", sensitive=True),
+            NotificationParam(name="age_hours", value="96.5"),
+        ),
+        detail="fixture",
+    ), ack=True)
+    emit_record(download_pause_alert())
+    emit_record(FiredAlert(
+        code="backup_job_failed",
+        severity=AlertSeverity.CRITICAL,
+        source="backup",
+        template="Backup job failed: {job}",
+        params=(NotificationParam(name="job", value="nightly-sync"),),
+        detail="fixture",
+    ))
+    emit_record(FiredAlert(
+        code="storage_capacity_critical",
+        severity=AlertSeverity.CRITICAL,
+        source="storage",
+        template="Storage capacity critical on volume '{volume}' (level: {level})",
+        params=(
+            NotificationParam(name="volume", value="media-vol"),
+            NotificationParam(name="level", value="critical"),
+        ),
+        detail="fixture",
+    ))
+    emit_record(FiredAlert(
+        code="playback_admission_rejected",
+        severity=AlertSeverity.WARNING,
+        source="monitoring",
+        template="Playback admission rejected for a new stream",
+        detail="fixture",
+    ))
+    return store
+
+
 def build_world(
     volume_db: Optional[Path] = None,
     dependency_db: Path | None = None,
+    with_notifications: bool = False,
+    notification_db: Path | None = None,
+    notification_mutations_enabled: Optional[bool] = None,
+    notification_actors: Tuple[str, ...] = ("admin", "oncall"),
 ) -> World:
-    """Seed both fixture registries and build the app + TestClient."""
+    """Seed both fixture registries and build the app + TestClient.
+
+    ``with_notifications=True`` adds a notification-store fixture: the store
+    is created with ``notification_actors`` (the app receives the SAME tuple
+    so seeding and the app's authorization view agree) and six seeded
+    records (see :func:`seed_notification_store`).
+    """
     volume_db = volume_db or make_db_path("volume")
     dependency_db = dependency_db or make_db_path("dependency")
     registry, keys, ids = seed_volume_registry(volume_db)
     dependencies = seed_dependency_registry(dependency_db, keys)
+    store: Optional[NotificationStore] = None
+    if with_notifications:
+        notification_db = notification_db or make_db_path("notifications")
+        store = seed_notification_store(notification_db, actors=notification_actors)
     from controlplane.app import create_app
 
-    app = create_app(volume_db=str(volume_db), dependency_db=str(dependency_db))
+    app = create_app(
+        volume_db=str(volume_db),
+        dependency_db=str(dependency_db),
+        notification_db=str(notification_db) if notification_db is not None else None,
+        notification_mutations_enabled=notification_mutations_enabled,
+        notification_actors=notification_actors if with_notifications else None,
+    )
     client = TestClient(app)
     return World(
         volume_db=volume_db,
@@ -246,6 +384,9 @@ def build_world(
         client=client,
         keys=keys,
         ids=ids,
+        notification_db=notification_db,
+        store=store,
+        notification_actors=notification_actors,
     )
 
 
@@ -253,3 +394,6 @@ def clear_env() -> None:
     """Remove the env configuration so factory defaults are deterministic."""
     os.environ.pop(ENV_VOLUME_DB, None)
     os.environ.pop(ENV_DEPENDENCY_DB, None)
+    os.environ.pop(ENV_NOTIFICATION_DB, None)
+    os.environ.pop(ENV_NOTIFICATION_MUTATIONS_ENABLED, None)
+    os.environ.pop(ENV_NOTIFICATION_ACTORS, None)
