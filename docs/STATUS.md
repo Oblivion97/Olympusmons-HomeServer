@@ -25,6 +25,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a7-reliability | SPR1-A7-01/02 → SPR2-A7-03 | `.worktrees/a7` → `.worktrees/a7b` | `task/SPR1-A7-02` → `task/SPR2-A7-03` | Alert center — **INTEGRATED (`e4901cb`); worktree idle** |
 | a2-storage-2 | SPR2-A2-01 → SPR2-A2-02 | `.worktrees/a2` | `task/SPR2-A2-01` → `task/SPR2-A2-02` | Both **INTEGRATED**; worktree idle |
 | a2-storage-3 | SPR2-A2-03 | `.worktrees/a2b` | `task/SPR2-A2-03` | Inventory model + quirk fix — **complete + review APPROVE (salvaged); integration pending** |
+| a5-backup-2 | SPR2-A5-01 | `.worktrees/a5b` | `task/SPR2-A5-01` | Recovery manifest model — **implementation complete; awaiting batched A8 review** |
 | a6-ux-2 | SPR2-A6-02 → SPR2-A6-03 | `.worktrees/a6b` → `.worktrees/a6c` | `task/SPR2-A6-02` → `task/SPR2-A6-03` | UI wiring integrated (`06e61f8`); **doc/error-map pass complete — awaiting batched A8 review** |
 | api-integration | SPR2-A0-01..04 | `.worktrees/api` → `.worktrees/plat` → `.worktrees/plat2` | `task/SPR2-A0-01` → `task/SPR2-A0-04` | API + platform integrated; **validator hardening complete — awaiting batched A8 review** |
 | a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **INTEGRATED (`0cc0e67`); worktree idle** |
@@ -108,7 +109,7 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A0-03 | A0-delegated | (remediation of SPR2-A0-02, same branch `task/SPR2-A0-02`) | **Integrated with SPR2-A0-02** (`41dd4c7`) — the recovery + limited re-review path completed the reject→fix→approve cycle |
 | SPR2-A7-03 | A7 | [agents/briefs/SPR2-A7-03.md](../agents/briefs/SPR2-A7-03.md) | **Integrated** — merged `e4901cb` (+4,440 lines); post-merge monitoring 251/251 both runtimes |
 | SPR2-A0-05 | A0-delegated | [agents/briefs/SPR2-A0-05.md](../agents/briefs/SPR2-A0-05.md) | In progress — notifications API (read list + default-off ack/resolve, audience rule R7-1) (worktree `.worktrees/apib`, branch `task/SPR2-A0-05`) |
-| SPR2-A5-01 | A5 | [agents/briefs/SPR2-A5-01.md](../agents/briefs/SPR2-A5-01.md) | In progress — recovery manifest/restore-plan model per §11.3 (worktree `.worktrees/a5b`, branch `task/SPR2-A5-01`) |
+| SPR2-A5-01 | A5 | [agents/briefs/SPR2-A5-01.md](../agents/briefs/SPR2-A5-01.md) | **Implementation complete — PASS** (237/237 both runtimes; manifest fails closed on any missing §11.3 category; no secret values accepted anywhere; same-drive off-site refusal enforced) on `task/SPR2-A5-01` (4 commits); awaiting batched A8 review with SPR2-A0-05 |
 | SPR2-A8-08 | A8 | [agents/briefs/SPR2-A8-08.md](../agents/briefs/SPR2-A8-08.md) | **Completed — APPROVE ALL THREE** (suites re-run independently; red-first re-derived for A6/A0; 16+32 probes; R0-1 polish applied, R7-1 handoff rule recorded for the notifications-API task); report: [docs/reviews/SPR2-A8-08.md](reviews/SPR2-A8-08.md) |
 | SPR2-A0-04 | A0-delegated | [agents/briefs/SPR2-A0-04.md](../agents/briefs/SPR2-A0-04.md) | **Integrated** — merged `fa0446c`; post-merge platform 86/86 (+ A0 R0-1 polish corrected after an initial scripting error — see `298fd58`) |
 | SPR2-A6-03 | A6 | [agents/briefs/SPR2-A6-03.md](../agents/briefs/SPR2-A6-03.md) | **Integrated** — merged `4d089ca`; post-merge admin-ui 105/105 |
