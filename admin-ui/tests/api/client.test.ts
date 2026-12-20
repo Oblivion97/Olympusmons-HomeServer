@@ -1,31 +1,61 @@
 /**
- * Client + HTTP adapter tests (SPR1-A6-01).
+ * Client + adapter tests (SPR1-A6-01, reconciled SPR2-A6-02).
  * The HTTP adapter is exercised with an INJECTED fetch — no real network.
+ * Deeper transport/fetch-mock coverage (error envelopes, contract drift,
+ * 503 degraded states) lives in tests/api/transport.test.ts.
  */
 
 import { describe, expect, it } from 'vitest';
 import { createClient } from '../../api/client';
 import { MockAdapter } from '../../api/adapters/mock';
+import { createValidatingTransport } from '../../api/adapters/validate';
 import { createHttpTransport } from '../../api/adapters/http';
 import { ApiProblem } from '../../api/errors';
 
-describe('typed client over the mock adapter', () => {
+describe('typed client over the mock adapter (reconciled shapes)', () => {
   const client = createClient(new MockAdapter());
 
-  it('lists volumes covering all five state-machine states', async () => {
-    const { volumes } = await client.listVolumes();
-    expect(volumes).toHaveLength(6);
+  it('lists volumes covering all five state-machine states, with the reconciled count', async () => {
+    const { volumes, count, generated_at } = await client.listVolumes();
+    expect(count).toBe(6);
+    expect(typeof generated_at).toBe('string');
     expect(new Set(volumes.map((v) => v.state))).toEqual(
       new Set(['registered', 'unavailable', 'pending', 'eject_pending', 'unregistered']),
     );
   });
 
-  it('returns volume detail with allocation + thresholds for registered volumes', async () => {
+  it('filters volumes by state (mirrors the API query param)', async () => {
+    const { volumes, count } = await client.listVolumes('eject_pending');
+    expect(count).toBe(1);
+    expect(volumes[0]?.state).toBe('eject_pending');
+    await expect(client.listVolumes('deleted' as never)).rejects.toMatchObject({
+      code: 'validation_error',
+    });
+  });
+
+  it('returns volume detail with allocation and honest nulls (Q4/C5)', async () => {
     const detail = await client.getVolumeDetail('fs:3f2a9c1d5e7b4062');
     expect(detail.volume.friendly_name).toBe('Media Drive Alpha');
     expect(detail.allocation?.media_budget).toBe(1_600_000_000_000);
-    expect(detail.thresholds?.level).toBe('warning');
-    expect(detail.guard?.allowed).toBe(true);
+    expect(detail.thresholds).toBeNull(); // no telemetry path — never fabricated
+    expect(detail.guard).toBeNull(); // no mount-probe path — never fabricated
+    expect('audit' in detail).toBe(false); // moved to the merged /audit surface
+  });
+
+  it('serves the §7.9 dependency list per volume (LOW-1 wiring source)', async () => {
+    const deps = await client.listVolumeDependencies('fs:2b4d6f8a13579bdf');
+    expect(deps.volume_key).toBe('fs:2b4d6f8a13579bdf');
+    expect(deps.count).toBe(3);
+    expect(deps.dependencies.map((d) => d.status)).toEqual(['ok', 'stale', 'ok']);
+    expect(deps.dependencies[0]?.resolution_action).toBe('stop playback or wait');
+
+    const empty = await client.listVolumeDependencies('fs:3f2a9c1d5e7b4062');
+    expect(empty.count).toBe(0);
+
+    await expect(client.listVolumeDependencies('fs:nope')).rejects.toMatchObject({
+      name: 'ApiProblem',
+      code: 'unknown_volume',
+    });
   });
 
   it('surfaces unknown_volume as a typed problem', async () => {
@@ -33,6 +63,17 @@ describe('typed client over the mock adapter', () => {
       name: 'ApiProblem',
       code: 'unknown_volume',
     });
+  });
+
+  it('serves the merged audit surface with two-source provenance', async () => {
+    const audit = await client.listVolumeAudit('fs:2b4d6f8a13579bdf');
+    expect(audit.count).toBe(4);
+    expect(new Set(audit.events.map((e) => e.source))).toEqual(
+      new Set(['volume_registry', 'dependency_registry']),
+    );
+    // Newest-first across the merge.
+    const times = audit.events.map((e) => e.occurred_at);
+    expect([...times].sort().reverse()).toEqual(times);
   });
 
   it('matches files by name, owner and drive (§7.7 search dimensions)', async () => {
@@ -56,7 +97,7 @@ describe('typed client over the mock adapter', () => {
     expect(coverage.last_reconciled_at).toBeNull();
   });
 
-  it('serves admission, alerts, backup, media and identity endpoints', async () => {
+  it('serves admission, alerts, backup and media fixtures (deferred server-side surfaces)', async () => {
     const decisions = await client.listAdmissionDecisions();
     expect(decisions.decisions.map((d) => d.decision.outcome)).toEqual([
       'temporarily_reject',
@@ -76,20 +117,57 @@ describe('typed client over the mock adapter', () => {
     const media = await client.getMediaStatus();
     expect(media.services).toHaveLength(7);
     expect(media.services.every((s) => s.runtime_state === 'not_deployed')).toBe(true);
+  });
 
-    const identity = await client.getIdentityOverview();
-    expect(identity.roles).toHaveLength(6);
+  it('serves the reconciled identity responses (roles + capabilities)', async () => {
+    const roles = await client.getIdentityRoles();
+    expect(roles.roles).toHaveLength(6);
+    expect(roles.roles.map((r) => r.role_id)).toContain('read_only_operator');
+    expect(roles.cross_user_grant_capabilities).toEqual([
+      'access_another_users_files',
+      'delete_another_users_data',
+    ]);
+    expect(roles.grant_rule).toContain('auditable');
+    // Grant records are NOT part of the reconciled response (deferred).
+    expect('grants' in roles).toBe(false);
+
+    const caps = await client.getIdentityCapabilities();
+    expect(caps.cells).toHaveLength(38);
+    expect(caps.cells.filter((c) => c.requires_explicit_grant)).toHaveLength(2);
+  });
+
+  it('exposes the transport source for honest view labelling', () => {
+    expect(client.source.mode).toBe('mock');
+    expect(client.source.note).toContain('mock fixtures');
   });
 });
 
-describe('HTTP transport (interface-only, injected fetch — no network)', () => {
+describe('validating wrapper over the mock adapter (default client shape)', () => {
+  it('passes every reconciled endpoint through the response guards', async () => {
+    const client = createClient(createValidatingTransport(new MockAdapter()));
+    const volumes = await client.listVolumes();
+    expect(volumes.count).toBe(6);
+    const detail = await client.getVolumeDetail('fs:3f2a9c1d5e7b4062');
+    expect(detail.thresholds).toBeNull();
+    const deps = await client.listVolumeDependencies('fs:2b4d6f8a13579bdf');
+    expect(deps.count).toBe(3);
+    const audit = await client.listVolumeAudit('fs:2b4d6f8a13579bdf');
+    expect(audit.count).toBe(4);
+    const roles = await client.getIdentityRoles();
+    expect(roles.roles[0]?.role_id).toBe('platform_administrator');
+    const alerts = await client.listAlerts();
+    expect(alerts.alerts.length).toBeGreaterThan(0);
+  });
+});
+
+describe('HTTP transport (injected fetch — no network)', () => {
   it('joins the configured base URL with endpoint paths and sends the query', async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const transport = createHttpTransport({
       baseUrl: 'https://olympus.example.invalid/api/',
       fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
         calls.push({ url: String(url), init: init ?? {} });
-        return new Response(JSON.stringify({ volumes: [], generated_at: 'x' }), {
+        return new Response(JSON.stringify({ volumes: [], generated_at: 'x', count: 0 }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });

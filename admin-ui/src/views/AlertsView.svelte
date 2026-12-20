@@ -5,17 +5,22 @@
   import { ApiProblem, isApiProblem } from '../../api/errors';
   import DisabledAction from '../lib/components/DisabledAction.svelte';
   import Notice from '../lib/components/Notice.svelte';
+  import ProblemNotice from '../lib/components/ProblemNotice.svelte';
   import { formatTimestamp } from '../lib/format';
 
   /**
    * Alerts feed (ARCHITECTURE §12, §13 §9). Read-only; acknowledgement is a
    * mutation and arrives with the real notification-center contract.
+   * RECONCILED: no notification-center contract/store exists yet
+   * (controlplane/README.md §4, Q8) — the envelope is a mock-only assumption;
+   * the live API answers 404 and the degraded banner renders.
    */
   let { client }: { client: OlympusAdminClient } = $props();
 
   let alerts: AlertRecordView[] | null = $state(null);
   let problem: ApiProblem | null = $state(null);
   let loading = $state(true);
+  const live = $derived(client.source.mode === 'http');
 
   onMount(async () => {
     try {
@@ -38,15 +43,28 @@
 
 <h2>Alerts</h2>
 
+{#if live}
+  <Notice tone="warning" title="Surface deferred (live API)">
+    This surface is <strong>deferred server-side</strong>: no
+    notification-center contract or store exists yet (Q8,
+    controlplane/README.md §4) — a live request answers
+    <code>404 not_found</code> and the degraded banner below is the expected
+    honest state. Seeing fixture data instead means the client is NOT in http
+    mode.
+  </Notice>
+{:else}
+  <Notice tone="info" title="Mock feed (dev fixtures)">
+    Notification-center envelope is an assumption (CONTRACT.md §5 Q8),
+    deferred server-side. Messages mirror the §12 notification list
+    semantics.
+  </Notice>
+{/if}
+
 {#if loading}
   <p role="status">Loading alerts…</p>
 {:else if problem}
-  <Notice tone="critical" title={`Feed unavailable (${problem.code})`}>{problem.message}</Notice>
+  <ProblemNotice {problem} />
 {:else if alerts}
-  <Notice tone="info" title="Mock feed (scaffold)">
-    Notification-center envelope is an assumption (CONTRACT.md §5 Q8) pending the
-    Phase 5 API. Messages mirror the §12 notification list semantics.
-  </Notice>
 
   <div aria-live="polite">
     <ol class="feed" data-testid="alert-feed">

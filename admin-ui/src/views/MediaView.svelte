@@ -5,6 +5,7 @@
   import { ApiProblem, isApiProblem } from '../../api/errors';
   import DisabledAction from '../lib/components/DisabledAction.svelte';
   import Notice from '../lib/components/Notice.svelte';
+  import ProblemNotice from '../lib/components/ProblemNotice.svelte';
   import { formatBitrate, formatBytes, formatTimestamp } from '../lib/format';
 
   /**
@@ -12,12 +13,16 @@
    * The service group is AUTHORING ONLY (never executed, Pi-gated), so the only
    * honest runtime state is "not deployed". Queue + throttling plan are mock
    * shapes pending the real executor (media/README.md §6).
+   * RECONCILED: `/api/v1/media/status` is DEFERRED server-side (media group
+   * is authoring only; runtime health is Pi-gated — controlplane README §4);
+   * the live API answers 404 and the degraded banner renders.
    */
   let { client }: { client: OlympusAdminClient } = $props();
 
   let status: MediaStatusResponse | null = $state(null);
   let problem: ApiProblem | null = $state(null);
   let loading = $state(true);
+  const live = $derived(client.source.mode === 'http');
 
   onMount(async () => {
     try {
@@ -32,16 +37,27 @@
 
 <h2>Media status</h2>
 
+{#if live}
+  <Notice tone="warning" title="Surface deferred (live API)">
+    <code>/api/v1/media/status</code> is deferred server-side (media group is
+    authoring only; runtime health is Pi-gated — controlplane README §4) — a
+    live request answers <code>404 not_found</code> and the degraded banner
+    below is the expected honest state. Seeing fixture data instead means the
+    client is NOT in http mode.
+  </Notice>
+{:else}
+  <Notice tone="warning" title="Nothing is deployed (authoring only)">
+    The media compose group has never been executed — Pi-gated deployment is
+    a separate, owner-approved task (media/README.md §1). Showing "not
+    deployed" rather than a fake healthy state.
+  </Notice>
+{/if}
+
 {#if loading}
   <p role="status">Loading media status…</p>
 {:else if problem}
-  <Notice tone="critical" title={`Data unavailable (${problem.code})`}>{problem.message}</Notice>
+  <ProblemNotice {problem} />
 {:else if status}
-  <Notice tone="warning" title="Nothing is deployed (authoring only)">
-    The media compose group has never been executed — Pi-gated deployment is a
-    separate, owner-approved task (media/README.md §1). Showing "not deployed"
-    rather than a fake healthy state.
-  </Notice>
 
   <section aria-labelledby="services-heading">
     <h3 id="services-heading">Service group (authored pins)</h3>

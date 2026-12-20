@@ -9,12 +9,19 @@
   } from '../../api/types';
   import { ApiProblem, isApiProblem } from '../../api/errors';
   import Notice from '../lib/components/Notice.svelte';
+  import ProblemNotice from '../lib/components/ProblemNotice.svelte';
   import { formatBitrate, formatTimestamp } from '../lib/format';
 
   /**
    * Admission status (ARCHITECTURE §9.1/§9.2, monitoring contract).
    * Read-only display of decisions + policy; the scaffold never re-computes
    * admission (the executor consumes, never recomputes — media/README.md §6 B).
+   * RECONCILED: no decision store and no policy store exist server-side
+   * (controlplane/README.md §4 — amended/deferred), so these envelopes are
+   * mock-only; the live API answers 404 and the degraded banner renders.
+   * The pure-evaluation POST `/admission/evaluate` (Q5: snapshot echoed
+   * beside the decision + `policy_profile`/`policy_note` provenance) is
+   * never called by this read-only client.
    */
   let { client }: { client: OlympusAdminClient } = $props();
 
@@ -22,6 +29,7 @@
   let policy: AdmissionPolicyResponse['policy'] | null = $state(null);
   let problem: ApiProblem | null = $state(null);
   let loading = $state(true);
+  const live = $derived(client.source.mode === 'http');
 
   onMount(async () => {
     try {
@@ -59,15 +67,31 @@
 
 <h2>Admission status</h2>
 
+{#if live}
+  <Notice tone="warning" title="Surface deferred (live API)">
+    No decision store and no policy store exist server-side
+    (controlplane/README.md §4): decisions are pure-computation results and
+    the active policy is always the §9.4 conservative default, documented in
+    every <code>/admission/evaluate</code> response. A live request answers
+    <code>404 not_found</code> and the degraded banner below is the expected
+    honest state. Seeing fixture data instead means the client is NOT in http
+    mode.
+  </Notice>
+{:else}
+  <Notice tone="info" title="Mock decisions (dev fixtures)">
+    Shapes mirror monitoring/README.md — outcomes are the closed three-member
+    enum; there is no “terminate existing stream” outcome anywhere. Decision
+    and policy stores are deferred server-side (controlplane/README.md §4);
+    the §9.4 conservative defaults + benchmark-evidence gate are the honest
+    active state.
+  </Notice>
+{/if}
+
 {#if loading}
   <p role="status">Loading admission data…</p>
 {:else if problem}
-  <Notice tone="critical" title={`Data unavailable (${problem.code})`}>{problem.message}</Notice>
+  <ProblemNotice {problem} />
 {:else}
-  <Notice tone="info" title="Mock decisions (scaffold)">
-    Shapes mirror monitoring/README.md — outcomes are the closed three-member
-    enum; there is no “terminate existing stream” outcome anywhere.
-  </Notice>
 
   {#if policy}
     <section aria-labelledby="policy-heading">

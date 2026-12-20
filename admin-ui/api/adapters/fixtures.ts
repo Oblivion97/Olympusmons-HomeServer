@@ -1,10 +1,22 @@
 /**
- * Contract-shaped fixtures (SPR1-A6-01) — SYNTHETIC DATA ONLY.
+ * Contract-shaped fixtures — SYNTHETIC DATA ONLY.
  *
  * Every fixture object is shaped exactly like the contract-mirrored types in
  * `api/types.ts` and cites its source contract. Names are synthetic
  * ("Media Drive Alpha", "movie-sample-1080p.mkv", "backup-user-1") — no
  * realistic personal data (brief constraint).
+ *
+ * SPR2-A6-02: reconciled with the integrated control-plane API
+ * (controlplane/README.md §3–§4). The mock mirrors what the real API serves:
+ * volume detail carries `allocation` for known-capacity volumes and
+ * `thresholds`/`guard` ALWAYS null (Q4 — no telemetry path; the UI renders
+ * the nulls as "unknown", never fabricated). Audit events come as the merged
+ * two-source union. Dependency records use the real §7.9
+ * `DependencyRecord.to_dict()` shape (Q6). Identity responses use the
+ * reconciled `role_id`/`grant_rule` shape with SORTED capability sets.
+ * Deferred surfaces (explorer, admission stores, alerts, backup users,
+ * media status) keep mock-only fixtures so development and tests stay
+ * self-contained; the live API answers 404 for them.
  *
  * Timestamps are fixed ISO-8601 UTC strings so tests are deterministic and
  * every value is visibly authored, not "live".
@@ -20,20 +32,17 @@ import type {
   DependencyRecordView,
   DownloadQueueItemView,
   FileLocationRecord,
-  IdentityOverviewResponse,
+  IdentityCapabilitiesResponse,
+  IdentityRolesResponse,
   InventoryCoverage,
   MediaServiceStatusView,
-  MountSafetyDecisionView,
   RetentionPolicyView,
   ThrottlingPlanView,
-  ThresholdDecisionView,
-  VolumeDetailResponse,
   VolumeRecord,
 } from '../types';
 import {
-  THRESHOLD_BEHAVIORS_BY_LEVEL,
-  VOLUME_TRANSITIONS,
   DEFAULT_WORKLOAD_PRIORITY_ORDER,
+  VOLUME_TRANSITIONS,
 } from '../types';
 
 export const GENERATED_AT = '2026-12-19T18:30:00Z';
@@ -185,6 +194,22 @@ export function buildAllocation(volumeKey: string): AllocationSummary | null {
       media: 400_000_000_000,
       backup: 200_000_000_000,
     },
+    // Known-capacity volumes with NO budgets set mirror the real registry:
+    // allocation_summary still computes (zero budgets, full usable headroom).
+    // The API serves allocation for EVERY volume with known capacity
+    // (controlplane/app.py gates only on `capacity_bytes is not None`).
+    'part:d4e5f6a7-3333-4444-5555-777788899999': {
+      capacity: 500_107_862_016,
+      reserve: 0,
+      media: 0,
+      backup: 0,
+    },
+    'hw:synser000006': {
+      capacity: 250_053_505_024,
+      reserve: 0,
+      media: 0,
+      backup: 0,
+    },
   };
   const entry = capacities[volumeKey];
   if (!entry) return null;
@@ -202,165 +227,174 @@ export function buildAllocation(volumeKey: string): AllocationSummary | null {
 }
 
 /* ------------------------------------------------------------------ */
-/* Threshold decisions (storage/thresholds.py ThresholdDecision)       */
+/* Thresholds & mount guard: NO fixture data (reconciliation Q4)       */
+/* ------------------------------------------------------------------ */
+/* The integrated read-only API has NO telemetry path and NO mount-probe
+ * path, so `thresholds` and `guard` are always null in every response
+ * (controlplane/models.py VolumeDetailResponse). The mock mirrors that
+ * truth: it fabricates neither. The threshold + guard VOCABULARIES stay
+ * mirrored in `api/types.ts` (THRESHOLD_LEVELS / _BEHAVIORS_BY_LEVEL /
+ * MountSafetyReason) exactly as `controlplane/models.py` mirrors them, so
+ * the later telemetry task can add the fields without a shape redesign.
+ * The volume-detail envelope parser (api/guards.ts) still validates a
+ * full decision object if a future API ever serves one. */
+
+/* ------------------------------------------------------------------ */
+/* Audit events (merged two-source surface — controlplane/models.py    */
+/* VolumeRegistryAuditEventModel / DependencyRegistryAuditEventModel)  */
 /* ------------------------------------------------------------------ */
 
-export function buildThresholds(volumeKey: string): ThresholdDecisionView | null {
-  const usage: Record<string, { used: number; capacity: number; readOnly: boolean }> = {
-    'fs:3f2a9c1d5e7b4062': { used: 1_640_000_000_000, capacity: 2_000_398_931_968, readOnly: false },
-    'fs:7c1d3e5f9012ab34': { used: 3_650_000_000_000, capacity: 4_000_785_964_032, readOnly: false },
-    'fs:2b4d6f8a13579bdf': { used: 40_000_000_000, capacity: 1_000_204_886_016, readOnly: false },
-  };
-  const entry = usage[volumeKey];
-  if (!entry) return null;
-  const ratio = entry.used / entry.capacity;
-  // Mirror thresholds.py: final level from the byte ratio at the §7.4 defaults
-  // (70/80/85/90/95, inclusive); inode telemetry unavailable → null (unknown
-  // inode input must be displayed, never hidden).
-  const level =
-    ratio >= 0.95
-      ? 'emergency'
-      : ratio >= 0.9
-        ? 'protection'
-        : ratio >= 0.85
-          ? 'critical'
-          : ratio >= 0.8
-            ? 'warning'
-            : ratio >= 0.7
-              ? 'notice'
-              : 'ok';
-  return {
-    level,
-    byte_level: level,
-    inode_level: null,
-    byte_usage_ratio: ratio,
-    inode_usage_ratio: null,
-    behaviors: THRESHOLD_BEHAVIORS_BY_LEVEL[level],
-    read_only: entry.readOnly,
-    note:
-      level === 'ok'
-        ? ''
-        : 'Inode telemetry unavailable — level derived from byte usage only.',
-  };
+/** Volume-registry audit events (audit_events DDL v1). Categories are
+ *  free-form TEXT (reconciliation amendment) — `eject` below is a real
+ *  category the eject coordinator writes (storage/README.md §9). */
+export function buildVolumeAuditEvents(): Extract<AuditEvent, { source: 'volume_registry' }>[] {
+  return [
+    {
+      source: 'volume_registry',
+      id: 101,
+      occurred_at: '2026-12-15T10:00:00Z',
+      actor: 'admin',
+      category: 'allocation',
+      volume_id: 1,
+      event: 'set_allocation',
+      details: { domain: 'media', budget_bytes: 1_600_000_000_000 },
+    },
+    {
+      source: 'volume_registry',
+      id: 102,
+      occurred_at: GENERATED_AT,
+      actor: 'monitor',
+      category: 'discovery',
+      volume_id: 1,
+      event: 'last_seen',
+      details: { source: 'lsblk' },
+    },
+    {
+      source: 'volume_registry',
+      id: 201,
+      occurred_at: '2026-12-19T17:00:00Z',
+      actor: 'admin',
+      category: 'lifecycle',
+      volume_id: 5,
+      event: 'request_eject',
+      details: { note: 'drive scheduled for removal' },
+    },
+    {
+      source: 'volume_registry',
+      id: 202,
+      occurred_at: '2026-12-19T17:05:00Z',
+      actor: 'dependency-scanner',
+      category: 'lifecycle',
+      volume_id: 5,
+      event: 'eject_blocked',
+      details: {
+        reason: 'identity_mismatch',
+        active_dependencies: 2,
+      },
+    },
+    {
+      // Free-form category demonstration: the eject coordinator writes
+      // category `eject` — beyond the original four DDL-comment values.
+      source: 'volume_registry',
+      id: 203,
+      occurred_at: '2026-12-19T17:06:00Z',
+      actor: 'eject-coordinator',
+      category: 'eject',
+      volume_id: 5,
+      event: 'scan_classified',
+      details: { blockers: 2, resolvable: 0, probes_run: false },
+    },
+  ];
+}
+
+/** Dependency-registry audit events (dedicated DB, same event style; the
+ *  registry's events carry `volume_key` instead of `volume_id`). */
+export function buildDependencyAuditEvents(): Extract<AuditEvent, { source: 'dependency_registry' }>[] {
+  return [
+    {
+      source: 'dependency_registry',
+      id: 301,
+      occurred_at: '2026-12-19T16:45:00Z',
+      actor: 'dependency-scanner',
+      category: 'dependency',
+      volume_key: 'fs:2b4d6f8a13579bdf',
+      event: 'dependency_recorded',
+      details: { category: 'active_read', owner: 'jellyfin' },
+    },
+    {
+      source: 'dependency_registry',
+      id: 302,
+      occurred_at: '2026-12-19T16:50:00Z',
+      actor: 'dependency-scanner',
+      category: 'dependency',
+      volume_key: 'fs:7c1d3e5f9012ab34',
+      event: 'dependency_stale',
+      details: { category: 'stored_content', owner: 'syncthing' },
+    },
+  ];
 }
 
 /* ------------------------------------------------------------------ */
-/* Mount-guard decisions (storage/mount_guard.py MountSafetyDecision)  */
-/* ------------------------------------------------------------------ */
-
-export function buildGuard(volumeKey: string): MountSafetyDecisionView | null {
-  const guards: Record<string, MountSafetyDecisionView> = {
-    'fs:3f2a9c1d5e7b4062': {
-      allowed: true,
-      reason: 'ok',
-      detail: 'Expected filesystem identity verified at /srv/media.',
-      expected_key: 'fs:3f2a9c1d5e7b4062',
-      observed_fs_uuid: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
-      observed_partuuid: 'a1b2c3d4-0011-2222-3333-444455556666',
-    },
-    'fs:9e8d7c6b50a41322': {
-      allowed: false,
-      reason: 'mount_absent',
-      detail:
-        'No filesystem is mounted at /srv/archive. Writes are refused — never fall back to the root filesystem (ARCHITECTURE §11.2).',
-      expected_key: 'fs:9e8d7c6b50a41322',
-      observed_fs_uuid: null,
-      observed_partuuid: null,
-    },
-    'fs:2b4d6f8a13579bdf': {
-      allowed: false,
-      reason: 'identity_mismatch',
-      detail:
-        'A different filesystem is mounted at /srv/eject-echo than the registered volume identity. Final pre-unmount check failed; eject remains blocked.',
-      expected_key: 'fs:2b4d6f8a13579bdf',
-      observed_fs_uuid: '00000000-0000-0000-0000-000000000000',
-      observed_partuuid: null,
-    },
-  };
-  return guards[volumeKey] ?? null;
-}
-
-/* ------------------------------------------------------------------ */
-/* Audit events (registry audit_events DDL)                            */
-/* ------------------------------------------------------------------ */
-
-export function buildAuditEvents(volumeKey: string): AuditEvent[] {
-  const byVolume: Record<string, AuditEvent[]> = {
-    'fs:3f2a9c1d5e7b4062': [
-      {
-        id: 101,
-        occurred_at: '2026-12-15T10:00:00Z',
-        actor: 'admin',
-        category: 'allocation',
-        volume_id: 1,
-        event: 'set_allocation',
-        details: { domain: 'media', budget_bytes: 1_600_000_000_000 },
-      },
-      {
-        id: 102,
-        occurred_at: GENERATED_AT,
-        actor: 'monitor',
-        category: 'discovery',
-        volume_id: 1,
-        event: 'last_seen',
-        details: { source: 'lsblk' },
-      },
-    ],
-    'fs:2b4d6f8a13579bdf': [
-      {
-        id: 201,
-        occurred_at: '2026-12-19T17:00:00Z',
-        actor: 'admin',
-        category: 'lifecycle',
-        volume_id: 5,
-        event: 'request_eject',
-        details: { note: 'drive scheduled for removal' },
-      },
-      {
-        id: 202,
-        occurred_at: '2026-12-19T17:05:00Z',
-        actor: 'dependency-scanner',
-        category: 'lifecycle',
-        volume_id: 5,
-        event: 'eject_blocked',
-        details: {
-          reason: 'identity_mismatch',
-          active_dependencies: 2,
-        },
-      },
-    ],
-  };
-  return byVolume[volumeKey] ?? [];
-}
-
-/* ------------------------------------------------------------------ */
-/* Dependency records (ARCHITECTURE §7.9 categories — draft mapping)   */
+/* Dependency records (§7.9 registry — reconciled Q6: the real         */
+/* DependencyRecord.to_dict() shape, dedicated dependency DB)          */
 /* ------------------------------------------------------------------ */
 
 export function buildDependencies(volumeKey: string): DependencyRecordView[] {
   const byVolume: Record<string, DependencyRecordView[]> = {
     'fs:2b4d6f8a13579bdf': [
       {
-        id: 'dep-001',
+        dependency_id: 901,
+        volume_key: 'fs:2b4d6f8a13579bdf',
         category: 'active_read',
         owner: 'jellyfin',
-        type: 'streaming session',
-        volume_key: 'fs:2b4d6f8a13579bdf',
         path: '/srv/eject-echo/library/movie-sample-1080p.mkv',
-        status: 'open',
-        last_seen_at: GENERATED_AT,
+        status: 'ok',
+        last_seen: GENERATED_AT,
         resolution_action: 'stop playback or wait',
+        resolved_at: null,
+        created_at: '2026-12-19T17:40:00Z',
+        updated_at: GENERATED_AT,
       },
       {
-        id: 'dep-002',
+        dependency_id: 902,
+        volume_key: 'fs:2b4d6f8a13579bdf',
         category: 'service_reference',
         owner: 'qbittorrent',
-        type: 'container bind mount',
-        volume_key: 'fs:2b4d6f8a13579bdf',
         path: '/srv/eject-echo/downloads',
-        status: 'mounted',
-        last_seen_at: GENERATED_AT,
+        status: 'stale',
+        last_seen: '2026-12-19T12:00:00Z',
         resolution_action: 'reconfigure container mount',
+        resolved_at: null,
+        created_at: '2026-12-18T09:00:00Z',
+        updated_at: '2026-12-19T12:00:00Z',
+      },
+      {
+        dependency_id: 903,
+        volume_key: 'fs:2b4d6f8a13579bdf',
+        category: 'stored_content',
+        owner: 'syncthing',
+        path: '/srv/eject-echo/downloads/staging/download-staging-sample.bin',
+        status: 'ok',
+        last_seen: GENERATED_AT,
+        resolution_action: null,
+        resolved_at: null,
+        created_at: '2026-12-19T11:00:00Z',
+        updated_at: GENERATED_AT,
+      },
+    ],
+    'fs:7c1d3e5f9012ab34': [
+      {
+        dependency_id: 911,
+        volume_key: 'fs:7c1d3e5f9012ab34',
+        category: 'stored_content',
+        owner: 'syncthing',
+        path: '/srv/backup/users',
+        status: 'unknown',
+        last_seen: '2026-12-19T09:30:00Z',
+        resolution_action: 'rescan on next backup window',
+        resolved_at: null,
+        created_at: '2026-12-10T09:00:00Z',
+        updated_at: '2026-12-19T09:30:00Z',
       },
     ],
   };
@@ -779,104 +813,183 @@ export function buildLastThrottlingPlan(): ThrottlingPlanView {
 }
 
 /* ------------------------------------------------------------------ */
-/* Identity (identity/model.py ROLE_CAPABILITIES; identity/grants.py)  */
+/* Identity (controlplane/models.py IdentityRolesResponse /            */
+/* IdentityCapabilitiesResponse; identity/model.py CAPABILITY_CELLS)   */
 /* ------------------------------------------------------------------ */
 
-export function buildIdentityOverview(): IdentityOverviewResponse {
+/**
+ * Reconciled identity-roles response: `role_id` (not `role`), SORTED
+ * per-domain capability sets (the API sorts), the grant-gated ids and the
+ * §6 grant rule as text. Grant RECORDS are not served (deferred).
+ */
+export function buildIdentityRoles(): IdentityRolesResponse {
   return {
+    generated_at: GENERATED_AT,
     roles: [
       {
-        role: 'platform_administrator',
+        role_id: 'platform_administrator',
         display_name: 'Platform Administrator',
         media_capabilities: [],
         backup_capabilities: [],
       },
       {
-        role: 'media_administrator',
+        role_id: 'media_administrator',
         display_name: 'Media Administrator',
         media_capabilities: [
-          'browse_permitted_library',
-          'stream',
-          'personal_watch_history_and_continue_watching',
-          'submit_movie_series_request',
           'approve_requests',
-          'manage_download_queue',
+          'browse_permitted_library',
           'change_quality_profiles',
           'delete_or_move_library_files',
+          'manage_download_queue',
           'manage_media_users',
+          'personal_watch_history_and_continue_watching',
+          'stream',
+          'submit_movie_series_request',
           'view_system_resource_details',
         ],
         backup_capabilities: [],
       },
       {
-        role: 'backup_administrator',
+        role_id: 'backup_administrator',
         display_name: 'Backup Administrator',
         media_capabilities: [],
         backup_capabilities: [
-          'view_own_files',
-          'upload_sync_own_files',
-          'restore_own_files',
-          'manage_quotas_and_retention',
           'configure_backup_jobs',
-          'view_physical_drive_inventory',
+          'manage_quotas_and_retention',
           'manage_shared_folders',
+          'restore_own_files',
+          'upload_sync_own_files',
+          'view_own_files',
+          'view_physical_drive_inventory',
         ],
       },
       {
-        role: 'general_media_user',
+        role_id: 'general_media_user',
         display_name: 'General Media User',
         media_capabilities: [
           'browse_permitted_library',
-          'stream',
           'personal_watch_history_and_continue_watching',
+          'stream',
           'submit_movie_series_request',
           'view_limited_system_status',
         ],
         backup_capabilities: [],
       },
       {
-        role: 'general_backup_user',
+        role_id: 'general_backup_user',
         display_name: 'General Backup User',
         media_capabilities: [],
         backup_capabilities: [
-          'view_own_files',
-          'upload_sync_own_files',
-          'restore_own_files',
-          'configure_own_device_backup_settings',
           'access_assigned_shared_folders',
+          'configure_own_device_backup_settings',
+          'restore_own_files',
+          'upload_sync_own_files',
+          'view_own_files',
         ],
       },
       {
-        role: 'read_only_operator',
+        role_id: 'read_only_operator',
         display_name: 'Read-only Operator',
         media_capabilities: [],
         backup_capabilities: [],
       },
     ],
-    grants: [
-      {
-        grant_id: 'grant-2026-001',
-        subject_user: 'support-operator',
-        data_owner_user: 'backup-user-2',
-        capabilities: ['access_another_users_files'],
-        issued_by: 'backup-administrator',
-        issued_at: '2026-12-19T10:00:00Z',
-        reason: 'Restore assistance for corrupted archive (case 2026-12-synthetic).',
-        revoked: false,
-      },
-      {
-        grant_id: 'grant-2026-000',
-        subject_user: 'support-operator',
-        data_owner_user: 'backup-user-1',
-        capabilities: ['delete_another_users_data'],
-        issued_by: 'backup-administrator',
-        issued_at: '2026-12-01T10:00:00Z',
-        reason: 'Revoked after completed recovery — kept for audit (revoked grants allow nothing).',
-        revoked: true,
-      },
+    cross_user_grant_capabilities: [
+      'access_another_users_files',
+      'delete_another_users_data',
     ],
-    grant_gated_capabilities: ['access_another_users_files', 'delete_another_users_data'],
+    grant_rule:
+      "Administrative access to another user's private backup data must be " +
+      'explicit, logged and auditable. Do not treat a generic administrator ' +
+      'role as blanket consent to browse personal files.',
+  };
+}
+
+/** Sorted capability id lists (the API serves them sorted). */
+const MEDIA_CAPABILITY_IDS_SORTED = [
+  'approve_requests',
+  'browse_permitted_library',
+  'change_quality_profiles',
+  'delete_or_move_library_files',
+  'manage_download_queue',
+  'manage_media_users',
+  'personal_watch_history_and_continue_watching',
+  'stream',
+  'submit_movie_series_request',
+  'view_limited_system_status',
+  'view_system_resource_details',
+];
+
+const BACKUP_CAPABILITY_IDS_SORTED = [
+  'access_another_users_files',
+  'access_assigned_shared_folders',
+  'configure_backup_jobs',
+  'configure_own_device_backup_settings',
+  'delete_another_users_data',
+  'manage_quotas_and_retention',
+  'manage_shared_folders',
+  'restore_own_files',
+  'upload_sync_own_files',
+  'view_own_files',
+  'view_physical_drive_inventory',
+];
+
+/**
+ * The 38 §6 permission-table cells (20 media + 18 backup, table order),
+ * transcribed verbatim from identity/model.py `CAPABILITY_CELLS` — the same
+ * transcription the server crosscheck test pins against the live model.
+ */
+export function buildIdentityCapabilities(): IdentityCapabilitiesResponse {
+  return {
     generated_at: GENERATED_AT,
+    media_capabilities: MEDIA_CAPABILITY_IDS_SORTED,
+    backup_capabilities: BACKUP_CAPABILITY_IDS_SORTED,
+    cross_user_grant_capabilities: [
+      'access_another_users_files',
+      'delete_another_users_data',
+    ],
+    cells: [
+      // ---- §6 "Media permissions" table (20 cells, table order) ----
+      { domain: 'media', row: 'Browse permitted library', column: 'Admin', cell: 'Yes', capability: 'browse_permitted_library', granted_roles: ['media_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Browse permitted library', column: 'General user', cell: 'Yes', capability: 'browse_permitted_library', granted_roles: ['general_media_user'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Stream', column: 'Admin', cell: 'Yes', capability: 'stream', granted_roles: ['media_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Stream', column: 'General user', cell: 'Yes', capability: 'stream', granted_roles: ['general_media_user'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Personal watch history and continue watching', column: 'Admin', cell: 'Yes', capability: 'personal_watch_history_and_continue_watching', granted_roles: ['media_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Personal watch history and continue watching', column: 'General user', cell: 'Yes', capability: 'personal_watch_history_and_continue_watching', granted_roles: ['general_media_user'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Submit movie/series request', column: 'Admin', cell: 'Yes', capability: 'submit_movie_series_request', granted_roles: ['media_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Submit movie/series request', column: 'General user', cell: 'Yes', capability: 'submit_movie_series_request', granted_roles: ['general_media_user'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Approve requests', column: 'Admin', cell: 'Yes', capability: 'approve_requests', granted_roles: ['media_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Approve requests', column: 'General user', cell: 'No', capability: null, granted_roles: [], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Manage download queue', column: 'Admin', cell: 'Yes', capability: 'manage_download_queue', granted_roles: ['media_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Manage download queue', column: 'General user', cell: 'No', capability: null, granted_roles: [], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Change quality profiles', column: 'Admin', cell: 'Yes', capability: 'change_quality_profiles', granted_roles: ['media_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Change quality profiles', column: 'General user', cell: 'No', capability: null, granted_roles: [], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Delete or move library files', column: 'Admin', cell: 'Yes', capability: 'delete_or_move_library_files', granted_roles: ['media_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Delete or move library files', column: 'General user', cell: 'No', capability: null, granted_roles: [], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Manage media users', column: 'Admin', cell: 'Yes', capability: 'manage_media_users', granted_roles: ['media_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'Manage media users', column: 'General user', cell: 'No', capability: null, granted_roles: [], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'View system resource details', column: 'Admin', cell: 'Yes', capability: 'view_system_resource_details', granted_roles: ['media_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'media', row: 'View system resource details', column: 'General user', cell: 'Limited status only', capability: 'view_limited_system_status', granted_roles: ['general_media_user'], requires_explicit_grant: false, note: "§6 general cell is 'Limited status only': a lesser view than the admin's full details, encoded as a distinct capability.  No implicit subsumption — see README open question Q3." },
+      // ---- §6 "Backup permissions" table (18 cells, table order) ----
+      { domain: 'backup', row: 'View own files', column: 'Backup admin', cell: 'Yes', capability: 'view_own_files', granted_roles: ['backup_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'View own files', column: 'General user', cell: 'Yes', capability: 'view_own_files', granted_roles: ['general_backup_user'], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'Upload/synchronize own files', column: 'Backup admin', cell: 'Yes', capability: 'upload_sync_own_files', granted_roles: ['backup_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'Upload/synchronize own files', column: 'General user', cell: 'Yes', capability: 'upload_sync_own_files', granted_roles: ['general_backup_user'], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'Restore own files', column: 'Backup admin', cell: 'Yes', capability: 'restore_own_files', granted_roles: ['backup_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'Restore own files', column: 'General user', cell: 'Yes', capability: 'restore_own_files', granted_roles: ['general_backup_user'], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: "Access another user's files", column: 'Backup admin', cell: 'Explicit audited permission', capability: 'access_another_users_files', granted_roles: [], requires_explicit_grant: true, note: "Never role-derived (brief SPR1-A3-01 criterion 4 and §6 CROSS_USER_GRANT_RULE).  Reachable only via an explicit, auditable BackupAccessGrant." },
+      { domain: 'backup', row: "Access another user's files", column: 'General user', cell: 'No', capability: null, granted_roles: [], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'Manage quotas and retention', column: 'Backup admin', cell: 'Yes', capability: 'manage_quotas_and_retention', granted_roles: ['backup_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'Manage quotas and retention', column: 'General user', cell: 'No', capability: null, granted_roles: [], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'Configure backup jobs', column: 'Backup admin', cell: 'Yes', capability: 'configure_backup_jobs', granted_roles: ['backup_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'Configure backup jobs', column: 'General user', cell: 'Limited device settings', capability: 'configure_own_device_backup_settings', granted_roles: ['general_backup_user'], requires_explicit_grant: false, note: "§6 general cell is 'Limited device settings': the user configures backup settings for their own devices only (§6 role text: 'accesses only their own backup space')." },
+      { domain: 'backup', row: "Delete another user's data", column: 'Backup admin', cell: 'Restricted, audited', capability: 'delete_another_users_data', granted_roles: [], requires_explicit_grant: true, note: "Never role-derived.  'Restricted, audited' is not a role grant: §6 CROSS_USER_GRANT_RULE applies to all administrative access to another user's private backup data, deletion included." },
+      { domain: 'backup', row: "Delete another user's data", column: 'General user', cell: 'No', capability: null, granted_roles: [], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'View physical drive inventory', column: 'Backup admin', cell: 'Yes', capability: 'view_physical_drive_inventory', granted_roles: ['backup_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'View physical drive inventory', column: 'General user', cell: 'No', capability: null, granted_roles: [], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'Manage shared folders', column: 'Backup admin', cell: 'Yes', capability: 'manage_shared_folders', granted_roles: ['backup_administrator'], requires_explicit_grant: false, note: null },
+      { domain: 'backup', row: 'Manage shared folders', column: 'General user', cell: 'Only assigned shares', capability: 'access_assigned_shared_folders', granted_roles: ['general_backup_user'], requires_explicit_grant: false, note: "§6 general cell is 'Only assigned shares'; the §6 role text says the General Backup User 'accesses ... explicitly shared folders' — encoded as an access scope, not share administration." },
+    ],
   };
 }
 

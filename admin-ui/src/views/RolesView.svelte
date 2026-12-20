@@ -1,26 +1,38 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { OlympusAdminClient } from '../../api/client';
-  import type { IdentityOverviewResponse } from '../../api/types';
+  import type { IdentityCapabilitiesResponse, IdentityRolesResponse } from '../../api/types';
   import { ApiProblem, isApiProblem } from '../../api/errors';
   import Notice from '../lib/components/Notice.svelte';
+  import ProblemNotice from '../lib/components/ProblemNotice.svelte';
   import { formatTimestamp } from '../lib/format';
 
   /**
-   * Roles & visibility notes (ARCHITECTURE §6) — placeholder form.
-   * Shows the encoded role/capability model (identity contract), the
-   * grant-gated cross-user capabilities, and per-surface capability checks
-   * each future view must perform (identity/README.md §8 Q1–Q3 flagged).
+   * Roles & visibility (ARCHITECTURE §6) — reconciled shape.
+   * Renders the served role/capability model (`GET /identity/roles`:
+   * `role_id` + sorted per-domain capability sets + the §6 grant rule) and
+   * the cell-by-cell §6 transcription (`GET /identity/capabilities`, 38
+   * cells — reconciliation Q13 "answered (data served)").
+   * RECONCILED: grant RECORDS are not served (listing grants is auth-service
+   * scope, identity/README.md §6 — deferred); the grants section of the old
+   * draft is therefore a deferred-surface note, not rendered data.
    */
   let { client }: { client: OlympusAdminClient } = $props();
 
-  let identity: IdentityOverviewResponse | null = $state(null);
+  let identity: IdentityRolesResponse | null = $state(null);
+  let capabilities: IdentityCapabilitiesResponse | null = $state(null);
   let problem: ApiProblem | null = $state(null);
   let loading = $state(true);
+  const live = $derived(client.source.mode === 'http');
 
   onMount(async () => {
     try {
-      identity = await client.getIdentityOverview();
+      const [rolesRes, capsRes] = await Promise.all([
+        client.getIdentityRoles(),
+        client.getIdentityCapabilities(),
+      ]);
+      identity = rolesRes;
+      capabilities = capsRes;
     } catch (cause) {
       problem = isApiProblem(cause) ? cause : new ApiProblem('unavailable', String(cause));
     } finally {
@@ -32,7 +44,7 @@
    * Placeholder mapping: which capability each admin surface must check before
    * it can be enabled for a role (identity/README.md §8 Q3 — check the exact
    * capability; there is no subsumption). Statuses are open questions, not
-   * decisions — Phase 5 must confirm with A3/A0.
+   * decisions — the gateway task must confirm with A3/A0.
    */
   const SURFACE_NOTES: ReadonlyArray<{ surface: string; capability: string; status: string }> = [
     {
@@ -68,19 +80,26 @@
   ];
 </script>
 
-<h2>Roles &amp; visibility (§6 — placeholder)</h2>
+<h2>Roles &amp; visibility (§6)</h2>
 
 {#if loading}
   <p role="status">Loading identity overview…</p>
 {:else if problem}
-  <Notice tone="critical" title={`Data unavailable (${problem.code})`}>{problem.message}</Notice>
+  <ProblemNotice {problem} />
 {:else if identity}
-  <Notice tone="info" title="Placeholder notes (scaffold)">
-    The tables below transcribe the published identity contract
-    (identity/README.md §3–§4). The per-surface mapping at the end is a
-    placeholder for the Phase 5 API task — it lists what each view must check,
-    not what is enforced today (this scaffold has no auth at all).
-  </Notice>
+  {#if live}
+    <Notice tone="info" title="Live identity data">
+      Rendered from <code>/identity/roles</code> + <code>/identity/capabilities</code>
+      (the full cell-by-cell §6 transcription, 38 cells — reconciliation Q13).
+    </Notice>
+  {:else}
+    <Notice tone="info" title="Mock identity data (dev fixtures)">
+      The tables below transcribe the published identity contract
+      (identity/README.md §3–§4) exactly as the API serves them. The
+      per-surface mapping at the end lists what each view must check —
+      not what is enforced today (this UI has no auth at all yet).
+    </Notice>
+  {/if}
 
   <section aria-labelledby="roles-heading">
     <h3 id="roles-heading">Roles and capabilities (§6 transcription)</h3>
@@ -93,7 +112,7 @@
         </tr>
       </thead>
       <tbody>
-        {#each identity.roles as role (role.role)}
+        {#each identity.roles as role (role.role_id)}
           <tr>
             <th scope="row">{role.display_name}</th>
             <td>
@@ -115,37 +134,71 @@
       </tbody>
     </table>
     <p class="muted">
-      Platform Administrator and Read-only Operator hold no media/backup cells in
-      §6 (identity Q1/Q2) — encoded as deny-by-default, never silently extended.
+      Platform Administrator and Read-only Operator hold no media/backup cells
+      in §6 (identity Q1/Q2) — encoded as deny-by-default, never silently
+      extended.
     </p>
   </section>
 
   <section aria-labelledby="grants-heading">
     <h3 id="grants-heading">Cross-user access: explicit audited grants only</h3>
     <p>
-      Capabilities <code>{identity.grant_gated_capabilities.join('</code>, <code>')}</code>
+      Capabilities
+      <code>{identity.cross_user_grant_capabilities.join('</code>, <code>')}</code>
       are held by <strong>no role</strong> — not even Platform Administrator.
       The only path is an explicit <code>BackupAccessGrant</code> (revocable,
       audit-attributed). Revoked grants allow nothing.
     </p>
-    <ul class="grants">
-      {#each identity.grants as grant (grant.grant_id)}
-        <li data-testid="grant-row">
-          <strong>{grant.grant_id}</strong> — {grant.subject_user} → {grant.data_owner_user}
-          ({grant.capabilities.join(', ')})
-          {#if grant.revoked}
-            <span class="chip warning">revoked — inert</span>
-          {:else}
-            <span class="chip ok">active</span>
-          {/if}
-          <br />
-          <span class="muted">
-            issued by {grant.issued_by} at {formatTimestamp(grant.issued_at)} — {grant.reason}
-          </span>
-        </li>
-      {/each}
-    </ul>
+    <blockquote class="grant-rule" data-testid="grant-rule">
+      “{identity.grant_rule}” <span class="muted">— ARCHITECTURE §6 grant rule (served verbatim)</span>
+    </blockquote>
+    <p class="muted" role="note">
+      Grant <strong>records</strong> are not served by the read-only API yet
+      (listing/issuing grants is auth-service scope, identity/README.md §6 —
+      deferred). The former example-grants fixtures were removed with the
+      reconciled response shape; grant rendering returns with the gateway
+      task that actually serves them.
+    </p>
   </section>
+
+  {#if capabilities}
+    <section aria-labelledby="cells-heading">
+      <h3 id="cells-heading">
+        §6 permission tables, cell by cell ({capabilities.cells.length} cells)
+      </h3>
+      <p class="muted">
+        Exact transcription served by <code>/identity/capabilities</code>
+        (20 media + 18 backup cells, table order preserved) — the data each
+        surface gate must consult (Q13).
+      </p>
+      <table data-testid="capability-cells">
+        <thead>
+          <tr>
+            <th scope="col">Domain</th>
+            <th scope="col">Row (§6)</th>
+            <th scope="col">Column</th>
+            <th scope="col">Cell</th>
+            <th scope="col">Capability id</th>
+            <th scope="col">Granted roles</th>
+            <th scope="col">Grant-gated</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each capabilities.cells as cell, index (cell.domain + ':' + cell.row + ':' + cell.column + ':' + index)}
+            <tr>
+              <td>{cell.domain}</td>
+              <td>{cell.row}</td>
+              <td>{cell.column}</td>
+              <td>{cell.cell}</td>
+              <td>{#if cell.capability}<code>{cell.capability}</code>{:else}<span class="muted">—</span>{/if}</td>
+              <td>{cell.granted_roles.length > 0 ? cell.granted_roles.join(', ') : 'none'}</td>
+              <td>{cell.requires_explicit_grant ? 'yes — explicit audited grant' : 'no'}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </section>
+  {/if}
 
   <section aria-labelledby="surfaces-heading">
     <h3 id="surfaces-heading">Per-surface visibility checks (placeholder)</h3>
@@ -153,7 +206,7 @@
       <thead>
         <tr>
           <th scope="col">Admin surface</th>
-          <th scope="col">Capability the Phase 5 API must check</th>
+          <th scope="col">Capability the gateway must check</th>
           <th scope="col">Status</th>
         </tr>
       </thead>
@@ -190,17 +243,13 @@
     color: var(--muted);
     font-size: 0.88em;
   }
-  .grants {
-    padding-left: 1.1rem;
-    font-size: 0.9rem;
+  .grant-rule {
+    margin: 0.5rem 0;
+    padding: 0.5rem 0.75rem;
+    border-left: 4px solid var(--accent);
+    background: var(--notice-bg);
+    color: var(--notice-ink);
+    border-radius: var(--radius);
+    font-size: 0.92rem;
   }
-  .chip {
-    display: inline-block;
-    padding: 0.05rem 0.5rem;
-    border-radius: 999px;
-    font-size: 0.78rem;
-    font-weight: 600;
-  }
-  .chip.ok { background: var(--ok-bg); color: var(--ok-ink); }
-  .chip.warning { background: var(--warning-bg); color: var(--warning-ink); }
 </style>
