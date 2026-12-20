@@ -148,6 +148,199 @@ class MutationProbeTests(unittest.TestCase):
                              "compose.expose.no-host-network", "host networking")
 
 
+class EvasionProbeTests(unittest.TestCase):
+    """F-2 permanent probes (SPR2-A8-04 §6 + ADR-0004 §4): commenting a
+    hardening/routing block out can no longer satisfy or evade a rule, and a
+    tolerant header match cannot smuggle an extra capability."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.compose = COMPOSE_PATH.read_text(encoding="utf-8")
+        cls.caddyfile = CADDYFILE_PATH.read_text(encoding="utf-8")
+
+    @staticmethod
+    def comment_block(text, needle):
+        """Surgically comment out ONE block containing ``needle`` (never an
+        already-commented line): a Caddyfile block (header ends in `{`) from
+        the header through its closing `}`; a YAML block (header ends in `:`)
+        from the header through its indented entries, stopping at the first
+        key at the header's indent; a plain key line, just that line. A block
+        header with a trailing comment still matches (F-2 tolerant headers);
+        the needle is only ever matched against comment-stripped code, so a
+        commented-out copy of the needle cannot trigger the probe."""
+        lines = text.splitlines(keepends=True)
+        inside = False
+        mode = None
+        needle_indent = 0
+        for index, line in enumerate(lines):
+            code = line.split("#", 1)[0]
+            stripped = code.strip()
+            if not inside:
+                if needle in code:
+                    inside = True
+                    lines[index] = "#" + line
+                    if stripped.endswith("{"):
+                        mode = "braces"
+                    elif stripped.endswith(":"):
+                        mode = "yaml"
+                        needle_indent = len(code) - len(code.lstrip(" "))
+                    else:
+                        mode = "single"
+                continue
+            if mode == "single":
+                inside = False
+                continue
+            if not stripped:
+                lines[index] = "#" + line
+                continue
+            if mode == "braces":
+                lines[index] = "#" + line
+                if stripped == "}":
+                    inside = False
+                continue
+            indent = len(code) - len(code.lstrip(" "))
+            if indent <= needle_indent:
+                inside = False
+                continue
+            lines[index] = "#" + line
+        return "".join(lines)
+
+    def assert_rejected(self, compose, caddyfile, rule_id, label):
+        exit_code, output = run_validator(compose, caddyfile)
+        self.assertEqual(exit_code, 1, f"{label}: expected rejection, got OK")
+        self.assertIn(rule_id, output, f"{label}: rule id not reported")
+
+    def test_evasion_commented_security_opt_must_fail(self):
+        mutated = self.comment_block(self.compose, "security_opt:")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.harden.no-new-privileges",
+                             "security_opt commented out")
+
+    def test_evasion_commented_cap_drop_must_fail(self):
+        mutated = self.comment_block(self.compose, "cap_drop:")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.harden.caps", "cap_drop commented out")
+
+    def test_evasion_commented_cap_add_must_fail(self):
+        mutated = self.comment_block(self.compose, "cap_add:")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.harden.caps", "cap_add commented out")
+
+    def test_evasion_commented_restart_must_fail(self):
+        mutated = self.comment_block(self.compose, "restart: unless-stopped")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.harden.restart", "restart commented out")
+
+    def test_evasion_commented_mem_limit_must_fail(self):
+        mutated = self.comment_block(self.compose, "mem_limit:")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.harden.limits", "mem_limit commented out")
+
+    def test_evasion_commented_healthcheck_must_fail(self):
+        mutated = self.comment_block(self.compose, "healthcheck:")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.harden.healthcheck",
+                             "healthcheck commented out")
+
+    def test_evasion_commented_logging_must_fail(self):
+        mutated = self.comment_block(self.compose, "logging:")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.harden.logging", "logging commented out")
+
+    def test_evasion_commented_api_route_must_fail(self):
+        mutated = self.comment_block(self.caddyfile, "handle /api/v1/*")
+        self.assert_rejected(self.compose, mutated,
+                             "caddy.route.api-upstream",
+                             "/api/v1 route commented out")
+
+    def test_evasion_cap_header_inline_comment_plus_extra_cap_must_fail(self):
+        mutated = self.compose.replace(
+            "    cap_add:\n      - NET_BIND_SERVICE",
+            "    cap_add:  # deployment note\n      - SYS_ADMIN\n"
+            "      - NET_BIND_SERVICE",
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.harden.caps", "SYS_ADMIN via commented header")
+
+
+class Adr0004ProbeTests(unittest.TestCase):
+    """F-1 permanent probes: the controlplane upstream stays a unix socket
+    (ADR-0004) — the dissolved TCP/host-gateway path must be rejected."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.compose = COMPOSE_PATH.read_text(encoding="utf-8")
+        cls.caddyfile = CADDYFILE_PATH.read_text(encoding="utf-8")
+
+    def assert_rejected(self, compose, caddyfile, rule_id, label):
+        exit_code, output = run_validator(compose, caddyfile)
+        self.assertEqual(exit_code, 1, f"{label}: expected rejection, got OK")
+        self.assertIn(rule_id, output, f"{label}: rule id not reported")
+
+    def test_probe_tcp_upstream_restored_must_fail(self):
+        mutated = self.caddyfile.replace(
+            "reverse_proxy unix/{$CONTROLPLANE_SOCKET_PATH:"
+            "-/run/olympus/controlplane/controlplane.sock}",
+            "reverse_proxy {$CONTROLPLANE_UPSTREAM:-host.docker.internal:8080}",
+        )
+        self.assertNotEqual(mutated, self.caddyfile, "probe must change the file")
+        self.assert_rejected(self.compose, mutated,
+                             "caddy.route.no-tcp-controlplane",
+                             "TCP/host-gateway upstream restored")
+
+    def test_probe_unix_proxy_removed_must_fail(self):
+        mutated = self.caddyfile.replace(
+            "\t\treverse_proxy unix/{$CONTROLPLANE_SOCKET_PATH:"
+            "-/run/olympus/controlplane/controlplane.sock}\n",
+            "",
+        )
+        self.assertNotEqual(mutated, self.caddyfile, "probe must change the file")
+        self.assert_rejected(self.compose, mutated,
+                             "caddy.route.unix-socket", "unix proxy removed")
+
+    def test_probe_host_gateway_extra_hosts_restored_must_fail(self):
+        mutated = self.compose.replace(
+            "    healthcheck:",
+            "    extra_hosts:\n"
+            "      - \"host.docker.internal:host-gateway\"\n"
+            "    healthcheck:",
+        )
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.expose.no-host-gateway",
+                             "host-gateway mapping restored")
+
+    def test_probe_socket_dir_mount_removed_must_fail(self):
+        # ADR-0004 compose half: without the socket-directory mount the
+        # Caddyfile's unix upstream points at a socket that does not exist
+        # inside the container — silent 502s the healthcheck cannot see.
+        mutated = self.compose.replace(
+            "      - type: bind\n"
+            "        source: ${CONTROLPLANE_SOCKET_DIR:?set "
+            "CONTROLPLANE_SOCKET_DIR in .env - must match the uvicorn --uds "
+            "directory (ADR-0004)}\n"
+            "        target: /run/olympus/controlplane\n",
+            "",
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.expose.controlplane-socket",
+                             "socket-directory mount removed")
+
+    def test_probe_socket_dir_mount_read_only_must_fail(self):
+        # Connecting to a unix socket requires WRITE permission on the socket
+        # file; a read-only mount defeats the contract (ADR-0004).
+        mutated = self.compose.replace(
+            "        target: /run/olympus/controlplane\n",
+            "        target: /run/olympus/controlplane\n"
+            "        read_only: true\n",
+        )
+        self.assertNotEqual(mutated, self.compose, "probe must change the file")
+        self.assert_rejected(mutated, self.caddyfile,
+                             "compose.expose.controlplane-socket",
+                             "socket mount made read-only")
+
+
 class RuleFunctionUnitTests(unittest.TestCase):
     """Focused unit checks of the parsing helpers."""
 

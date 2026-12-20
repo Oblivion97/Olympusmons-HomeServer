@@ -16,12 +16,25 @@ class RoutingSurfaceTests(unittest.TestCase):
     def setUp(self):
         self.text = CADDYFILE_PATH.read_text(encoding="utf-8")
 
-    def test_api_v1_route_to_controlplane(self):
+    def test_api_v1_route_to_controlplane_unix_socket(self):
+        # ADR-0004 (SPR2-A8-04 F-1 remediation): the upstream is the
+        # controlplane's UNIX socket — no TCP port, no host-gateway path.
         self.assertIn("handle /api/v1/* {", self.text)
-        self.assertIn("reverse_proxy {$CONTROLPLANE_UPSTREAM:-host.docker.internal:8080}", self.text)
+        self.assertIn(
+            "reverse_proxy unix/{$CONTROLPLANE_SOCKET_PATH:"
+            "-/run/olympus/controlplane/controlplane.sock}",
+            self.text,
+        )
+        self.assertIn("reverse_proxy unix/", self.text)
+
+    def test_no_tcp_controlplane_upstream(self):
+        for number, code, _raw in validator.active_lines(self.text):
+            self.assertNotIn("host.docker.internal", code, f"line {number}")
+            self.assertNotIn(":8080", code, f"line {number}")
 
     def test_openapi_schema_route(self):
         self.assertIn("handle /openapi.json {", self.text)
+        self.assertIn("reverse_proxy unix/", self.text)
 
     def test_healthz_route_for_healthcheck(self):
         self.assertIn("handle /healthz {", self.text)
@@ -33,15 +46,18 @@ class RoutingSurfaceTests(unittest.TestCase):
         self.assertIn("file_server", self.text)
 
     def test_no_other_active_upstreams(self):
-        # Only the controlplane upstream is active today; Seerr/Jellyfin stay
-        # standalone-port (media group) until subpath support is confirmed.
+        # Only the ADR-0004 unix-socket upstream is active today; Seerr and
+        # Jellyfin stay standalone-port (media group) until subpath support is
+        # confirmed, and their future fronting targets their OWN containers
+        # (intra-network TCP, upstream set at deployment — no invented default).
         active_proxies = [
             code.strip()
             for _n, code, _raw in validator.active_lines(self.text)
             if "reverse_proxy" in code
         ]
+        self.assertTrue(active_proxies)
         for proxy in active_proxies:
-            self.assertIn("{$CONTROLPLANE_UPSTREAM", proxy, proxy)
+            self.assertTrue(proxy.startswith("reverse_proxy unix/"), proxy)
 
 
 class SeerrStandalonePortTests(unittest.TestCase):
@@ -51,7 +67,11 @@ class SeerrStandalonePortTests(unittest.TestCase):
     def test_standalone_pattern_documented_with_5055(self):
         self.assertIn("SEERR STANDALONE-PORT PATTERN", self.text)
         self.assertIn(":5055", self.text)
-        self.assertIn("reverse_proxy {$SEERR_UPSTREAM:-127.0.0.1:5055}", self.text)
+        # Fronting pattern (commented) targets Seerr's own container over an
+        # intra-network hop; the upstream is a deployment decision (no default
+        # invented — an unset variable fails Caddy validation, fail closed).
+        self.assertIn("reverse_proxy {$SEERR_UPSTREAM}", self.text)
+        self.assertIn("INTRA-NETWORK", self.text)
 
     def test_no_active_seerr_subpath(self):
         for number, code, _raw in validator.active_lines(self.text):
@@ -67,7 +87,7 @@ class JellyfinPlaceholderTests(unittest.TestCase):
 
     def test_placeholder_commented_with_8096(self):
         self.assertIn(":8096", self.text)
-        self.assertIn("reverse_proxy {$JELLYFIN_UPSTREAM:-127.0.0.1:8096}", self.text)
+        self.assertIn("reverse_proxy {$JELLYFIN_UPSTREAM}", self.text)
         self.assertIn("JELLYFIN PLACEHOLDER", self.text)
 
 

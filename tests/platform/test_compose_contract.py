@@ -77,13 +77,31 @@ class ExposureTests(unittest.TestCase):
         # DNAT'd traffic; the loopback control is the host-side publish.
         self.assertNotIn("bind 127.0.0.1", self.text.replace("#", ""))
 
-    def test_host_gateway_mapping_present(self):
-        self.assertIn("host.docker.internal:host-gateway", self.text)
+    def test_no_host_gateway_mapping(self):
+        # ADR-0004 (SPR2-A8-04 F-1): the control plane is reached over its
+        # unix socket — the host.docker.internal/host-gateway mechanism is
+        # dissolved; no ACTIVE occurrence may exist.
+        for number, code, _raw in validator.active_lines(self.text):
+            self.assertNotIn("host.docker.internal", code, f"line {number}")
 
     def test_no_privileged_no_host_network_no_docker_socket(self):
         self.assertNotIn("privileged:", self.text)
         self.assertNotIn("network_mode:", self.text)
         self.assertNotIn("docker.sock", self.text)
+
+    def test_controlplane_socket_dir_mounted(self):
+        # ADR-0004: narrow bind mount of the socket DIRECTORY (not read-only —
+        # connecting requires write permission on the socket file).
+        self.assertIn("CONTROLPLANE_SOCKET_DIR", self.text)
+        self.assertIn("target: /run/olympus/controlplane", self.text)
+
+    def test_port_allocation_table_documented(self):
+        self.assertIn("CROSS-GROUP PORT ALLOCATION", self.text)
+        self.assertIn("ADR-0004", self.text)
+        self.assertIn("controlplane = NO TCP", self.text)
+
+    def test_entry_port_semantics_documented(self):
+        self.assertIn("CADDY ENTRY PORT ONLY", self.text)
 
 
 class HardeningTests(unittest.TestCase):
@@ -127,10 +145,13 @@ class HardeningTests(unittest.TestCase):
     def test_routing_env_defaults_documented(self):
         self.assertIn('PLATFORM_HOST: "${PLATFORM_HOST:-localhost}"', self.text)
         self.assertIn('ADMIN_UI_ROOT: "${ADMIN_UI_ROOT:-/srv/admin-ui}"', self.text)
-        self.assertIn(
-            'CONTROLPLANE_UPSTREAM: "${CONTROLPLANE_UPSTREAM:-host.docker.internal:8080}"',
-            self.text,
-        )
+        # ADR-0004: no TCP upstream variable exists for the control plane.
+        # Checked on ACTIVE lines: the compose NOTE that explains the absence
+        # may mention the dissolved name, but no active definition/usage may
+        # exist (a raw-text scan here false-positives on that NOTE — recovery
+        # audit correction, 2026-12-20).
+        for number, code, _raw in validator.active_lines(self.text):
+            self.assertNotIn("CONTROLPLANE_UPSTREAM", code, f"line {number}")
 
 
 if __name__ == "__main__":  # pragma: no cover

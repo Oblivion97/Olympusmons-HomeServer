@@ -30,9 +30,26 @@
 #   §3: registry evidence ≠ local artifact). Never `:latest`.
 #
 # ROUTING: platform/Caddyfile.template is the routing config (admin UI static
-# + /api/v1/* → controlplane + /healthz; Seerr keeps its standalone port 5055
-# per ARCHITECTURE §5 — see the template's commented pattern). Deployment
-# copies the template to ./Caddyfile next to this compose file.
+# + /api/v1/* + /openapi.json → controlplane via UNIX SOCKET + /healthz; Seerr
+# keeps its standalone port 5055 per ARCHITECTURE §5 — see the template's
+# commented pattern). UPSTREAM CONTRACT (ADR-0004, SPR2-A8-04 F-1 remediation):
+# the control plane runs on the HOST (ADR-0001) and is exposed to Caddy over a
+# UNIX DOMAIN SOCKET — NO TCP port at all (uvicorn --uds at deployment; its
+# documented TCP form is development-only). No port collision and no
+# host-gateway path exist by construction. The socket DIRECTORY is bind-mounted
+# below; connecting requires WRITE permission on the socket file — the
+# deployment scopes the socket-directory permissions (checklist item,
+# platform/README.md §2/§4).
+#
+# CROSS-GROUP PORT ALLOCATION (ADR-0004; maintained in platform/README.md §3):
+#   8080  = Caddy ENTRY (host loopback default)   ← this compose file
+#   2019  = Caddy admin (container-internal loopback, never published)
+#   5055  = Seerr standalone (media group)
+#   8096  = Jellyfin (future, media group)
+#   22000/tcp+quic, 21027/udp = Syncthing (backup group)
+#   controlplane = NO TCP (unix socket)
+# ENTRY_PORT is the CADDY ENTRY PORT ONLY. Any new service claim must check
+# the table before taking a port.
 #
 # EXPOSURE: every published port is bound to the HOST LOOPBACK by default
 # (tunnel-only access: SSH or Tailscale, ARCHITECTURE §14). Changing an
@@ -56,11 +73,8 @@ services:
       PLATFORM_HOST: "${PLATFORM_HOST:-localhost}"
       # Where the admin-UI static build is mounted (see volumes below).
       ADMIN_UI_ROOT: "${ADMIN_UI_ROOT:-/srv/admin-ui}"
-      # Control-plane API upstream (SPR2-A0-01): the API is a host service
-      # (uvicorn, controlplane/README.md) bound to host loopback — reached
-      # from the container via the host-gateway mapping below. If the control
-      # plane is later containerized, this becomes its platform-network name.
-      CONTROLPLANE_UPSTREAM: "${CONTROLPLANE_UPSTREAM:-host.docker.internal:8080}"
+      # NOTE: no CONTROLPLANE_UPSTREAM / host-gateway variable exists — the
+      # control plane is reached over its UNIX SOCKET (ADR-0004), not TCP.
     ports:
       # ---- Unified entry point (HTTP). HOST loopback ONLY by default:
       # reachable through an SSH/Tailscale tunnel (ARCHITECTURE §14).
@@ -73,6 +87,17 @@ services:
       # Caddyfile still has auto_https off.
       # - "${ENTRY_BIND_ADDRESS:-127.0.0.1}:443:443"   # TLS-LANE (R3)
     volumes:
+      # Control-plane UNIX socket directory (ADR-0004): the narrow host
+      # directory holding controlplane.sock, bind-mounted so Caddy can
+      # connect. NOT read-only — connecting to a Unix socket requires WRITE
+      # permission on the socket file. The deployment must scope the socket
+      # directory/file permissions (who may connect is an owner decision at
+      # deployment; the control plane creates the socket via `uvicorn --uds`,
+      # systemd unit per ADR-0004). Narrow mount: the container sees ONLY
+      # this runtime directory — never the whole /run.
+      - type: bind
+        source: ${CONTROLPLANE_SOCKET_DIR:?set CONTROLPLANE_SOCKET_DIR in .env - must match the uvicorn --uds directory (ADR-0004)}
+        target: /run/olympus/controlplane
       # Routing config: deployment instantiates the template (env values come
       # from the gitignored deployment .env — never committed, §14 secrets).
       # Read-only: the proxy must never be able to rewrite its own config.
@@ -90,15 +115,13 @@ services:
       - type: volume
         source: caddy_config
         target: /config
-    extra_hosts:
-      # Let the container reach HOST-loopback upstreams (controlplane uvicorn
-      # on 127.0.0.1:8080; media-group ports published to host loopback per
-      # media/README.md §9). Linux needs the explicit host-gateway mapping.
-      - "host.docker.internal:host-gateway"
     healthcheck:
       # /healthz is served by the Caddyfile (information-free 200 "ok",
       # loopback-visible only through the loopback-bound publish). busybox
-      # wget ships in the alpine image.
+      # wget ships in the alpine image [U — Pi-gated: verify the probe binary
+      # exists and that this probe actually reaches /healthz; the probe's
+      # Host header is 127.0.0.1:80 while the site is {$PLATFORM_HOST:-localhost}
+      # — see SPR2-A8-04 F-3 and platform/README.md §5].
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "3", "http://127.0.0.1:80/healthz"]
       interval: 30s
       timeout: 5s
@@ -139,10 +162,11 @@ services:
 
 networks:
   # Dedicated platform-gateway bridge (§11.1 group isolation): this compose
-  # project shares no network with the media or backup groups. Upstream
-  # services are reached through the host-gateway mapping above (they publish
-  # host-loopback ports), so the gateway forwards nothing that is not already
-  # host-loopback-only. No external network attached.
+  # project shares no network with the media or backup groups. The control
+  # plane is reached over its unix socket (ADR-0004) — no TCP upstream path
+  # exists and no host-gateway mapping is used (dissolved, see header); media
+  # services stay on their own standalone host-loopback ports (one owner per
+  # port, ADR-0004 allocation table). No external network attached.
   platform-gateway:
     driver: bridge
 

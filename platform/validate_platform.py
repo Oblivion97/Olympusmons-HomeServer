@@ -16,7 +16,11 @@ Enforced rules (each violation prints a stable rule id):
   compose.expose.*         every published port defaults to the HOST LOOPBACK
                            (tunnel-only, ARCHITECTURE §14); no 0.0.0.0/empty
                            host bind; no network_mode: host; no privileged
-                           mode; no Docker socket mount.
+                           mode; no Docker socket mount; no host.docker.
+                           internal/host-gateway path (dissolved by ADR-0004);
+                           the control-plane UNIX socket DIRECTORY is
+                           bind-mounted (ADR-0004: the upstream contract's
+                           compose half — no TCP path exists).
   compose.harden.*         restart policy, healthcheck, logging caps, memory/
                            CPU limits, no-new-privileges, cap_drop ALL.
   caddy.tls.*              auto_https off (TLS is a deployment-phase R3 lane);
@@ -26,10 +30,21 @@ Enforced rules (each violation prints a stable rule id):
                            secret store, never from this repository).
   caddy.admin/bind.*       Caddy admin endpoint and any bind directive must be
                            loopback-only.
-  caddy.route.*            Seerr keeps its standalone port 5055 (standalone
-                           pattern present as a comment; NO active /seerr
-                           subpath route); /api/v1/* and /healthz routed.
+  caddy.route.*            the /api/v1 upstream is the ADR-0004 UNIX SOCKET
+                           (`reverse_proxy unix/<socket>` — the control plane
+                           has NO TCP port; host.docker.internal upstreams are
+                           dissolved); Seerr keeps its standalone port 5055
+                           (standalone pattern present as a comment; NO active
+                           /seerr subpath route); /openapi.json and /healthz
+                           routed.
   caddy.sites.*            no wildcard site header (no `*`, no `*.domain`).
+
+All hardening/routing/exposure presence checks run against ACTIVE lines only
+(comments stripped) and block headers are matched tolerantly (F-2,
+SPR2-A8-04): commenting a hardening or routing block out can neither satisfy
+nor evade a rule. (One intentional raw-text check: `compose.pin.header-arm64`
+requires the arm64 digest to be DOCUMENTED in the header — comment or
+active — so documentation presence is judged on the raw text.)
 
 Usage:
     python platform/validate_platform.py               # validate authored files
@@ -84,10 +99,12 @@ def active_lines(text: str):
 
 
 def _block_lines(text: str, key: str):
-    """Yield (number, raw) for the list entries of a top-level `key:` block
-    inside the `services:` tree (simple two-space-indented YAML scan — the
-    compose file is authored, small and regular; full YAML validation is a
-    Pi-gated `docker compose config` step)."""
+    """Yield (number, raw) for the list entries of a `key:` block (simple
+    two-space-indented YAML scan — the compose file is authored, small and
+    regular; full YAML validation is a Pi-gated `docker compose config` step).
+    Comment lines are skipped and the block header is matched against the
+    COMMENT-STRIPPED line (F-2: `cap_add:  # note` must still count), so a
+    commented-out header or entry can never satisfy a presence rule."""
     lines = text.splitlines()
     in_block = False
     base_indent = None
@@ -96,14 +113,52 @@ def _block_lines(text: str, key: str):
         indent = len(raw) - len(raw.lstrip(" "))
         if stripped.startswith("#") or not stripped:
             continue
+        code = raw.split("#", 1)[0].strip()  # strip trailing comments (F-2)
         if in_block:
             if indent <= base_indent:
                 in_block = False  # block ended (dedent)
             elif stripped.startswith("- "):
                 yield number, raw
-        if not in_block and stripped == f"{key}:":
+        if not in_block and code == f"{key}:":
             in_block = True
             base_indent = indent
+
+
+def _volume_entry_groups(text: str):
+    """Yield the joined comment-stripped text of each `- ` entry group inside
+    the `volumes:` blocks (long-form mounts span several lines). A group starts
+    at a `- ` entry and ends at the next `- ` entry or when the block dedents.
+    Comment lines are skipped and every line is comment-stripped (F-2)."""
+    groups = []
+    in_block = False
+    base_indent = None
+    current = None
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        code = raw.split("#", 1)[0].rstrip()
+        cs = code.strip()
+        if in_block:
+            if cs.startswith("- "):
+                if current is not None:
+                    groups.append(current)
+                current = cs
+            elif indent <= base_indent:
+                in_block = False
+                if current is not None:
+                    groups.append(current)
+                    current = None
+            elif current is not None:
+                current += "\n" + cs
+        if not in_block and cs == "volumes:":
+            in_block = True
+            base_indent = indent
+            current = None
+    if current is not None:
+        groups.append(current)
+    return groups
 
 
 # ---------------------------------------------------------------------------
@@ -206,33 +261,89 @@ def check_compose_loopback_ports(text: str):
 
 def check_compose_hardening(text: str):
     """Rule ids: compose.expose.no-host-network, compose.expose.no-privileged,
-    compose.expose.no-docker-socket, compose.harden.restart, compose.harden.
-    healthcheck, compose.harden.logging, compose.harden.limits,
-    compose.harden.no-new-privileges, compose.harden.caps."""
-    violations = []
+    compose.expose.no-docker-socket, compose.expose.no-host-gateway,
+    compose.harden.restart, compose.harden.healthcheck, compose.harden.logging,
+    compose.harden.limits, compose.harden.no-new-privileges,
+    compose.harden.caps.
 
-    def require(rule, needle, label):
-        if needle not in text:
+    F-2 (SPR2-A8-04): every presence check runs against ACTIVE lines only
+    (full comment lines skipped, trailing comments stripped), and block
+    headers are matched tolerantly (key present, any inline comment) — a
+    commented-out hardening block can no longer satisfy (or evade) a rule."""
+    violations = []
+    # Comment-stripped active text: the ONLY substrate for presence checks.
+    active_pairs = list(active_lines(text))
+    active_text = "\n".join(code for _n, code, _raw in active_pairs)
+
+    def require_active(rule, pattern, label):
+        if not re.search(pattern, active_text, re.MULTILINE):
             violations.append((rule, f"missing {label}"))
 
-    require("compose.harden.restart", "restart: unless-stopped",
-            "restart: unless-stopped")
-    require("compose.harden.healthcheck", "healthcheck:", "healthcheck block")
-    require("compose.harden.healthcheck", "/healthz", "healthcheck /healthz probe")
-    require("compose.harden.logging", "max-size:", "log rotation max-size")
-    require("compose.harden.logging", "max-file:", "log rotation max-file")
-    require("compose.harden.limits", "mem_limit:", "mem_limit")
-    require("compose.harden.limits", "cpus:", "cpus limit")
-    require("compose.harden.no-new-privileges", "no-new-privileges:true",
-            "security_opt no-new-privileges")
-    require("compose.harden.caps", "cap_drop:", "cap_drop: [ALL]")
-    if "- ALL" not in text:
+    def require_key(rule, key, label):
+        # Tolerant header match (F-2): the key must be ACTIVE — any value or
+        # inline comment allowed, exact string not required.
+        if not re.search(rf"^\s*{key}:", active_text, re.MULTILINE):
+            violations.append((rule, f"missing {label} (key '{key}' not active)"))
+
+    require_active(
+        "compose.harden.restart", r"^\s*restart:\s*unless-stopped\s*(#.*)?$",
+        "restart: unless-stopped (policy value is pinned)",
+    )
+    require_key("compose.harden.healthcheck", "healthcheck", "healthcheck block")
+    require_active(
+        "compose.harden.healthcheck", r"/healthz", "healthcheck /healthz probe",
+    )
+    require_active(
+        "compose.harden.healthcheck", r"wget", "healthcheck probe command",
+    )
+    require_key("compose.harden.logging", "logging", "logging block")
+    require_active(
+        "compose.harden.logging", r"^\s*max-size:\s*\S", "log rotation max-size",
+    )
+    require_active(
+        "compose.harden.logging", r"^\s*max-file:\s*\S", "log rotation max-file",
+    )
+    require_active(
+        "compose.harden.limits", r"^\s*mem_limit:\s*\S", "mem_limit",
+    )
+    require_active(
+        "compose.harden.limits", r"^\s*cpus:\s*\S", "cpus limit",
+    )
+    require_active(
+        "compose.harden.no-new-privileges",
+        r"^\s*-\s*no-new-privileges:true\s*(#.*)?$",
+        "security_opt no-new-privileges",
+    )
+    require_key("compose.harden.caps", "cap_drop", "cap_drop block")
+    require_key("compose.harden.caps", "cap_add", "cap_add block")
+
+    # cap_drop entries (comment-stripped): ALL is required.
+    drop_entries = [
+        entry
+        for _number, raw in _block_lines(text, "cap_drop")
+        if (entry := raw.split("#", 1)[0].strip()[2:].strip())
+    ]
+    if "ALL" not in drop_entries:
         violations.append((
             "compose.harden.caps",
             "cap_drop must include ALL (least privilege, ARCHITECTURE section 14)",
         ))
 
-    active_text = "\n".join(code for _n, code, _raw in active_lines(text))
+    # cap_add entries (comment-stripped): whitelist; a trailing comment on the
+    # header or an entry cannot smuggle a capability past the scan (F-2).
+    add_entries = [
+        entry
+        for _number, raw in _block_lines(text, "cap_add")
+        if (entry := raw.split("#", 1)[0].strip()[2:].strip())
+    ]
+    for cap in add_entries:
+        if cap not in ALLOWED_CAPS:
+            violations.append((
+                "compose.harden.caps",
+                f"cap_add entry {cap!r} is not in the allowed set "
+                f"{sorted(ALLOWED_CAPS)} (widening is a reviewed change)",
+            ))
+
     if re.search(r"^\s*network_mode:\s*host\s*$", active_text, re.MULTILINE):
         violations.append((
             "compose.expose.no-host-network",
@@ -244,35 +355,72 @@ def check_compose_hardening(text: str):
             "compose.expose.no-privileged",
             "privileged: true is not allowed (ARCHITECTURE section 14)",
         ))
-    for number, code, _raw in active_lines(text):
+    for number, code, _raw in active_pairs:
         if "docker.sock" in code:
             violations.append((
                 "compose.expose.no-docker-socket",
                 f"line {number}: Docker socket must never be mounted "
                 "(ARCHITECTURE section 14)",
             ))
-    # precise cap_add scan: entries between cap_add: and the next key at same indent
-    in_caps = False
-    caps_indent = None
-    for raw in text.splitlines():
-        stripped = raw.strip()
-        indent = len(raw) - len(raw.lstrip(" "))
-        if stripped.startswith("#") or not stripped:
-            continue
-        if in_caps:
-            if indent <= caps_indent:
-                in_caps = False
-            elif stripped.startswith("- "):
-                cap = stripped[2:].strip()
-                if cap not in ALLOWED_CAPS:
-                    violations.append((
-                        "compose.harden.caps",
-                        f"cap_add entry {cap!r} is not in the allowed set "
-                        f"{sorted(ALLOWED_CAPS)} (widening is a reviewed change)",
-                    ))
-        if stripped == "cap_add:":
-            in_caps = True
-            caps_indent = indent
+        if "host.docker.internal" in code:
+            # ADR-0004: the control plane is reached over its unix socket; the
+            # host-gateway mechanism is dissolved (SPR2-A8-04 F-1).
+            violations.append((
+                "compose.expose.no-host-gateway",
+                f"line {number}: host.docker.internal/host-gateway is "
+                "dissolved by ADR-0004 (unix-socket upstream; no TCP path)",
+            ))
+    return violations
+
+
+def check_compose_controlplane_socket(text: str):
+    """Rule id: compose.expose.controlplane-socket. The compose half of the
+    ADR-0004 upstream contract: the control-plane UNIX socket DIRECTORY must
+    be bind-mounted into the gateway container, at the directory holding the
+    Caddyfile's socket path, with the source in the REQUIRED form (an unset
+    value must fail the deployment — fail closed) and NOT read-only
+    (connecting to a unix socket requires WRITE permission on the socket
+    file). A missing mount would leave /api/v1 pointing at a socket that does
+    not exist inside the container — a silent 502 the healthcheck cannot see
+    (it only probes /healthz)."""
+    violations = []
+    socket_groups = [
+        group for group in _volume_entry_groups(text)
+        if "CONTROLPLANE_SOCKET_DIR" in group
+    ]
+    if not socket_groups:
+        violations.append((
+            "compose.expose.controlplane-socket",
+            "the control-plane UNIX socket DIRECTORY must be bind-mounted "
+            "(ADR-0004: reverse_proxy unix/<socket> needs the socket inside "
+            "the container); declare a volumes: entry with source "
+            "${CONTROLPLANE_SOCKET_DIR:?…}",
+        ))
+        return violations
+    if not any("target: /run/olympus/controlplane" in group
+               for group in socket_groups):
+        violations.append((
+            "compose.expose.controlplane-socket",
+            "the socket directory must be mounted at /run/olympus/"
+            "controlplane — the directory of the Caddyfile's "
+            "CONTROLPLANE_SOCKET_PATH default (ADR-0004)",
+        ))
+    if not any("${CONTROLPLANE_SOCKET_DIR:?" in group
+               for group in socket_groups):
+        violations.append((
+            "compose.expose.controlplane-socket",
+            "CONTROLPLANE_SOCKET_DIR must use the required form "
+            "${CONTROLPLANE_SOCKET_DIR:?…} (an unset value must fail the "
+            "deployment instead of silently mounting nothing)",
+        ))
+    for group in socket_groups:
+        if "read_only: true" in group:
+            violations.append((
+                "compose.expose.controlplane-socket",
+                "the socket-directory mount must NOT be read_only "
+                "(connecting to a unix socket requires WRITE permission on "
+                "the socket file; ADR-0004)",
+            ))
     return violations
 
 
@@ -352,8 +500,15 @@ def check_caddyfile_auth_and_admin(text: str):
 
 def check_caddyfile_routing(text: str):
     """Rule ids: caddy.route.seerr-standalone, caddy.route.no-seerr-subpath,
-    caddy.route.api-upstream, caddy.route.openapi, caddy.route.healthz."""
+    caddy.route.api-upstream, caddy.route.unix-socket, caddy.route.no-tcp-
+    controlplane, caddy.route.openapi, caddy.route.healthz.
+
+    F-2 (SPR2-A8-04): route presence is judged on ACTIVE lines only — a
+    commented-out route block can no longer satisfy a presence rule. The
+    controlplane upstream MUST be the ADR-0004 unix socket (no TCP)."""
     violations = []
+    active_pairs = list(active_lines(text))
+    active_text = "\n".join(code for _n, code, _raw in active_pairs)
     commented_text = "\n".join(
         raw for raw in text.splitlines() if raw.strip().startswith("#")
     )
@@ -365,7 +520,7 @@ def check_caddyfile_routing(text: str):
             f"commented Seerr standalone-port pattern (port {SEERR_PORT} + "
             "reverse_proxy) is missing (ARCHITECTURE §5; media/README §9)",
         ))
-    for number, code, _raw in active_lines(text):
+    for number, code, _raw in active_pairs:
         if "/seerr" in code.lower():
             violations.append((
                 "caddy.route.no-seerr-subpath",
@@ -375,13 +530,27 @@ def check_caddyfile_routing(text: str):
             ))
     for rule, needle, label in (
         ("caddy.route.api-upstream", "handle /api/v1/*", "/api/v1/* route"),
-        ("caddy.route.api-upstream", "reverse_proxy {$CONTROLPLANE_UPSTREAM",
-         "controlplane upstream"),
         ("caddy.route.openapi", "handle /openapi.json", "/openapi.json route"),
         ("caddy.route.healthz", "handle /healthz", "/healthz route"),
     ):
-        if needle not in text:
-            violations.append((rule, f"missing {label}"))
+        if needle not in active_text:
+            violations.append((rule, f"missing {label} (active)"))
+    # ADR-0004 (F-1): the active controlplane upstream is the unix socket;
+    # a TCP/host-gateway controlplane path must never return.
+    if "reverse_proxy unix/" not in active_text:
+        violations.append((
+            "caddy.route.unix-socket",
+            "the active /api/v1 upstream must be 'reverse_proxy unix/<socket>' "
+            "(ADR-0004: controlplane exposed over a Unix domain socket, no TCP)",
+        ))
+    for number, code, _raw in active_pairs:
+        if "host.docker.internal" in code:
+            violations.append((
+                "caddy.route.no-tcp-controlplane",
+                f"line {number}: host.docker.internal upstreams are dissolved "
+                "by ADR-0004 (unix-socket upstream; no TCP path to the "
+                "control plane)",
+            ))
     return violations
 
 
@@ -420,6 +589,7 @@ def validate(compose_text: str, caddyfile_text: str):
     violations += check_compose_pin(compose_text)
     violations += check_compose_loopback_ports(compose_text)
     violations += check_compose_hardening(compose_text)
+    violations += check_compose_controlplane_socket(compose_text)
     violations += check_caddyfile_tls(caddyfile_text)
     violations += check_caddyfile_auth_and_admin(caddyfile_text)
     violations += check_caddyfile_routing(caddyfile_text)
