@@ -1,0 +1,100 @@
+# ============================================================================
+# Olympus Mons — Control-plane systemd unit — SPR2-A0-08
+#
+# STATUS: AUTHORING ONLY (risk class R1). This unit has NEVER been installed
+# or started. Installation on the Pi is a separate, Pi-gated, owner-approved
+# task (R2) — see platform/README.md §8 (unit contract, env-file template,
+# install checklist, socket permission model).
+#
+# SOURCES:
+#   - ADR-0001: the control plane is a HOST systemd service (not containerized
+#     — it needs mount/udev authority); Python >= 3.11.
+#   - ADR-0004: deployment exposes it to Caddy over a UNIX DOMAIN SOCKET —
+#     run form `uvicorn ... --factory --uds <socket>`; no TCP port exists in
+#     deployment (the loopback TCP form in controlplane/README.md §1 is
+#     development-only).
+#   - ARCHITECTURE §14: least privilege, no privileged containers/services.
+#   - controlplane/README.md §Configuration: the OLYMPUS_* environment
+#     contract (fail-closed on missing/unreadable DBs).
+#
+# STRUCTURAL CHECK: `python platform/validate_service.py` (stdlib) — the
+# checker pins this file's contract (run form, EnvironmentFile, hardening,
+# no root); mutation-probed in tests/platform_suite/test_validate_service.py.
+# `systemd-analyze verify` on the Pi is a Pi-gated deployment step.
+# ============================================================================
+
+[Unit]
+Description=Olympus Mons control plane (HTTP API over Unix socket)
+Documentation=https://localhost/docs (placeholder — repo: controlplane/README.md)
+# The gateway (Caddy, platform group) may order after us; the socket appears
+# when uvicorn creates it. Not a hard requirement (the socket dir is created
+# by RuntimeDirectory below and Caddy retries through its own healthcheck).
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# ---- Identity (dedicated system user; created by Pi provisioning) --------
+# The user/group must exist before the unit starts (systemd does not create
+# static users). Ownership of the SQLite DB files and the socket directory
+# must be stable across restarts — DynamicUser was considered and REJECTED
+# for v1 for exactly that reason (state ownership churn + group access to the
+# deployer-managed DB files); the decision is recorded in
+# platform/README.md §8.1 and revisited only by ADR.
+User=olympus-controlplane
+Group=olympus-controlplane
+# ---- Runtime socket directory (ADR-0004 §1 permission model) -------------
+# Creates and owns /run/olympus/controlplane (cleaned up on stop). Mode 0770:
+# root and the group may traverse/use it; the SOCKET FILE inside carries the
+# connect permission (write on the socket file) — scope it at deployment and
+# bind-mount the directory into the Caddy container
+# (platform/compose.yaml CONTROLPLANE_SOCKET_DIR must match this path).
+RuntimeDirectory=olympus/controlplane
+RuntimeDirectoryMode=0770
+# ---- Configuration (fail-closed inside the app) --------------------------
+# /etc/olympus/controlplane.env holds OLYMPUS_VOLUME_DB, OLYMPUS_DEPENDENCY_DB,
+# OLYMPUS_NOTIFICATION_DB and the notification gate/actors
+# (template: platform/README.md §8.2; never committed — AGENT_SYSTEM §11).
+EnvironmentFile=/etc/olympus/controlplane.env
+# ---- The ADR-0004 run form (factory app; unix socket; no TCP) ------------
+# The install step must provide uvicorn + the pinned web stack for the system
+# Python (controlplane/requirements.txt). PYTHONPATH is a deployment decision
+# (system site-packages on the Pi); if the stack is installed elsewhere, add
+# Environment=PYTHONPATH=... here and re-run the checker note.
+ExecStart=/usr/bin/python3 -m uvicorn controlplane.app:create_app --factory --uds /run/olympus/controlplane/controlplane.sock
+WorkingDirectory=/opt/olympus/olympusmons
+# ---- Restarts -------------------------------------------------------------
+# on-failure, not always: a broken configuration must stay down (visible),
+# while crashes come back; RestartSec throttles flapping. Final policy is a
+# deployment record (platform/README.md §8.1).
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+# ---- Hardening (ARCHITECTURE §14 least privilege) -------------------------
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+# PrivateNetwork stays FALSE: the unix socket is the exposure boundary (no
+# TCP listener exists in deployment; ADR-0004), and the socket DIRECTORY is
+# shared with the gateway container via the compose bind mount.
+PrivateNetwork=false
+# NOTE: ProtectSystem=strict makes /usr, /boot, /etc read-only. The state DBs
+# therefore live OUTSIDE /etc (env-file points at /srv/olympus/state) and the
+# writable paths this service needs are: /run/olympus/controlplane
+# (RuntimeDirectory) and the configured DB paths (owner-writable by the
+# dedicated user). If a deployment moves state under a protected path, add an
+# explicit ReadWritePaths= line and record it (checker keeps this advisory).
+# ---- Advisory only: systemd-analyze security on the Pi scores the final
+# result; every hardening directive above is pinned by the structural checker
+# (tests/platform_suite/test_validate_service.py) so it cannot silently rot.
+
+[Install]
+WantedBy=multi-user.target

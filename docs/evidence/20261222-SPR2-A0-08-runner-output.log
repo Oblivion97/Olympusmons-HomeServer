@@ -1,0 +1,76 @@
+Olympus Mons full-suite runner — interpreter C:\Program Files\Python314\python.exe
+web deps for controlplane: C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\api\tmp\py314-deps (PYTHONPATH)
+
+=== storage (tests/storage) ===
+.........................................................................................................................................................................................................................................................................................................................................................................................
+----------------------------------------------------------------------
+Ran 377 tests in 4.811s
+OK
+
+=== identity (tests/identity) ===
+..........................................................................................................................................
+----------------------------------------------------------------------
+Ran 138 tests in 0.569s
+OK
+
+=== monitoring (tests/monitoring) ===
+...........................................................................................................................................................................................................................................................
+----------------------------------------------------------------------
+Ran 251 tests in 0.717s
+OK
+
+=== media (tests/media) ===
+validation summary: 0 error(s), 0 warning(s) for C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\apid\media\compose.yaml + C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\apid\media\.env.example
+OK: media compose project satisfies the SPR1-A4-01 invariants
+ERROR   restart-policy           [bazarr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [jellyfin] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [prowlarr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [qbittorrent] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [radarr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [seerr] restart policy must be 'unless-stopped', got 'always'
+ERROR   restart-policy           [sonarr] restart policy must be 'unless-stopped', got 'always'
+validation summary: 7 error(s), 0 warning(s) for C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\apid\tmp\spr1-a4-01-tests\compose-always-restart.yaml + C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\apid\media\.env.example
+........................ERROR: cannot read inputs: [Errno 2] No such file or directory: 'C:\\Users\\mahmudu.hasan\\Documents\\Exp Work Space\\Olympusmons\\.worktrees\\apid\\tmp\\does-not-exist-compose.yaml'
+...................................................................................................................................
+----------------------------------------------------------------------
+Ran 155 tests in 0.071s
+OK
+
+=== backup (tests/backup) ===
+.............................................................................................................................................................................................................................................
+----------------------------------------------------------------------
+Ran 237 tests in 0.064s
+OK
+
+=== controlplane (tests/controlplane) ===
+    note: web stack pinned in controlplane/requirements.txt (ADR-0003 §4: system Python only)
+C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\api\tmp\py314-deps\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+..........................................................................unhandled error (returned as internal, no stack trace)
+NoneType: None
+..............................................................
+----------------------------------------------------------------------
+Ran 136 tests in 20.339s
+OK
+
+=== platform_suite (tests/platform_suite) ===
+    note: renamed from tests/platform in SPR2-A0-08 (stdlib-platform shadowing fix)
+....................................................................................................
+----------------------------------------------------------------------
+Ran 100 tests in 3.143s
+OK
+
+=== admin-ui ===
+    SKIPPED (documented): pnpm-based suite (vite/vitest, SPR1-A6-01); canonical commands live in admin-ui/README.md (bundled-runtime PATH prepend). node on PATH: True; pnpm on PATH: False. This stdlib runner does not execute the JS toolchain.
+
+==== SUMMARY ====
+suite                tests  result     exit
+storage                377  PASS          0
+identity               138  PASS          0
+monitoring             251  PASS          0
+media                  155  PASS          0
+backup                 237  PASS          0
+controlplane           136  PASS          0
+platform_suite         100  PASS          0
+
+RESULT: ALL GREEN

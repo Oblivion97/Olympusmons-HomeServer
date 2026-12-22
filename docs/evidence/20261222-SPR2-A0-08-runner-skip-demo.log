@@ -1,0 +1,12 @@
+Olympus Mons full-suite runner — interpreter C:\Program Files\Python314\python.exe
+web deps dir not found (Z:\nonexistent\deps; override with OLYMPUS_WEB_DEPS_DIR) — the controlplane suite is SKIPPED with a documented reason unless the ambient environment provides the web stack
+
+=== controlplane (tests/controlplane) ===
+    note: web stack pinned in controlplane/requirements.txt (ADR-0003 §4: system Python only)
+    SKIPPED (documented): web stack not importable under this interpreter — install controlplane/requirements.txt (canonical: python -m pip install -r controlplane/requirements.txt) or point OLYMPUS_WEB_DEPS_DIR at a directory providing fastapi/uvicorn/httpx/pydantic (dev-host arrangement: tmp/py314-deps, SPR2-A0-01 evidence notes)
+
+==== SUMMARY ====
+suite                tests  result     exit
+controlplane             —  SKIP          0
+
+RESULT: ALL GREEN
