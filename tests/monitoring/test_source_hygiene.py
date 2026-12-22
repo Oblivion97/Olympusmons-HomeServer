@@ -61,7 +61,10 @@ FORBIDDEN_IO_TOKENS = (
 FORBIDDEN_SIBLING_PACKAGES = ("storage", "identity", "backup", "media")
 
 #: AST ``Call`` shapes that constitute I/O regardless of how they are named.
-FORBIDDEN_CALL_FUNCTIONS = {"open", "system", "popen"}
+#: ``__import__`` (SPR2-A7-05 L1): the import *function* is an import — a
+#: string-call sibling import (`__import__("storage")`) must not slip past
+#: the statement-level AST walk.
+FORBIDDEN_CALL_FUNCTIONS = {"open", "system", "popen", "__import__"}
 FORBIDDEN_CALL_ATTRIBUTES = {
     "write_text",
     "write_bytes",
@@ -71,6 +74,14 @@ FORBIDDEN_CALL_ATTRIBUTES = {
     "system",
     "popen",
 }
+
+#: String-call import shapes targeting a sibling package (L1): the raw token
+#: scan of the sibling test plus this AST check catch what `import`-keyword
+#: regexes cannot (the call is `__import__("x")` / `importlib.import_module("x")`).
+_STRING_IMPORT_RE = re.compile(
+    r"(?:__import__|import_module)\s*\(\s*(?:r|b|f|u|rb|br|fr|rf)?"
+    r"[\"'](storage|identity|backup|media)\b"
+)
 
 
 def monitoring_sources():
@@ -147,8 +158,10 @@ class PurityTests(unittest.TestCase):
     def test_no_sibling_package_imports(self):
         """SPR2-A7-04: emitters consume other packages' shapes via duck
         typing — no storage/identity/backup/media import exists in
-        monitoring source (checked as Import/ImportFrom nodes and as raw
-        ``from <package>`` / ``import <package>`` tokens)."""
+        monitoring source (checked as Import/ImportFrom nodes, as raw
+        ``from <package>`` / ``import <package>`` tokens, and — L1,
+        SPR2-A7-05 — as string-call imports: ``__import__("storage")`` /
+        ``importlib.import_module("storage")``)."""
         token_pattern = re.compile(
             r"(?<![\w.\-])(?:import|from)\s+(?:%s)\b"
             % "|".join(FORBIDDEN_SIBLING_PACKAGES)
@@ -160,6 +173,10 @@ class PurityTests(unittest.TestCase):
                 self.assertIsNone(match, msg=(
                     f"{path.name} contains sibling-import token "
                     f"{match.group(0)!r}" if match else None))
+                call_match = _STRING_IMPORT_RE.search(source)
+                self.assertIsNone(call_match, msg=(
+                    f"{path.name} contains a string-call sibling import "
+                    f"{call_match.group(0)!r}" if call_match else None))
                 tree = ast.parse(source, filename=str(path))
                 for node in ast.walk(tree):
                     if isinstance(node, ast.Import):
