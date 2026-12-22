@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import enum
 import pathlib
+import re
 import unittest
 
 import monitoring
@@ -52,6 +53,12 @@ FORBIDDEN_IO_TOKENS = (
     ".unlink(",
     ".touch(",
 )
+
+#: Sibling packages monitoring/ must NEVER import (SPR2-A7-04): emitters
+#: consume other modules' published shapes via duck typing (the same pattern
+#: media/throttling.py uses against monitoring's Decision); package imports
+#: would create a reverse dependency and a shared-surface tangle.
+FORBIDDEN_SIBLING_PACKAGES = ("storage", "identity", "backup", "media")
 
 #: AST ``Call`` shapes that constitute I/O regardless of how they are named.
 FORBIDDEN_CALL_FUNCTIONS = {"open", "system", "popen"}
@@ -136,6 +143,39 @@ class PurityTests(unittest.TestCase):
                             FORBIDDEN_CALL_ATTRIBUTES,
                             msg=f"{path.name} calls .{node.func.attr}()",
                         )
+
+    def test_no_sibling_package_imports(self):
+        """SPR2-A7-04: emitters consume other packages' shapes via duck
+        typing — no storage/identity/backup/media import exists in
+        monitoring source (checked as Import/ImportFrom nodes and as raw
+        ``from <package>`` / ``import <package>`` tokens)."""
+        token_pattern = re.compile(
+            r"(?<![\w.\-])(?:import|from)\s+(?:%s)\b"
+            % "|".join(FORBIDDEN_SIBLING_PACKAGES)
+        )
+        for path in monitoring_sources():
+            with self.subTest(file=path.name):
+                source = path.read_text(encoding="utf-8")
+                match = token_pattern.search(source)
+                self.assertIsNone(match, msg=(
+                    f"{path.name} contains sibling-import token "
+                    f"{match.group(0)!r}" if match else None))
+                tree = ast.parse(source, filename=str(path))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            self.assertNotIn(
+                                alias.name.split(".")[0],
+                                FORBIDDEN_SIBLING_PACKAGES,
+                                msg=f"{path.name} imports {alias.name}",
+                            )
+                    elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                        if node.module:
+                            self.assertNotIn(
+                                node.module.split(".")[0],
+                                FORBIDDEN_SIBLING_PACKAGES,
+                                msg=f"{path.name} imports from {node.module}",
+                            )
 
 
 class PublicSurfaceTests(unittest.TestCase):
