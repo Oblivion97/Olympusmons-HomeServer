@@ -1,7 +1,7 @@
 """FastAPI application factory for the Olympus Mons control plane (SPR2-A0-01,
-extended by SPR2-A0-05).
+extended by SPR2-A0-05 and SPR2-A0-06).
 
-GET routes plus two POST groups (ADR-0003 §2, ADR-0005):
+GET routes plus two POST groups (ADR-0003 §2, ADR-0005, storage/README §11):
 
 * ``/api/v1/admission/evaluate`` — pure computation, no state.
 * ``/api/v1/notifications/{id}/ack`` and ``/resolve`` — R2-FOR-RUNTIME
@@ -11,13 +11,23 @@ GET routes plus two POST groups (ADR-0003 §2, ADR-0005):
   authentication to exist (ADR-0005 proposal). The machine-checked
   ``tests/controlplane/test_route_safety.py`` pins the exact route
   inventory INCLUDING this gating.
+* ``/api/v1/explorer/…`` (SPR2-A0-06, §7.6/§7.7 Storage Explorer): the
+  read-only search/locate/list/reconciliation surfaces are always live
+  against the integrated ``storage.inventory`` model; the ONE mutating
+  surface, ``POST /api/v1/explorer/scan-ingest`` — the interface for the
+  future Pi-gated walker's scan batches — is R2-FOR-RUNTIME and fails
+  CLOSED by default (503 ``ingest_disabled`` unless
+  ``OLYMPUS_INVENTORY_INGEST_ENABLED`` is exactly ``1``; the ADR-0005
+  gating pattern, checked BEFORE any store access).
 
 Data access (fail closed):
 
 * The SQLite registries are opened from env-configured paths —
   ``OLYMPUS_VOLUME_DB`` (volume registry), ``OLYMPUS_DEPENDENCY_DB``
-  (dependency registry) and ``OLYMPUS_NOTIFICATION_DB`` (notification
-  store, dedicated DB per monitoring/README.md §12).
+  (dependency registry), ``OLYMPUS_NOTIFICATION_DB`` (notification
+  store, dedicated DB per monitoring/README.md §12) and
+  ``OLYMPUS_INVENTORY_DB`` (file-to-drive inventory, dedicated
+  ``file-inventory-schema`` v1 DB per storage/README.md §11).
 * Missing configuration, missing/uninitialized/unreadable databases and
   foreign schemas produce structured 503-style errors — never stack traces.
 * The API only ever calls the packages' published methods. The
@@ -30,6 +40,13 @@ every caller is unauthenticated, so EVERY notification-bearing response
 serves the ``Audience.GENERAL`` rendering — sensitive parameters render as
 ``[redacted]`` and raw parameter values never leave the store.
 
+§7.6 identity rule: the explorer search NEVER infers physical location
+from a pathname alone — ``FileInventory.locate()`` verifies the
+registry-backed volume expectation (volume key + filesystem UUID) against
+the scan-time identity evidence before answering, and same-path/
+different-volume situations surface as explicit ``identity_mismatch``
+results, never as a guessed drive.
+
 No CORS middleware is installed (same-origin serving is a later task); no
 authentication exists yet (reconciliation Q1: deferred to the Phase 5 gateway
 task); no secrets are read or stored.
@@ -39,6 +56,7 @@ from __future__ import annotations
 
 import logging
 import os
+import posixpath
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -57,6 +75,16 @@ from storage.dependencies import (
     ValidationError as DependencyValidationError,
 )
 from storage.eject import EjectCoordinator
+from storage.inventory import (
+    FileInventory,
+    InventorySchemaError,
+    LocateKind,
+    ScanBatch,
+    ScanEntry,
+    UnknownFile,
+    ValidationError as InventoryValidationError,
+    VolumeExpectation,
+)
 from storage.registry import (
     IllegalTransition,
     RegistryError,
@@ -118,9 +146,14 @@ from controlplane.models import (
     EjectReasonModel,
     EjectScanReportModel,
     ErrorResponse,
+    ExplorerFileListResponse,
+    ExplorerReconciliationResponse,
+    ExplorerSearchResponse,
+    FileRecordModel,
     HealthResponse,
     IdentityCapabilitiesResponse,
     IdentityRolesResponse,
+    LocateResultModel,
     NOTIFICATION_STATES,
     NOTIFICATION_SEVERITIES,
     NotificationActionRequest,
@@ -128,9 +161,16 @@ from controlplane.models import (
     NotificationModel,
     NotificationMutationResponse,
     ReadingModel,
+    ReconciliationReportModel,
+    ReconciliationSummaryModel,
     ResourceSnapshotModel,
     RoleModel,
+    ScanBatchRequest,
+    ScanIngestResponse,
+    ScanVerdictModel,
+    VolumeClaimModel,
     VolumeDetailResponse,
+    VolumeInfoModel,
     VolumeListResponse,
     VolumeRecordModel,
     ClassifiedDependencyModel,
@@ -149,6 +189,8 @@ ENV_DEPENDENCY_DB = "OLYMPUS_DEPENDENCY_DB"
 ENV_NOTIFICATION_DB = "OLYMPUS_NOTIFICATION_DB"
 ENV_NOTIFICATION_MUTATIONS_ENABLED = "OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED"
 ENV_NOTIFICATION_ACTORS = "OLYMPUS_NOTIFICATION_ACTORS"
+ENV_INVENTORY_DB = "OLYMPUS_INVENTORY_DB"
+ENV_INVENTORY_INGEST_ENABLED = "OLYMPUS_INVENTORY_INGEST_ENABLED"
 
 #: The actor string recorded by read-only flows that accept one (none of the
 #: API's calls audit anything; kept for explicitness in the coordinator API).
@@ -189,6 +231,21 @@ MUTATIONS_DISABLED_NOTE = (
     "task). No notification state was changed."
 )
 
+#: R2-FOR-RUNTIME (ADR-0005 pattern; storage/README.md §11): the scan-ingest
+#: endpoint is the API's second mutating surface — the interface through which
+#: the future Pi-gated walker's scan batches enter the file inventory. It
+#: fails CLOSED: disabled unless the environment enables it EXPLICITLY, and
+#: the gate is checked BEFORE any store interaction, so a disabled deployment
+#: never even opens the inventory for an ingest. (The read-only explorer
+#: surfaces — search/list/reconciliation — are NOT gated by this; only the
+#: ingest is R2-for-runtime.)
+INGEST_DISABLED_NOTE = (
+    "Scan ingestion is disabled by default (R2-for-runtime, ADR-0005 gating "
+    "pattern): set OLYMPUS_INVENTORY_INGEST_ENABLED to exactly 1 to enable it "
+    "in this process. No scan batch was applied and the file inventory was "
+    "not touched."
+)
+
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
@@ -198,9 +255,10 @@ MUTATIONS_DISABLED_NOTE = (
 class ControlPlaneSettings:
     """Runtime configuration. Explicit arguments (tests) override the env.
 
-    ``notification_mutations_enabled`` is parsed FAIL-CLOSED: only the exact
-    string ``"1"`` enables the mutations (unset, ``"true"``, ``"yes"``,
-    ``"0"``, ``"1 "`` — anything else — keeps them disabled).
+    ``notification_mutations_enabled`` and ``inventory_ingest_enabled`` are
+    parsed FAIL-CLOSED: only the exact string ``"1"`` enables the respective
+    surface (unset, ``"true"``, ``"yes"``, ``"0"``, ``"1 "`` — anything
+    else — keeps it disabled).
     ``notification_actors`` is ``None`` (store default ``("admin",)``) or an
     explicit non-empty tuple parsed from ``OLYMPUS_NOTIFICATION_ACTORS``;
     an env value that parses to no actors stays ``()`` and is refused at
@@ -210,8 +268,10 @@ class ControlPlaneSettings:
     volume_db: Optional[str]
     dependency_db: Optional[str]
     notification_db: Optional[str]
+    inventory_db: Optional[str] = None
     notification_mutations_enabled: bool = False
     notification_actors: Optional[Tuple[str, ...]] = None
+    inventory_ingest_enabled: bool = False
 
     @classmethod
     def load(
@@ -221,10 +281,16 @@ class ControlPlaneSettings:
         notification_db: Optional[str] = None,
         notification_mutations_enabled: Optional[bool] = None,
         notification_actors: Optional[Tuple[str, ...]] = None,
+        inventory_db: Optional[str] = None,
+        inventory_ingest_enabled: Optional[bool] = None,
     ) -> "ControlPlaneSettings":
         if notification_mutations_enabled is None:
             notification_mutations_enabled = (
                 os.environ.get(ENV_NOTIFICATION_MUTATIONS_ENABLED) == "1"
+            )
+        if inventory_ingest_enabled is None:
+            inventory_ingest_enabled = (
+                os.environ.get(ENV_INVENTORY_INGEST_ENABLED) == "1"
             )
         parsed_actors = notification_actors
         if parsed_actors is None:
@@ -245,8 +311,12 @@ class ControlPlaneSettings:
                 if notification_db is not None
                 else os.environ.get(ENV_NOTIFICATION_DB)
             ),
+            inventory_db=(
+                inventory_db if inventory_db is not None else os.environ.get(ENV_INVENTORY_DB)
+            ),
             notification_mutations_enabled=notification_mutations_enabled,
             notification_actors=parsed_actors,
+            inventory_ingest_enabled=inventory_ingest_enabled,
         )
 
 
@@ -319,6 +389,7 @@ def _install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(SchemaError)
     @app.exception_handler(DependencySchemaError)
     @app.exception_handler(NotificationSchemaError)
+    @app.exception_handler(InventorySchemaError)
     async def handle_schema_error(request: Request, exc: Exception) -> JSONResponse:
         # Refused opens (foreign tables/shapes/versions, unreadable files):
         # the documented contract is a zero-write SchemaError refusal.
@@ -328,8 +399,13 @@ def _install_error_handlers(app: FastAPI) -> None:
     async def handle_unknown_volume(request: Request, exc: UnknownVolume) -> JSONResponse:
         return respond(404, "unknown_volume", str(exc))
 
+    @app.exception_handler(UnknownFile)
+    async def handle_unknown_file(request: Request, exc: UnknownFile) -> JSONResponse:
+        return respond(404, "unknown_file", str(exc))
+
     @app.exception_handler(VolumeValidationError)
     @app.exception_handler(DependencyValidationError)
+    @app.exception_handler(InventoryValidationError)
     async def handle_validation_error(request: Request, exc: Exception) -> JSONResponse:
         return respond(400, "validation_error", str(exc))
 
@@ -490,6 +566,32 @@ def _require_mutations_enabled(settings: ControlPlaneSettings) -> None:
         raise ApiError(503, "mutations_disabled", MUTATIONS_DISABLED_NOTE)
 
 
+def _open_file_inventory(settings: ControlPlaneSettings) -> FileInventory:
+    """Open the §7.6 file-to-drive inventory with the same fail-closed
+    posture as the other stores: never configured-implicitly, never
+    initialized by the API (dedicated ``file-inventory-schema`` v1 DB)."""
+    db_path = _open_sqlite_db("File inventory", settings.inventory_db, ENV_INVENTORY_DB)
+    try:
+        return FileInventory(str(db_path))
+    except sqlite3.Error as exc:
+        raise _fail_unavailable(
+            f"file inventory database cannot be opened: {exc}"
+        ) from exc
+    except InventorySchemaError as exc:  # pragma: no cover — also handled by the handler
+        raise ApiError(503, "schema_error", str(exc)) from exc
+
+
+def _require_ingest_enabled(settings: ControlPlaneSettings) -> None:
+    """R2-FOR-RUNTIME gate (storage/README.md §11): scan ingestion is
+    fail-closed by default.
+
+    Checked BEFORE any store interaction — a disabled deployment never even
+    opens the inventory for an ingest.
+    """
+    if not settings.inventory_ingest_enabled:
+        raise ApiError(503, "ingest_disabled", INGEST_DISABLED_NOTE)
+
+
 def _validated_actor(raw: object) -> str:
     """Validate the request-body actor (ADR-0005 actor model): required,
     non-empty after stripping; the stripped value is what the store sees
@@ -562,6 +664,95 @@ def notification_model(record) -> NotificationModel:
         ack_by=record.ack_by,
         ack_at=record.ack_at,
         message=record.render(Audience.GENERAL),
+    )
+
+
+def file_record_model(record) -> FileRecordModel:
+    """Mirror of ``storage.inventory.FileRecord.to_dict()`` (crosschecked)."""
+    return FileRecordModel(**record.to_dict())
+
+
+def volume_info_model(registry: StorageRegistry, volume_key: Optional[str]) -> Optional[VolumeInfoModel]:
+    """The §7.6 physical-drive display fields for ``volume_key`` (§11: names
+    live ONLY in the volume registry — the inventory stores no identity
+    state). ``None`` when the key is None OR unknown to the registry —
+    served honestly as ``null`` (C5), never fabricated."""
+    if volume_key is None:
+        return None
+    record = registry.find_by_key(volume_key)
+    if record is None:
+        return None
+    return VolumeInfoModel(
+        volume_key=record.volume_key,
+        friendly_name=record.friendly_name,
+        mount_point=record.mount_point,
+        fs_uuid=record.fs_uuid,
+        state=record.state,
+    )
+
+
+def locate_result_model(
+    result, registry: StorageRegistry
+) -> LocateResultModel:
+    """``LocateResult.to_dict()`` → API mirror + registry-resolved display
+    info (§7.6 display fields). The kind is served VERBATIM: only ``ok``
+    carries ``volume`` for the verified volume; every other kind is an
+    explicit, honest refusal — the expected key's info is attached (so the
+    UI can show what SHOULD have been there) but no drive is ever named as
+    the answer when identity did not verify."""
+    data = result.to_dict()
+    volume = None
+    if result.kind is LocateKind.OK and result.volume_key is not None:
+        volume = volume_info_model(registry, result.volume_key)
+    elif result.expected_volume_key is not None:
+        volume = volume_info_model(registry, result.expected_volume_key)
+    return LocateResultModel(
+        kind=data["kind"],
+        path=data["path"],
+        reason=data["reason"],
+        record=(
+            FileRecordModel(**data["record"]) if data["record"] is not None else None
+        ),
+        volume_key=data["volume_key"],
+        expected_volume_key=data["expected_volume_key"],
+        contenders=[VolumeClaimModel(**c) for c in data["contenders"]],
+        volume=volume,
+    )
+
+
+def reconciliation_report_model(report) -> ReconciliationReportModel:
+    """``ScanReconciliation.to_dict()`` → API mirror (full verdicts)."""
+    data = report.to_dict()
+    return ReconciliationReportModel(
+        volume_key=data["volume_key"],
+        counts=data["counts"],
+        scan_entry_count=data["scan_entry_count"],
+        inventory_row_count=data["inventory_row_count"],
+        hash_compared=data["hash_compared"],
+        hash_unverified=data["hash_unverified"],
+        verdicts=[ScanVerdictModel(**v) for v in data["verdicts"]],
+        drift=[ScanVerdictModel(**v) for v in data["drift"]],
+    )
+
+
+def scan_batch_from_request(body) -> ScanBatch:
+    """Validated request body → the model's ``ScanBatch`` (the ingest contract;
+    validation inside ScanBatch/ScanEntry is the fail-closed layer)."""
+    return ScanBatch(
+        volume_key=body.volume_key.strip(),
+        fs_uuid_seen_at_scan=body.fs_uuid_seen_at_scan.strip(),
+        scanned_at=body.scanned_at.strip(),
+        entries=tuple(
+            ScanEntry(
+                path=entry.path,
+                size_bytes=entry.size_bytes,
+                mtime=entry.mtime,
+                category=entry.category,
+                owner=entry.owner,
+                content_hash=entry.content_hash,
+            )
+            for entry in body.entries
+        ),
     )
 
 
@@ -679,19 +870,27 @@ def admission_decision_model(decision: Decision) -> AdmissionDecisionModel:
 # ---------------------------------------------------------------------------
 
 DESCRIPTION = (
-    "Olympus Mons control-plane HTTP API — ADR-0003 read surfaces plus the "
-    "SPR2-A0-05 notification surfaces (ADR-0005): GET routes, the pure-"
-    "computation admission POST, and the R2-for-runtime notification ack/"
-    "resolve mutations which fail CLOSED by default (503 mutations_disabled "
-    "unless OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED is exactly 1; deployment "
-    "enablement additionally requires authentication to exist). Every "
-    "notification-bearing response serves the Audience.GENERAL rendering — "
-    "raw sensitive parameters never leave the store. The route inventory is "
-    "machine-checked (tests/controlplane/test_route_safety.py). Consumes the "
-    "published module contracts: storage registry + dependencies + eject "
-    "preview, monitoring admission evaluation + notification store, identity "
-    "roles/capabilities, and the audit trails of the registries. Reconciles "
-    "admin-ui/api/CONTRACT.md — see controlplane/README.md."
+    "Olympus Mons control-plane HTTP API — ADR-0003 read surfaces, the "
+    "SPR2-A0-05 notification surfaces (ADR-0005), and the SPR2-A0-06 Storage "
+    "Explorer (§7.6/§7.7): GET routes, the pure-computation admission POST, "
+    "the R2-for-runtime notification ack/resolve mutations (fail CLOSED by "
+    "default — 503 mutations_disabled unless "
+    "OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED is exactly 1), and the explorer "
+    "file-to-drive inventory surface whose ONE mutating endpoint — "
+    "POST /explorer/scan-ingest, the Pi-gated walker's interface — is "
+    "R2-for-runtime and fails CLOSED by default (503 ingest_disabled unless "
+    "OLYMPUS_INVENTORY_INGEST_ENABLED is exactly 1; the search/locate/list/"
+    "reconciliation reads are always live). Locate never infers physical "
+    "location from a pathname alone: the registry-backed volume expectation "
+    "is verified (§7.6) and identity mismatches surface as explicit results, "
+    "never as a guessed drive. Every notification-bearing response serves "
+    "the Audience.GENERAL rendering — raw sensitive parameters never leave "
+    "the store. The route inventory is machine-checked "
+    "(tests/controlplane/test_route_safety.py). Consumes the published "
+    "module contracts: storage registry + dependencies + eject preview + "
+    "file inventory, monitoring admission evaluation + notification store, "
+    "identity roles/capabilities, and the audit trails of the registries. "
+    "Reconciles admin-ui/api/CONTRACT.md — see controlplane/README.md."
 )
 
 
@@ -701,15 +900,21 @@ def create_app(
     notification_db: Optional[str] = None,
     notification_mutations_enabled: Optional[bool] = None,
     notification_actors: Optional[Tuple[str, ...]] = None,
+    inventory_db: Optional[str] = None,
+    inventory_ingest_enabled: Optional[bool] = None,
 ) -> FastAPI:
     """Build the control-plane app.
 
-    ``volume_db``/``dependency_db``/``notification_db`` override the
-    environment for tests; production configures ``OLYMPUS_VOLUME_DB`` /
-    ``OLYMPUS_DEPENDENCY_DB`` / ``OLYMPUS_NOTIFICATION_DB``.
-    ``notification_mutations_enabled``/``notification_actors`` likewise
-    override ``OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED`` (only the exact
-    string ``1`` enables it) and ``OLYMPUS_NOTIFICATION_ACTORS``.
+    ``volume_db``/``dependency_db``/``notification_db``/``inventory_db``
+    override the environment for tests; production configures
+    ``OLYMPUS_VOLUME_DB`` / ``OLYMPUS_DEPENDENCY_DB`` /
+    ``OLYMPUS_NOTIFICATION_DB`` / ``OLYMPUS_INVENTORY_DB``.
+    ``notification_mutations_enabled``/``notification_actors``/
+    ``inventory_ingest_enabled`` likewise override
+    ``OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED`` (only the exact string ``1``
+    enables it), ``OLYMPUS_NOTIFICATION_ACTORS`` and
+    ``OLYMPUS_INVENTORY_INGEST_ENABLED`` (only the exact string ``1``
+    enables scan ingestion).
     """
     settings = ControlPlaneSettings.load(
         volume_db=volume_db,
@@ -717,6 +922,8 @@ def create_app(
         notification_db=notification_db,
         notification_mutations_enabled=notification_mutations_enabled,
         notification_actors=notification_actors,
+        inventory_db=inventory_db,
+        inventory_ingest_enabled=inventory_ingest_enabled,
     )
     app = FastAPI(
         title="Olympus Mons Control Plane API",
@@ -746,6 +953,11 @@ def create_app(
         # on the notification endpoints themselves (fail closed).
         if settings.notification_db is not None:
             checks_to_run.append(("notification_store", _open_notification_store))
+        # The §7.6 file inventory is a FOURTH dependency (SPR2-A0-06) —
+        # checked only when it is configured; the explorer endpoints surface
+        # 503 `unavailable` when it is not (fail closed).
+        if settings.inventory_db is not None:
+            checks_to_run.append(("file_inventory", _open_file_inventory))
         for name, opener in checks_to_run:
             try:
                 opener(settings)
@@ -764,7 +976,13 @@ def create_app(
             service=SERVICE_NAME,
             api_version=API_VERSION,
             status="ok",
-            read_only=not settings.notification_mutations_enabled,
+            # The service is read-only only when BOTH R2-for-runtime gates
+            # (notification mutations AND scan-ingest) are off — the honest
+            # posture statement (SPR2-A0-06).
+            read_only=not (
+                settings.notification_mutations_enabled
+                or settings.inventory_ingest_enabled
+            ),
             checks=checks,
             time=_now_iso(),
         )
@@ -1104,6 +1322,224 @@ def create_app(
             generated_at=_now_iso(),
             action="resolve",
             notification=notification_model(record),
+        )
+
+    # ------------------------------------------------------------- explorer
+    # SPR2-A0-06 (ARCHITECTURE §7.6/§7.7; storage/README.md §11): the Storage
+    # Explorer surface over the integrated `storage.inventory` model. The
+    # reads are always live and read-only; `locate()` answers the
+    # file-to-drive question ONLY after the registry-backed identity
+    # expectation verifies (§7.6 — never infer location from a pathname
+    # alone). The ONE mutation — scan-ingest — is R2-FOR-RUNTIME, the
+    # Pi-gated walker's interface, fail-closed by default (ADR-0005 gating
+    # pattern, checked BEFORE any store access).
+
+    @app.get(
+        API_PREFIX + "/explorer/search",
+        response_model=ExplorerSearchResponse,
+        tags=["explorer"],
+    )
+    def explorer_search(path: str = Query(description="absolute POSIX file path")) -> ExplorerSearchResponse:
+        """The §7.6 file-to-drive answer: which physical drive holds `path`?
+
+        The API resolves the expected volume identity FROM THE VOLUME
+        REGISTRY (mount point → registered volume → expected fs UUID) and
+        hands it to ``FileInventory.locate`` — identity verification is the
+        model's job. Verdicts are served verbatim and honestly:
+        ``ok`` names the verified volume (+ registry display fields);
+        ``not_found`` / ``identity_mismatch`` (incl. the DEVELOPMENT_PLAN §8
+        same-path/different-volume case, with every contender) /
+        ``identity_unknown`` never name a drive as the answer.
+
+        Resolution rules (fail closed, structured envelopes): an empty/
+        blank path → 400; a path with no registered mount point → 404
+        ``unknown_volume``; an unconfigured/missing/foreign inventory or
+        volume registry → 503.
+        """
+        if not path or not path.strip():
+            raise ApiError(
+                400,
+                "validation_error",
+                "path query parameter is required (absolute POSIX path)",
+            )
+        volume_registry = _open_volume_registry(settings)
+        inventory = _open_file_inventory(settings)
+        # §7.6 boundary: the expectation comes from the REGISTRY. The
+        # registry's own mount-point normalization applies, so a query path
+        # under a registered mount point resolves to that volume (a file
+        # lives inside a volume's tree); its fs UUID is the identity the
+        # registry expects to see at that mount point.
+        normalized = path.strip()
+        if not normalized.startswith("/"):
+            raise ApiError(
+                400,
+                "validation_error",
+                f"path must be an absolute POSIX path: {path!r}",
+            )
+        mount_candidates = [normalized]
+        while True:
+            parent = posixpath.dirname(mount_candidates[-1])
+            # Stop BEFORE "/": mount points are never the root filesystem
+            # (the registry refuses "/" as not registrable), so a path whose
+            # ancestors reach "/" without hitting a registered mount is
+            # simply outside the managed set (→ 404 below), never a
+            # registry-validation error.
+            if parent == "/" or parent == mount_candidates[-1]:
+                break
+            mount_candidates.append(parent)
+        expected_volume = None
+        for candidate in mount_candidates:
+            record = volume_registry.find_by_mount(candidate)
+            if record is not None:
+                expected_volume = record
+                break
+        if expected_volume is None:
+            raise ApiError(
+                404,
+                "unknown_volume",
+                f"no registered volume expects a mount point at or above "
+                f"{normalized!r} — the §7.6 expectation cannot be resolved "
+                "from the registry",
+            )
+        expectation = VolumeExpectation(
+            volume_key=expected_volume.volume_key,
+            fs_uuid=expected_volume.fs_uuid,
+        )
+        result = inventory.locate(normalized, expectation)
+        return ExplorerSearchResponse(
+            generated_at=_now_iso(),
+            query_path=normalized,
+            result=locate_result_model(result, volume_registry),
+        )
+
+    @app.get(
+        API_PREFIX + "/explorer/volume/{volume_key}/files",
+        response_model=ExplorerFileListResponse,
+        tags=["explorer"],
+    )
+    def explorer_volume_files(volume_key: str) -> ExplorerFileListResponse:
+        """The §7.7 per-volume file view: every inventory row recorded for
+        one volume (sorted by path), plus the registry-resolved display
+        fields. Read-only; an unknown volume key is NOT an error here — the
+        volume is served with ``volume: null`` and an empty list (the
+        inventory may legitimately hold rows for a key the registry no
+        longer lists, and §7.6 forbids guessing identity either way)."""
+        volume_registry = _open_volume_registry(settings)
+        inventory = _open_file_inventory(settings)
+        records = inventory.list_by_volume(volume_key)
+        return ExplorerFileListResponse(
+            generated_at=_now_iso(),
+            volume=volume_info_model(volume_registry, volume_key),
+            files=[file_record_model(record) for record in records],
+            count=len(records),
+        )
+
+    @app.get(
+        API_PREFIX + "/explorer/reconciliation",
+        response_model=ExplorerReconciliationResponse,
+        tags=["explorer"],
+    )
+    def explorer_reconciliation() -> ExplorerReconciliationResponse:
+        """The §7.7 latest reconciliation summary: counts + drift of the most
+        recent applied scan, read from the inventory's own persisted
+        ``inventory_scan_applied`` audit events (storage/README.md §11
+        contract: persist the report, or read the last audit event).
+        ``report: null`` when no scan has ever been applied (honest
+        unknown). Read-only."""
+        inventory = _open_file_inventory(settings)
+        events = inventory.events(category="inventory", limit=MAX_AUDIT_LIMIT)
+        latest = next(
+            (event for event in events if event["event"] == "inventory_scan_applied"),
+            None,
+        )
+        if latest is None:
+            return ExplorerReconciliationResponse(
+                generated_at=_now_iso(),
+                report=None,
+                source=None,
+            )
+        details = latest["details"]
+        drift = details.get("drift", [])
+        if not isinstance(drift, list):  # corrupted details — fail loudly
+            raise ApiError(
+                500,
+                "internal",
+                "file inventory audit event carries a malformed drift list",
+            )
+        drift_total = int(details.get("drift_total", len(drift)))
+        return ExplorerReconciliationResponse(
+            generated_at=_now_iso(),
+            report=ReconciliationSummaryModel(
+                volume_key=details.get("volume_key", latest["volume_key"] or ""),
+                occurred_at=latest["occurred_at"],
+                scanned_at=str(details.get("scanned_at", "")),
+                counts=dict(details.get("counts", {})),
+                scan_entry_count=int(details.get("scan_entry_count", 0)),
+                inventory_row_count=int(details.get("inventory_row_count", 0)),
+                hash_compared=int(details.get("hash_compared", 0)),
+                hash_unverified=int(details.get("hash_unverified", 0)),
+                drift=[ScanVerdictModel(**item) for item in drift],
+                drift_truncated=bool(details.get("drift_truncated", False)),
+                drift_total=drift_total,
+                note=str(details.get("note", "")),
+            ),
+            source="inventory_scan_applied audit event",
+        )
+
+    @app.post(
+        API_PREFIX + "/explorer/scan-ingest",
+        response_model=ScanIngestResponse,
+        tags=["explorer"],
+    )
+    def explorer_scan_ingest(body: ScanBatchRequest) -> ScanIngestResponse:
+        """Ingest one scan batch (the Pi-gated walker's interface) —
+        R2-FOR-RUNTIME, fail-closed by default (ADR-0005 gating pattern).
+
+        503 ``ingest_disabled`` unless ``OLYMPUS_INVENTORY_INGEST_ENABLED``
+        is exactly ``1`` — checked BEFORE any inventory access, so a
+        disabled deployment never touches the store. The batch is consumed
+        as DATA (validated against the model's ``ScanBatch``/``ScanEntry``
+        upsert contract: duplicate paths, invalid paths, missing identity
+        evidence are refused 400). The inventory classifies + applies inside
+        one transaction: new → insert, changed → update, unchanged →
+        refresh ``last_verified``, missing → row left in place (a scan never
+        deletes). Returns the reconciliation report the model computed.
+        """
+        _require_ingest_enabled(settings)  # R2 gate BEFORE any store access
+        # Post-gate validation (ADR-0005 layering, mirroring the notification
+        # actor model): required fields are validated AFTER the gate so a
+        # disabled deployment answers the uniform 503 regardless of body.
+        actor = _validated_actor(body.actor)
+        if not body.volume_key or not body.volume_key.strip():
+            raise ApiError(
+                400, "validation_error", "volume_key must be a non-empty string"
+            )
+        if not body.fs_uuid_seen_at_scan or not body.fs_uuid_seen_at_scan.strip():
+            raise ApiError(
+                400,
+                "validation_error",
+                "fs_uuid_seen_at_scan is required: a scan that could not "
+                "observe the filesystem UUID carries no identity evidence "
+                "(storage/README.md §11)",
+            )
+        if not body.scanned_at or not body.scanned_at.strip():
+            raise ApiError(400, "validation_error", "scanned_at is required")
+        inventory = _open_file_inventory(settings)
+        try:
+            batch = scan_batch_from_request(body)
+            reconciliation = inventory.apply_scan(
+                batch, actor=actor, note=body.note
+            )
+        except InventoryValidationError as exc:
+            # Batch-contract refusals (duplicate paths, bad path shapes,
+            # identity-evidence changes vs stored rows) — the model's
+            # fail-closed validation, mapped to the documented 400.
+            raise ApiError(400, "validation_error", str(exc)) from exc
+        return ScanIngestResponse(
+            generated_at=_now_iso(),
+            volume_key=batch.volume_key,
+            scanned_at=batch.scanned_at,
+            reconciliation=reconciliation_report_model(reconciliation),
         )
 
     return app

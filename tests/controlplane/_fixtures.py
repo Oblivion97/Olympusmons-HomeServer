@@ -3,7 +3,7 @@
 Fixture DBs only (gitignored ``tmp/``; ``*.sqlite3`` never committed) — no
 real devices, no secrets. Seeding uses ONLY the published packages' public
 write APIs (the same one an operator would use), so the API under test reads
-realistic registry/store state.
+realistic registry/store/inventory state.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -30,6 +30,7 @@ from monitoring import (
 from storage.dependencies import DependencyRecord, DependencyRegistry
 from storage.discovery import DiscoveredVolume
 from storage.identity import VolumeIdentity
+from storage.inventory import FileInventory, ScanBatch, ScanEntry
 from storage.registry import StorageRegistry
 
 ENV_VOLUME_DB = "OLYMPUS_VOLUME_DB"
@@ -37,6 +38,8 @@ ENV_DEPENDENCY_DB = "OLYMPUS_DEPENDENCY_DB"
 ENV_NOTIFICATION_DB = "OLYMPUS_NOTIFICATION_DB"
 ENV_NOTIFICATION_MUTATIONS_ENABLED = "OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED"
 ENV_NOTIFICATION_ACTORS = "OLYMPUS_NOTIFICATION_ACTORS"
+ENV_INVENTORY_DB = "OLYMPUS_INVENTORY_DB"
+ENV_INVENTORY_INGEST_ENABLED = "OLYMPUS_INVENTORY_INGEST_ENABLED"
 
 WORKSPACE_TMP = Path(__file__).resolve().parents[2] / "tmp" / "spr2-a0-01-tests"
 
@@ -102,11 +105,12 @@ def discovered(
 
 @dataclass
 class World:
-    """One seeded fixture world: both registries + the app under test.
+    """One seeded fixture world: the registries + the app under test.
 
     ``store``/``notification_db`` exist only when the world was built with
-    ``with_notifications=True``; the fixture store instance shares the same
-    DB path AND the same authorized-actors tuple as the app's own store.
+    ``with_notifications=True``; ``inventory``/``inventory_db`` only with
+    ``with_inventory=True``. The fixture inventory instance shares the same
+    DB path the app's own opener uses.
     """
 
     volume_db: Path
@@ -120,12 +124,16 @@ class World:
     notification_db: Optional[Path] = None
     store: Optional[NotificationStore] = None
     notification_actors: Tuple[str, ...] = ("admin", "oncall")
+    inventory_db: Optional[Path] = None
+    inventory: Optional[FileInventory] = None
 
     def close(self) -> None:
         cleanup_db_files(self.volume_db)
         cleanup_db_files(self.dependency_db)
         if self.notification_db is not None:
             cleanup_db_files(self.notification_db)
+        if self.inventory_db is not None:
+            cleanup_db_files(self.inventory_db)
 
 
 def seed_volume_registry(db_path: Path) -> tuple:
@@ -342,6 +350,113 @@ def seed_notification_store(
     return store
 
 
+def seed_file_inventory(
+    db_path: Path,
+    keys: Dict[str, str],
+) -> FileInventory:
+    """Create the §7.6 file inventory with scan batches ingested through the
+    model's PUBLIC ``apply_scan`` API (the same one the API's ingest endpoint
+    calls), so the explorer reads realistic inventory state:
+
+    * volume A (registered, ``/srv/media``): 3 media files + 1 backup file —
+      identity evidence fs_uuid ``aaaa-1111-aaaa`` (matches the registry).
+    * volume D (unavailable, ``/srv/archive``): 1 backup file — same-path/
+      different-volume probe material (its ``/srv/backup/…`` path never
+      collides, but a fresh scan under A's identity evidence would refuse).
+    * volume E (eject_pending, ``/srv/export``): 1 system file.
+    * volume F (eject_clean, ``/srv/scratch``): 1 media file.
+
+    A second ``apply_scan`` for volume A re-verifies one file (unchanged)
+    and adds one new file, so a persisted reconciliation audit event with
+    mixed counts exists for the reconciliation endpoint.
+    """
+    inventory = FileInventory(str(db_path))
+    actor = "fixture-walker"
+    stamp = "2026-12-20T12:00:00+00:00"
+
+    inventory.apply_scan(
+        ScanBatch(
+            volume_key=keys["registered"],
+            fs_uuid_seen_at_scan="aaaa-1111-aaaa",
+            scanned_at=stamp,
+            entries=(
+                ScanEntry(path="/srv/media/movies/movie-a.mkv", size_bytes=4_000_000_000,
+                          mtime=stamp, category="media", owner="media-library"),
+                ScanEntry(path="/srv/media/movies/movie-b.mkv", size_bytes=2_500_000_000,
+                          mtime=stamp, category="media", owner="media-library",
+                          content_hash="sha256:" + "ab" * 32),
+                ScanEntry(path="/srv/media/inbox/notes.txt", size_bytes=1200,
+                          mtime=stamp, category="media", owner="downloader"),
+                ScanEntry(path="/srv/media/backup/family-photos.zip", size_bytes=800_000_000,
+                          mtime=stamp, category="backup", owner="backup-job"),
+            ),
+        ),
+        actor=actor,
+    )
+    inventory.apply_scan(
+        ScanBatch(
+            volume_key=keys["unavailable"],
+            fs_uuid_seen_at_scan="dddd-1111-dddd",
+            scanned_at=stamp,
+            entries=(
+                ScanEntry(path="/srv/archive/backup/archive-2025.tar", size_bytes=10_000_000_000,
+                          mtime=stamp, category="backup", owner="backup-job"),
+            ),
+        ),
+        actor=actor,
+    )
+    inventory.apply_scan(
+        ScanBatch(
+            volume_key=keys["eject_pending"],
+            fs_uuid_seen_at_scan="eeee-1111-eeee",
+            scanned_at=stamp,
+            entries=(
+                ScanEntry(path="/srv/export/index.db", size_bytes=50_000,
+                          mtime=stamp, category="system", owner="export-service"),
+            ),
+        ),
+        actor=actor,
+    )
+    inventory.apply_scan(
+        ScanBatch(
+            volume_key=keys["eject_clean"],
+            fs_uuid_seen_at_scan="ffff-1111-ffff",
+            scanned_at=stamp,
+            entries=(
+                ScanEntry(path="/srv/scratch/scratch-file.bin", size_bytes=1,
+                          mtime=stamp, category="media", owner="scratch"),
+            ),
+        ),
+        actor=actor,
+    )
+    # Second scan over volume A: one file re-verified (unchanged), one new
+    # file → the persisted reconciliation counts are non-trivial.
+    inventory.apply_scan(
+        ScanBatch(
+            volume_key=keys["registered"],
+            fs_uuid_seen_at_scan="aaaa-1111-aaaa",
+            scanned_at="2026-12-20T13:00:00+00:00",
+            entries=(
+                ScanEntry(path="/srv/media/movies/movie-a.mkv", size_bytes=4_000_000_000,
+                          mtime=stamp, category="media", owner="media-library"),
+                ScanEntry(path="/srv/media/movies/movie-b.mkv", size_bytes=2_500_000_000,
+                          mtime=stamp, category="media", owner="media-library",
+                          content_hash="sha256:" + "ab" * 32),
+                ScanEntry(path="/srv/media/inbox/notes.txt", size_bytes=1200,
+                          mtime=stamp, category="media", owner="downloader"),
+                ScanEntry(path="/srv/media/backup/family-photos.zip", size_bytes=800_000_000,
+                          mtime=stamp, category="backup", owner="backup-job"),
+                ScanEntry(path="/srv/media/movies/movie-c.mkv", size_bytes=3_000_000_000,
+                          mtime="2026-12-20T12:30:00+00:00", category="media",
+                          owner="media-library"),
+            ),
+        ),
+        actor=actor,
+        note="fixture second scan",
+    )
+    return inventory
+
+
 def build_world(
     volume_db: Optional[Path] = None,
     dependency_db: Path | None = None,
@@ -349,13 +464,19 @@ def build_world(
     notification_db: Path | None = None,
     notification_mutations_enabled: Optional[bool] = None,
     notification_actors: Tuple[str, ...] = ("admin", "oncall"),
+    with_inventory: bool = False,
+    inventory_db: Path | None = None,
+    inventory_ingest_enabled: Optional[bool] = None,
 ) -> World:
-    """Seed both fixture registries and build the app + TestClient.
+    """Seed the fixture registries and build the app + TestClient.
 
     ``with_notifications=True`` adds a notification-store fixture: the store
     is created with ``notification_actors`` (the app receives the SAME tuple
     so seeding and the app's authorization view agree) and six seeded
     records (see :func:`seed_notification_store`).
+    ``with_inventory=True`` adds the §7.6 file-inventory fixture (dedicated
+    DB; seeded via the model's public ``apply_scan`` — see
+    :func:`seed_file_inventory`).
     """
     volume_db = volume_db or make_db_path("volume")
     dependency_db = dependency_db or make_db_path("dependency")
@@ -365,6 +486,10 @@ def build_world(
     if with_notifications:
         notification_db = notification_db or make_db_path("notifications")
         store = seed_notification_store(notification_db, actors=notification_actors)
+    inventory: Optional[FileInventory] = None
+    if with_inventory:
+        inventory_db = inventory_db or make_db_path("inventory")
+        inventory = seed_file_inventory(inventory_db, keys)
     from controlplane.app import create_app
 
     app = create_app(
@@ -373,6 +498,8 @@ def build_world(
         notification_db=str(notification_db) if notification_db is not None else None,
         notification_mutations_enabled=notification_mutations_enabled,
         notification_actors=notification_actors if with_notifications else None,
+        inventory_db=str(inventory_db) if inventory_db is not None else None,
+        inventory_ingest_enabled=inventory_ingest_enabled,
     )
     client = TestClient(app)
     return World(
@@ -387,6 +514,8 @@ def build_world(
         notification_db=notification_db,
         store=store,
         notification_actors=notification_actors,
+        inventory_db=inventory_db,
+        inventory=inventory,
     )
 
 
@@ -397,3 +526,5 @@ def clear_env() -> None:
     os.environ.pop(ENV_NOTIFICATION_DB, None)
     os.environ.pop(ENV_NOTIFICATION_MUTATIONS_ENABLED, None)
     os.environ.pop(ENV_NOTIFICATION_ACTORS, None)
+    os.environ.pop(ENV_INVENTORY_DB, None)
+    os.environ.pop(ENV_INVENTORY_INGEST_ENABLED, None)

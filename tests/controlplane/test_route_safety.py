@@ -1,5 +1,5 @@
-"""Route-safety test (SPR2-A0-01, extended by SPR2-A0-05): the EXACT allowed
-route inventory.
+"""Route-safety test (SPR2-A0-01, extended by SPR2-A0-05 and SPR2-A0-06): the
+EXACT allowed route inventory.
 
 Risk R1 machine check per the briefs and ADR-0003 §2/ADR-0005: the registered
 routes must equal exactly the inventory below — any new route must update
@@ -11,6 +11,11 @@ SPR2-A0-05 addition: the two notification-mutation POST routes are the API's
 first R2-FOR-RUNTIME surface (ADR-0005). They are fail-closed by default —
 this test ALSO asserts the gating behavior (503 ``mutations_disabled`` and
 zero state change with the default configuration).
+
+SPR2-A0-06 addition: the four Storage Explorer routes (§7.6/§7.7). The three
+reads are always live; the ONE mutation — ``POST /explorer/scan-ingest``
+(the Pi-gated walker's interface) — is R2-FOR-RUNTIME and fail-closed by
+default (503 ``ingest_disabled``), asserted in the same gating style.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from controlplane.app import create_app
 
 from _fixtures import (
     ENV_DEPENDENCY_DB,
+    ENV_INVENTORY_INGEST_ENABLED,
     ENV_NOTIFICATION_MUTATIONS_ENABLED,
     ENV_VOLUME_DB,
     build_world,
@@ -32,11 +38,12 @@ from _fixtures import (
 )
 
 #: The complete allowed route inventory (method, path). GETs, the pure-
-#: computation admission POST, and the two R2-for-runtime notification
-#: mutation POSTs (fail-closed by default — see the gating tests below).
-#: ``GET /openapi.json`` is the ADR-0003 deliverable (machine-readable schema
-#: for the UI client); interactive docs routes are deliberately disabled to
-#: keep the surface minimal.
+#: computation admission POST, the two R2-for-runtime notification mutation
+#: POSTs, and the SPR2-A0-06 explorer surface (three reads + the one R2-
+#: for-runtime ingest POST, fail-closed by default — see the gating tests
+#: below). ``GET /openapi.json`` is the ADR-0003 deliverable (machine-
+#: readable schema for the UI client); interactive docs routes are
+#: deliberately disabled to keep the surface minimal.
 ALLOWED_INVENTORY = {
     ("GET", "/openapi.json"),
     ("GET", "/api/v1/health"),
@@ -52,6 +59,11 @@ ALLOWED_INVENTORY = {
     ("GET", "/api/v1/notifications"),
     ("POST", "/api/v1/notifications/{notification_id}/ack"),
     ("POST", "/api/v1/notifications/{notification_id}/resolve"),
+    # SPR2-A0-06 (§7.6/§7.7): reads always live; ingest R2-for-runtime, OFF.
+    ("GET", "/api/v1/explorer/search"),
+    ("GET", "/api/v1/explorer/volume/{volume_key}/files"),
+    ("GET", "/api/v1/explorer/reconciliation"),
+    ("POST", "/api/v1/explorer/scan-ingest"),
 }
 
 MUTATING_METHODS = {"PUT", "PATCH", "DELETE"}
@@ -89,7 +101,7 @@ class RouteSafetyTests(unittest.TestCase):
                 method, MUTATING_METHODS, f"mutating method {method} on {path}"
             )
 
-    def test_post_routes_are_exactly_the_pinned_three(self):
+    def test_post_routes_are_exactly_the_pinned_four(self):
         posts = {path for method, path in self._inventory() if method == "POST"}
         self.assertEqual(
             posts,
@@ -97,6 +109,7 @@ class RouteSafetyTests(unittest.TestCase):
                 "/api/v1/admission/evaluate",  # pure computation, no state
                 "/api/v1/notifications/{notification_id}/ack",  # R2, gated
                 "/api/v1/notifications/{notification_id}/resolve",  # R2, gated
+                "/api/v1/explorer/scan-ingest",  # R2 (SPR2-A0-06), gated
             },
         )
 
@@ -222,6 +235,92 @@ class NotificationMutationGatingTests(unittest.TestCase):
                     )
                 finally:
                     os_module.environ.pop(ENV_NOTIFICATION_MUTATIONS_ENABLED, None)
+
+class IngestGateRouteSafetyTests(unittest.TestCase):
+    """SPR2-A0-06: the scan-ingest gating is part of the route-safety
+    contract (ADR-0005 pattern). With the default configuration the ingest
+    route returns 503 ``ingest_disabled`` and NOTHING changes in the
+    inventory (fail closed); the three explorer reads are NOT gated.
+    """
+
+    def setUp(self):
+        clear_env()
+        self.world = build_world(with_inventory=True)  # flag unset → OFF
+        self.addCleanup(self.world.close)
+
+    def _inventory_state(self):
+        return (
+            len(self.world.inventory.list_by_volume(self.world.keys["registered"])),
+            [event["id"] for event in self.world.inventory.events(limit=1000)],
+        )
+
+    def test_ingest_is_disabled_by_default_with_unchanged_inventory(self):
+        before = self._inventory_state()
+        response = self.world.client.post(
+            "/api/v1/explorer/scan-ingest",
+            json={
+                "volume_key": self.world.keys["registered"],
+                "fs_uuid_seen_at_scan": "aaaa-1111-aaaa",
+                "scanned_at": "2026-12-20T12:00:00+00:00",
+                "actor": "admin",
+                "entries": [],
+            },
+        )
+        self.assertEqual(response.status_code, 503)
+        body = response.json()
+        self.assertEqual(body["error"]["code"], "ingest_disabled")
+        self.assertIn("No scan batch was applied", body["error"]["message"])
+        self.assertEqual(self._inventory_state(), before, "inventory must be untouched")
+
+    def test_env_flag_variants_other_than_exact_one_stay_disabled(self):
+        # Fail-closed parsing: ONLY the exact string "1" enables ingestion.
+        import os as os_module
+
+        from fastapi.testclient import TestClient as TC
+
+        from controlplane.app import create_app as ca
+
+        for raw in ("true", "TRUE", "yes", "on", "0", "1 ", " 1", "enabled", ""):
+            with self.subTest(value=raw):
+                os.environ[ENV_INVENTORY_INGEST_ENABLED] = raw
+                try:
+                    client = TC(ca(
+                        volume_db=str(self.world.volume_db),
+                        dependency_db=str(self.world.dependency_db),
+                        inventory_db=str(self.world.inventory_db),
+                    ))
+                    response = client.post(
+                        "/api/v1/explorer/scan-ingest",
+                        json={
+                            "volume_key": "fs:x",
+                            "fs_uuid_seen_at_scan": "aaaa-bbbb",
+                            "scanned_at": "2026-12-20T12:00:00+00:00",
+                            "actor": "admin",
+                            "entries": [],
+                        },
+                    )
+                    self.assertEqual(response.status_code, 503, repr(raw))
+                    self.assertEqual(
+                        response.json()["error"]["code"], "ingest_disabled", repr(raw)
+                    )
+                finally:
+                    os.environ.pop(ENV_INVENTORY_INGEST_ENABLED, None)
+
+    def test_explorer_reads_are_not_gated(self):
+        # The read-only explorer surfaces are always live (their own
+        # fail-closed DB posture is pinned in test_explorer_fail_closed.py):
+        # against healthy fixture DBs they answer 200 with the gate OFF.
+        search = self.world.client.get(
+            "/api/v1/explorer/search",
+            params={"path": "/srv/media/movies/movie-a.mkv"},
+        )
+        self.assertEqual(search.status_code, 200)
+        files = self.world.client.get(
+            f"/api/v1/explorer/volume/{self.world.keys['registered']}/files"
+        )
+        self.assertEqual(files.status_code, 200)
+        recon = self.world.client.get("/api/v1/explorer/reconciliation")
+        self.assertEqual(recon.status_code, 200)
 
 
 class HeadImpliedByGetTests(unittest.TestCase):

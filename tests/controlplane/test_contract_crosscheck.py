@@ -43,6 +43,15 @@ from identity.model import (
 
 from storage.allocation import AllocationSummary
 from storage.dependencies import DEPENDENCY_CATEGORIES, DEPENDENCY_STATUSES, DependencyRecord
+from storage.inventory import (
+    FILE_CATEGORIES,
+    FileRecord,
+    LocateKind,
+    ScanEntry,
+    ScanVerdictKind,
+    VolumeClaim,
+    VolumeExpectation,
+)
 from storage.registry import TRANSITIONS, VOLUME_STATES, VolumeRecord
 from storage.thresholds import ThresholdBehaviors, ThresholdLevel, UsageSnapshot, evaluate_thresholds
 
@@ -491,6 +500,120 @@ class NotificationContractCrosscheck(unittest.TestCase):
         # The API constructs the store with the package defaults documented
         # in monitoring/README.md §12 (schema v1, default authorized actor).
         self.assertEqual(NotificationStore.SCHEMA_VERSION, 1)
+
+
+class InventoryContractCrosscheck(unittest.TestCase):
+    """SPR2-A0-06: the explorer surface vs the live storage.inventory
+    contract (storage/README.md §11 — FileInventory/LocateResult)."""
+
+    def test_file_categories_mirror_the_model(self):
+        self.assertEqual(models.FILE_CATEGORIES, tuple(FILE_CATEGORIES))
+        self.assertEqual(len(models.FILE_CATEGORIES), 3)
+
+    def test_locate_kinds_mirror_the_model_enum(self):
+        self.assertEqual(
+            models.LOCATE_KINDS, tuple(kind.value for kind in LocateKind)
+        )
+        self.assertEqual(len(LocateKind), 4)
+
+    def test_scan_verdict_kinds_mirror_the_model_enum(self):
+        self.assertEqual(
+            models.SCAN_VERDICT_KINDS,
+            tuple(kind.value for kind in ScanVerdictKind),
+        )
+        self.assertEqual(len(ScanVerdictKind), 4)
+
+    def test_file_record_model_fields_mirror_to_dict(self):
+        record = FileRecord(
+            volume_key="fs:crosscheck",
+            fs_uuid_seen_at_scan="aaaa-bbbb",
+            path="/srv/media/crosscheck.mkv",
+            size_bytes=1,
+            mtime="2026-12-20T00:00:00+00:00",
+            category="media",
+            owner="crosscheck",
+            last_verified="2026-12-20T00:00:00+00:00",
+        )
+        self.assertEqual(
+            list(models.FileRecordModel.model_fields),
+            list(record.to_dict().keys()),
+        )
+
+    def test_locate_result_model_fields_mirror_to_dict(self):
+        # LocateResult is produced by the inventory; a not_found result (no
+        # DB access needed) carries the full public shape.
+        from storage.inventory import LocateKind, LocateResult
+
+        result = LocateResult(
+            kind=LocateKind.NOT_FOUND,
+            path="/srv/media/missing.mkv",
+            reason="no_inventory_row_for_path",
+        )
+        self.assertEqual(
+            list(models.LocateResultModel.model_fields),
+            list(result.to_dict().keys()) + ["volume"],
+            "the API adds exactly the registry-resolved `volume` enrichment",
+        )
+
+    def test_volume_expectation_contenders_shapes(self):
+        expectation = VolumeExpectation(volume_key="fs:x", fs_uuid="aaaa-bbbb")
+        self.assertEqual(expectation.to_dict(), {"volume_key": "fs:x", "fs_uuid": "aaaa-bbbb"})
+        claim = VolumeClaim(volume_key="fs:x", fs_uuid_seen_at_scan="aaaa-bbbb")
+        self.assertEqual(
+            list(models.VolumeClaimModel.model_fields),
+            list(claim.to_dict().keys()),
+        )
+
+    def test_scan_entry_model_fields_mirror_the_dataclass(self):
+        entry = ScanEntry(
+            path="/srv/media/x.mkv",
+            size_bytes=1,
+            mtime="2026-12-20T00:00:00+00:00",
+            category="media",
+            owner="x",
+        )
+        self.assertEqual(
+            list(models.ScanEntryModel.model_fields),
+            list(entry.to_dict().keys()),
+        )
+
+    def test_served_locate_result_matches_the_package_to_dict(self):
+        # The API mirrors LocateResult.to_dict() plus the registry-resolved
+        # `volume` display info; against the fixture world the served shape
+        # must equal the model's own serialization.
+        clear_env()
+        world = build_world(with_inventory=True)
+        self.addCleanup(world.close)
+        from storage.inventory import VolumeExpectation
+
+        record = world.registry.find_by_key(world.keys["registered"])
+        expectation = VolumeExpectation(
+            volume_key=record.volume_key, fs_uuid=record.fs_uuid
+        )
+        expected = world.inventory.locate(
+            "/srv/media/movies/movie-a.mkv", expectation
+        )
+        payload = world.client.get(
+            "/api/v1/explorer/search",
+            params={"path": "/srv/media/movies/movie-a.mkv"},
+        ).json()["result"]
+        # Every LocateResult.to_dict() key is served; `volume` is the
+        # API-only registry enrichment.
+        served_locate_keys = {
+            k for k in payload if k != "volume"
+        }
+        self.assertEqual(served_locate_keys, set(expected.to_dict().keys()))
+        self.assertEqual(payload["record"], expected.record.to_dict())
+        self.assertEqual(
+            payload["contenders"],
+            [claim.to_dict() for claim in expected.contenders],
+        )
+        self.assertEqual(payload["kind"], expected.kind.value)
+        self.assertEqual(payload["reason"], expected.reason)
+
+    def test_error_codes_vocabulary_carries_the_ingest_code(self):
+        self.assertIn("ingest_disabled", models.API_ERROR_CODES)
+        self.assertIn("unknown_file", models.API_ERROR_CODES)
 
 
 class ErrorContractCrosscheck(unittest.TestCase):
