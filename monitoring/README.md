@@ -23,7 +23,7 @@ dataclass.
 | §9.4 conservative capacity | `policy.AdmissionPolicy` defaults + `requires_benchmark_evidence` cap lock |
 | §9.5 benchmark acceptance | "Pi-measurement path" below — how measured results replace the defaults |
 | §12 notification center (SPR2-A7-03) | `alerts.AlertRule` + `evaluate_alert_rules`, `NotificationStore` (dedicated DB), `render_message` redaction, `channels` interface-only adapters |
-| §12 emission wiring (SPR2-A7-04) | `emitters.emit_*` — pure outcome→rule transforms handing the store; host-service call sites documented under "Emission wiring" |
+| §12 emission wiring (SPR2-A7-04; follow-ups SPR2-A7-05) | `emitters.emit_*` — pure outcome→rule transforms handing the store; host-service call sites documented under "Emission wiring" |
 | §11.2 "Notify administrators" | drive-removed/unexpected-disconnect rules below |
 
 ## Snapshot shape (`ResourceSnapshot`)
@@ -377,8 +377,8 @@ from monitoring import FiredAlert, NotificationStore
 store = NotificationStore("path/to/notifications.sqlite3",
                           authorized_actors=("admin", "oncall"))
 record, created = store.emit(fired_alert, actor="backup-monitor")
-record, created = store.emit(fired_alert, actor="backup-monitor")  # same code+source
-                                                                   # within the rule's
+record, created = store.emit(fired_alert, actor="backup-monitor")  # same code+source+
+                                                                   # params-identity,
                                                                    # window → count + 1
 acked = store.ack(record.id, actor="admin")      # requires an authorized actor
 resolved = store.resolve(record.id, actor="admin")
@@ -386,11 +386,18 @@ store.list(severity=..., source=..., state=..., limit=...)
 store.events(notification_id=..., category=..., limit=100)
 ```
 
-* **Dedup/coalescing:** same `(code, source)` with an *active* record whose
-  `created_at` is within the alert's dedup window updates that record's
-  `count` and takes the newest params.  Outside the window, or when the
+* **Dedup/coalescing (M1, SPR2-A7-05):** same `(code, source, params-identity)`
+  with an *active* record whose `created_at` is within the alert's dedup
+  window updates that record's `count`.  The persisted params JSON is the
+  record's target identity: a same-rule emission for a DIFFERENT target
+  (two volumes in one sweep instant) is a distinct record — one alert can
+  never swallow another.  Outside the window, or when the
   matching record is acknowledged/resolved, a new record starts (an
   acknowledged record means "seen"; a new cycle deserves fresh attention).
+  The coalesce scan is bounded to the newest 100 active records per
+  `(code, source)`; beyond the bound an emission creates a new record (a
+  duplicate, never a lost alert).  Schema unchanged (`notification-schema`
+  v1 — no migration; the identity lives in the already-persisted params).
 * **Acknowledge:** requires a non-empty actor **and** membership in
   `authorized_actors` (exact match).  Unauthorized/unknown-id/state-refused
   acks raise (`NotificationPermissionError` / `NotificationNotFound` /
@@ -407,7 +414,7 @@ store.events(notification_id=..., category=..., limit=100)
   transaction with `notification_id=NULL` and the id in the details (F-4
   style).  Audit details never duplicate sensitive parameters.
 
-## Emission wiring (`monitoring/emitters.py`, SPR2-A7-04)
+## Emission wiring (`monitoring/emitters.py`, SPR2-A7-04, follow-ups SPR2-A7-05)
 
 This is the one documented, tested layer that converts integrated modules'
 outcome objects into stored notifications. Each emitter is a **pure
@@ -428,16 +435,16 @@ emitted = emit_storage_thresholds(
     store, volume_key="media-main",
     threshold_report=decision,        # storage.thresholds.ThresholdDecision
     actor="storage-monitor", now=None,
-)  # -> tuple[EmittedNotification]; ok/notice levels -> ()
+)  # -> tuple[EmittedNotification]; ok/notice WITHOUT a read-only note -> ()
 ```
 
 | Emitter | Input (duck-typed, published shape) | Fires | Param sensitivity |
 | --- | --- | --- | --- |
-| `emit_storage_thresholds(store, *, volume_key, threshold_report, actor, now=None)` | storage `ThresholdDecision` (`level`, optional `note` — the read-only warning rides in the alert detail, never in params) | `storage_capacity_warning` at ≥ `warning`; additionally `storage_capacity_critical` at ≥ `critical`; `ok`/`notice` emit nothing | `volume`, `level` non-sensitive (stable keys, §7.4 level names) |
+| `emit_storage_thresholds(store, *, volume_key, threshold_report, actor, now=None)` | storage `ThresholdDecision` (`level`, optional `note` — the published read-only warning, M2/SPR2-A7-05) | `storage_capacity_warning` at ≥ `warning`; additionally `storage_capacity_critical` at ≥ `critical`; **a non-empty `note` also fires the warning at `ok`/`notice`** (storage publishes "surface to administrators independently of the threshold level"); `ok`/`notice` without a note emit nothing | `volume` non-sensitive for stable keys, **sensitive for path-shaped values (L2, fail-closed, applied by every key-carrying emitter)**; `level` non-sensitive (§7.4 name); `note` **sensitive** (future notes may embed paths — fail-closed) and renders `[redacted]` to general viewers |
 | `emit_eject_outcome(store, *, volume_key, decision_shape, actor, now=None)` | storage `EjectDecision` (`authorized: bool`, `reasons` each with `code`); `EjectAuthorization` accepted via its `decision` attribute | `ejection_completed` (authorized) / `ejection_blocked` (refused, with reason codes joined in one non-sensitive param) | codes are machine-readable tokens, never paths |
-| `emit_migration_outcome(store, *, outcome, source_key, target_key, actor, now=None, detail="")` | plain contract: `"completed"`/`"failed"` + stable volume keys (the copy/verify executor is Pi-gated; no live result dataclass ships) | `migration_completed` / `migration_failed` | keys non-sensitive; `detail` **sensitive** (execution messages embed paths) |
+| `emit_migration_outcome(store, *, outcome, source_key, target_key, actor, now=None, detail="")` | plain contract: `"completed"`/`"failed"` + stable volume keys (the copy/verify executor is Pi-gated; no live result dataclass ships) | `migration_completed` / `migration_failed` | stable keys (`fs:vol-a` style — no separators) non-sensitive; **a path-shaped key value is flagged sensitive (L2, fail-closed)** so it never renders to general viewers; `detail` **sensitive** (execution messages embed paths) |
 | `emit_admission_decision(store, *, decision_shape, actor, now=None, pressure_sustained=False)` | monitoring `Decision` (`outcome`, `reasons` each with `code`) | `playback_admission_rejected` / `playback_admission_warned`; clean `allow` returns `None` | outcome/reason codes non-sensitive machine tokens |
-| `emit_backup_refusal(store, *, kind, folder, actor, now=None, detail="")` | `kind` ∈ `BACKUP_REFUSAL_KINDS` (`pruning_not_allowed`, `retention_policy_invalid`, `stale_backup`); anything else is refused | `backup_job_failed` (critical) | `folder` and `detail` **sensitive** per §12 (folder names are private user data; messages embed paths) |
+| `emit_backup_refusal(store, *, kind, folder, actor, now=None, detail="", age_hours=None, limit_hours=None)` | `kind` ∈ `BACKUP_REFUSAL_KINDS` (`pruning_not_allowed`, `retention_policy_invalid`, `stale_backup`); anything else is refused. `stale_backup` REQUIRES caller-computed `age_hours`/`limit_hours` (§8 detection already has them; never invented) | policy refusals → `backup_job_failed` (critical); `stale_backup` → `backup_stale` (**warning** — same severity as the matrix path, M3/SPR2-A7-05) | `folder` and `detail` **sensitive** per §12 (folder names are private user data; messages embed paths); `age_hours`/`limit_hours` non-sensitive numbers |
 
 `EmittedNotification(code, record, created)` exposes the store's post-commit
 record (F-6); `created=False` means the alert coalesced into an existing
@@ -456,7 +463,7 @@ nothing on a host) call these emitters at exactly these points:
 | eject workflow service | `emit_eject_outcome` | after `EjectCoordinator.decide` (refusal) and after the host executor completes `REQUIRED_HOST_STEPS` (authorization consumed → completed) — storage/README.md §7.8 |
 | migration service (copy/verify executor) | `emit_migration_outcome` | when the executor finishes a plan: `"failed"` on any verify mismatch, `"completed"` after final verification |
 | admission engine (the service that calls `monitoring.evaluate_admission` for each new stream — media/README.md §6 executor) | `emit_admission_decision` | once per non-`allow` `Decision` it acts on; `pressure_sustained` passes the caller's §9.2 #6 knowledge |
-| backup monitor (Syncthing telemetry adapter + retention runner) | `emit_backup_refusal` | when `backup.policy.plan_pruning` refuses (`pruning_not_allowed` / `retention_policy_invalid`) and when the §8 staleness rule fires (`stale_backup`); the staleness *detection* itself may also arrive as `backup.stale_folders` context through `evaluate_alert_rules` → `store.emit` |
+| backup monitor (Syncthing telemetry adapter + retention runner) | `emit_backup_refusal` | when `backup.policy.plan_pruning` refuses (`pruning_not_allowed` / `retention_policy_invalid` → `backup_job_failed` critical) and when the §8 staleness rule fires (`stale_backup` → `backup_stale` warning, with the caller's `age_hours`/`limit_hours` — M3: one severity per event, consistent with the matrix path); the staleness *detection* itself may also arrive as `backup.stale_folders` context through `evaluate_alert_rules` → `store.emit` |
 
 Both paths — emitters and `evaluate_alert_rules` — converge on the same
 store hand, so dedup, audit, and redaction behave identically. Rule
