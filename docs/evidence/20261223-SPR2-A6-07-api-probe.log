@@ -1,0 +1,53 @@
+=== SPR2-A6-07 — live API probe: served GET /api/v1/audit envelope (truth for the AuditView pins) ===
+Date: 2026-12-23 (local UTC+06:00). Run against the task/SPR2-A6-07 worktree (content == merged main:
+controlplane/app.py + tests/controlplane/_fixtures.py verbatim from the integrated pair), system Python
+3.14.6, fastapi TestClient over create_app with the suite fixture world. Read-only probe; DBs under
+gitignored tmp/ (script tmp/a6e-audit-probe3.py removed after capture).
+
+--- probe output (verbatim) ---
+python.exe : C:\Users\mahmudu.hasan\Documents\Exp Work 
+Space\Olympusmons\.worktrees\api\tmp\py314-deps\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` 
+with `starlette.testclient` is deprecated; install `httpx2` instead.
+At line:44 char:6
++ $r = & $py $probeFile 2>&1 | Out-String
++      ~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (C:\Users\mahmud...ttpx2` instead.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  from starlette.testclient import TestClient as TestClient  # noqa
+app file: C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a6e\controlplane\app.py
+storage module: C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a6e\storage\inventory.py
+== plain ==
+status 200 keys ['count', 'events', 'generated_at', 'limit', 'truncated'] count/limit/truncated 29 50 False
+sources: ['dependency_registry', 'volume_registry']
+first event: {"actor": "fixture-operator", "category": "lifecycle", "details": {"from_state": "registered", "note": "eject requested (dependency scan handled by Phase 6 workflow)", "to_state": "eject_pending", "updates": {}, "volume_key": "fs:ffff1111ffff"}, "event": "request_eject", "id": 21, "occurred_at": "2026-12-22T18:42:12+00:00", "source": "volume_registry", "volume_id": 6}
+volume_registry keys: ['actor', 'category', 'details', 'event', 'id', 'occurred_at', 'source', 'volume_id']
+dependency_registry keys: ['actor', 'category', 'details', 'event', 'id', 'occurred_at', 'source', 'volume_key']
+== filtered eject volume, limit=3 == count/limit/truncated 3 3 True
+== unknown volume_key == 404 {"error": {"code": "unknown_volume", "details": {}, "message": "no volume with key 'fs:ghost' in the volume registry"}}
+limit='nope' -> 400 {"error": {"code": "bad_request", "details": [{"loc": ["query", "limit"], "msg": "Input should be a valid integer, unable to parse string as an integer", "type": "int_parsing"}], "message": "request d
+limit='0' -> 400 {"error": {"code": "bad_request", "details": [{"loc": ["query", "limit"], "msg": "Input should be greater than or equal to 1", "type": "greater_than_equal"}], "message": "request does not match the AP
+limit='501' -> 400 {"error": {"code": "bad_request", "details": [{"loc": ["query", "limit"], "msg": "Input should be less than or equal to 500", "type": "less_than_equal"}], "message": "request does not match the API co
+ghost+limit0 order -> 400 {"error": {"code": "bad_request", "details": [{"loc": ["query", "limit"], "msg": "Input should be greater than
+category empty -> 200 count 0
+category unknown -> 200 count 0
+limit=500: count/truncated 29 False
+PROBE DONE
+
+probe exit code: 0
+
+Established truths (pinned by admin-ui guards + tests after this probe):
+1. Envelope keys: generated_at, count, limit, truncated, events. Default limit 50 (API constant), max 500.
+2. EXACTLY TWO sources — volume_registry and dependency_registry. Notification events are NOT in
+   this surface (route 10's feed). The guard fails a third source closed.
+3. The source discriminator splits the volume reference: volume_registry events carry volume_id
+   (int|null), dependency_registry events carry volume_key (str|null); registry-level initialization
+   events carry volume_key: null (rendered honestly as 'no volume reference').
+4. details is the PARSED JSON object (Q7) — nested keys included, rendered verbatim as data.
+5. Merged newest-first (occurred_at desc, ISO-8601 second precision => lexicographic); truncated
+   true when events existed beyond limit (probed: volume_key filter + limit=3 -> truncated true).
+6. Unknown volume_key -> 404 unknown_volume (refuses to guess); category='' on the raw wire is an
+   EQUALITY filter matching nothing (200, count 0) — the typed client omits empty filters.
+7. FastAPI Query(ge=1, le=500) violations -> 400 bad_request with per-field details
+   (int_parsing / greater_than_equal / less_than_equal), validated BEFORE the handler body:
+   ghost volume_key + limit=0 answers the 400, never the 404.
