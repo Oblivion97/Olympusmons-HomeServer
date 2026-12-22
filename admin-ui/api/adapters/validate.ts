@@ -21,7 +21,9 @@ import {
   parseAuditResponse,
   parseBackupStatusListResponse,
   parseDependencyListResponse,
-  parseFileSearchResponse,
+  parseExplorerFileListResponse,
+  parseExplorerReconciliationResponse,
+  parseExplorerSearchResponse,
   parseIdentityCapabilitiesResponse,
   parseIdentityRolesResponse,
   parseMediaStatusResponse,
@@ -39,8 +41,10 @@ const EXACT_PARSERS: Readonly<Record<string, ResponseParser>> = {
   [ENDPOINTS.notifications]: parseNotificationListResponse,
   [ENDPOINTS.identityRoles]: parseIdentityRolesResponse,
   [ENDPOINTS.identityCapabilities]: parseIdentityCapabilitiesResponse,
+  // Storage Explorer (RECONCILED SPR2-A0-06 shapes):
+  [ENDPOINTS.explorerSearch]: parseExplorerSearchResponse,
+  [ENDPOINTS.explorerReconciliation]: parseExplorerReconciliationResponse,
   // DEFERRED server-side (mock-only fixtures) — still guard-pinned:
-  [ENDPOINTS.explorerSearch]: parseFileSearchResponse,
   [ENDPOINTS.admissionDecisions]: parseAdmissionDecisionListResponse,
   [ENDPOINTS.admissionPolicy]: parseAdmissionPolicyResponse,
   [ENDPOINTS.backupUsers]: parseBackupStatusListResponse,
@@ -49,10 +53,15 @@ const EXACT_PARSERS: Readonly<Record<string, ResponseParser>> = {
 
 /**
  * Volume-scoped routes. Order matters: the `/dependencies` pattern must be
- * tested before the bare volume-detail pattern.
+ * tested before the bare volume-detail pattern, and the explorer files
+ * route before the bare volume pattern.
  */
 const VOLUME_SCOPED_PARSERS: ReadonlyArray<{ pattern: RegExp; parser: ResponseParser }> = [
   { pattern: /^\/api\/v1\/volumes\/[^/]+\/dependencies$/, parser: parseDependencyListResponse },
+  {
+    pattern: /^\/api\/v1\/explorer\/volume\/[^/]+\/files$/,
+    parser: parseExplorerFileListResponse,
+  },
   { pattern: /^\/api\/v1\/volumes\/[^/]+$/, parser: parseVolumeDetailResponse },
 ];
 

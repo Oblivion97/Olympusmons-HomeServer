@@ -31,19 +31,23 @@ import type {
   BackupUserStatusView,
   DependencyRecordView,
   DownloadQueueItemView,
-  FileLocationRecord,
+  ExplorerSearchResponseView,
+  FileRecordView,
   IdentityCapabilitiesResponse,
   IdentityRolesResponse,
-  InventoryCoverage,
+  LocateResultView,
   MediaServiceStatusView,
+  ReconciliationSummaryView,
   RetentionPolicyView,
   ThrottlingPlanView,
+  VolumeInfoView,
   VolumeRecord,
 } from '../types';
 import {
   DEFAULT_WORKLOAD_PRIORITY_ORDER,
   VOLUME_TRANSITIONS,
 } from '../types';
+import { ApiProblem } from '../errors';
 
 export const GENERATED_AT = '2026-12-19T18:30:00Z';
 
@@ -120,7 +124,9 @@ export function buildVolumes(): VolumeRecord[] {
       fstype: 'ntfs',
       label: 'from-old-pc',
       friendly_name: null,
-      mount_point: null,
+      // Observed at a mount point while pending approval — the expectation
+      // for paths under it carries NO fs UUID (the identity_unknown fixture).
+      mount_point: '/srv/pending',
       capacity_bytes: 500_107_862_016,
       reserved_bytes: 0,
       state: 'pending',
@@ -402,90 +408,404 @@ export function buildDependencies(volumeKey: string): DependencyRecordView[] {
 }
 
 /* ------------------------------------------------------------------ */
-/* Storage Explorer — file inventory (ARCHITECTURE §7.6 field list)    */
+/* Storage Explorer — §7.6/§7.7 inventory (storage/inventory.py §11;   */
+/* RECONCILED SPR2-A6-05-r1 with the SPR2-A0-06 API models)            */
 /* ------------------------------------------------------------------ */
 
-export function buildFileInventory(): FileLocationRecord[] {
+/** The (mock) volume registry — the API resolves ALL display info from it
+ *  (§11: the inventory stores no names). Mirrors buildVolumes() plus the
+ *  display fields the real registry would hold. */
+export function buildVolumeInfo(volumeKey: string): VolumeInfoView | null {
+  const byKey: Record<string, VolumeInfoView> = {
+    'fs:3f2a9c1d5e7b4062': {
+      volume_key: 'fs:3f2a9c1d5e7b4062',
+      friendly_name: 'Media Drive Alpha',
+      mount_point: '/srv/media',
+      fs_uuid: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
+      state: 'registered',
+    },
+    'fs:7c1d3e5f9012ab34': {
+      volume_key: 'fs:7c1d3e5f9012ab34',
+      friendly_name: 'Backup Drive Bravo',
+      mount_point: '/srv/backup',
+      fs_uuid: '7c1d3e5f-9012-ab34-8c7d-665544332211',
+      state: 'registered',
+    },
+    'fs:2b4d6f8a13579bdf': {
+      volume_key: 'fs:2b4d6f8a13579bdf',
+      friendly_name: 'Eject Candidate Echo',
+      mount_point: '/srv/eject-echo',
+      fs_uuid: '2b4d6f8a-1357-9bdf-aa11-223344556677',
+      state: 'eject_pending',
+    },
+    'fs:9e8d7c6b50a41322': {
+      volume_key: 'fs:9e8d7c6b50a41322',
+      friendly_name: 'Archive Drive Charlie',
+      mount_point: '/srv/archive',
+      fs_uuid: '9e8d7c6b-50a4-1322-bb99-887766554433',
+      state: 'unavailable',
+    },
+    'part:d4e5f6a7-3333-4444-5555-777788899999': {
+      volume_key: 'part:d4e5f6a7-3333-4444-5555-777788899999',
+      friendly_name: null,
+      mount_point: '/srv/pending',
+      fs_uuid: null, // the identity_unknown fixture: expectation without fs-UUID evidence
+      state: 'pending',
+    },
+    'hw:synser000006': {
+      volume_key: 'hw:synser000006',
+      friendly_name: 'Farewell Foxtrot',
+      mount_point: null,
+      fs_uuid: null,
+      state: 'unregistered',
+    },
+  };
+  return byKey[volumeKey] ?? null;
+}
+
+/** Mock mount-point → volume resolution (the API walks the path's parents
+ *  through the registry; the mock mirrors that walk). */
+const MOCK_MOUNT_EXPECTATIONS: Record<string, { volume_key: string; fs_uuid: string | null }> = {
+  '/srv/media': { volume_key: 'fs:3f2a9c1d5e7b4062', fs_uuid: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111' },
+  '/srv/backup': { volume_key: 'fs:7c1d3e5f9012ab34', fs_uuid: '7c1d3e5f-9012-ab34-8c7d-665544332211' },
+  '/srv/eject-echo': { volume_key: 'fs:2b4d6f8a13579bdf', fs_uuid: '2b4d6f8a-1357-9bdf-aa11-223344556677' },
+  '/srv/archive': { volume_key: 'fs:9e8d7c6b50a41322', fs_uuid: '9e8d7c6b-50a4-1322-bb99-887766554433' },
+  '/srv/pending': { volume_key: 'part:d4e5f6a7-3333-4444-5555-777788899999', fs_uuid: null },
+};
+
+/**
+ * Inventory file rows mirroring the integrated `FileRecord` (§11): identity
+ * evidence, absolute POSIX paths, §7.7 categories, owner, optional opaque
+ * hash. Deliberate fixture scenarios (each one locate-verdict case):
+ * - the Alpha movie row's scan evidence is a DIFFERENT UUID than the
+ *   registry expects → `fs_uuid_mismatch_vs_expected` (disk swapped);
+ * - `contested-sample.mkv` is claimed by BOTH Alpha and Echo →
+ *   `path_claimed_by_multiple_volumes` (the §8 same-path/different-volume
+ *   case — the probed reason string, served verbatim);
+ * - the pending volume's row sits under an expectation with no fs UUID →
+ *   `identity_unknown` (refused).
+ */
+export function buildFileInventory(): FileRecordView[] {
   return [
     {
-      display_name: 'movie-sample-1080p.mkv',
+      file_id: 11,
+      volume_key: 'fs:3f2a9c1d5e7b4062',
+      // Mismatch fixture: the scan saw a DIFFERENT filesystem UUID than the
+      // registry expects at /srv/media (disk swapped or recreated).
+      fs_uuid_seen_at_scan: '00000000-0000-0000-0000-000000000000',
       path: '/srv/media/library/movies/movie-sample-1080p.mkv',
-      volume_key: 'fs:3f2a9c1d5e7b4062',
-      drive_friendly_name: 'Media Drive Alpha',
-      fs_uuid: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
-      partition_uuid: 'a1b2c3d4-0011-2222-3333-444455556666',
-      mount_point: '/srv/media',
-      ownership: { application: 'jellyfin', user: null },
       size_bytes: 4_718_592_000,
-      allocated_bytes: 4_718_592_000,
-      last_verified_at: '2026-12-18T03:00:00Z',
-      active_references: { reads: 1, writes: 0 },
+      mtime: '2026-12-10T21:14:00Z',
+      content_hash: 'sha256:1f3a9c00d4e5b6a7c8d9e0f1a2b3c4d5e6f70819a2b3c4d5e6f7a8b9c0d1e2f3a',
+      category: 'media',
+      owner: 'jellyfin',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-12T03:00:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
     },
     {
-      display_name: 'series-sample-s01e01.mkv',
-      path: '/srv/media/library/series/series-sample-s01e01.mkv',
+      file_id: 12,
       volume_key: 'fs:3f2a9c1d5e7b4062',
-      drive_friendly_name: 'Media Drive Alpha',
-      fs_uuid: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
-      partition_uuid: 'a1b2c3d4-0011-2222-3333-444455556666',
-      mount_point: '/srv/media',
-      ownership: { application: 'jellyfin', user: null },
+      fs_uuid_seen_at_scan: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
+      path: '/srv/media/library/movies/contested-sample.mkv',
+      size_bytes: 640_000_000,
+      mtime: '2026-12-13T10:00:00Z',
+      content_hash: null,
+      category: 'media',
+      owner: 'jellyfin',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-13T03:00:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
+    },
+    {
+      file_id: 13,
+      volume_key: 'fs:3f2a9c1d5e7b4062',
+      fs_uuid_seen_at_scan: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
+      path: '/srv/media/library/series/series-sample-s01e01.mkv',
       size_bytes: 1_288_490_188,
-      allocated_bytes: 1_288_490_188,
-      last_verified_at: '2026-12-18T03:00:00Z',
-      active_references: { reads: 0, writes: 0 },
+      mtime: '2026-12-11T18:40:00Z',
+      content_hash: null,
+      category: 'media',
+      owner: 'jellyfin',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-12T03:00:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
     },
     {
-      display_name: 'download-staging-sample.bin',
-      path: '/srv/eject-echo/downloads/staging/download-staging-sample.bin',
+      file_id: 21,
       volume_key: 'fs:2b4d6f8a13579bdf',
-      drive_friendly_name: 'Eject Candidate Echo',
-      fs_uuid: '2b4d6f8a-1357-9bdf-aa11-223344556677',
-      partition_uuid: 'e5f6a7b8-4444-5555-6666-888899990000',
-      mount_point: '/srv/eject-echo',
-      ownership: { application: 'qbittorrent', user: null },
+      fs_uuid_seen_at_scan: '2b4d6f8a-1357-9bdf-aa11-223344556677',
+      path: '/srv/eject-echo/downloads/staging/download-staging-sample.bin',
       size_bytes: 812_000_000,
-      allocated_bytes: 812_000_000,
-      last_verified_at: '2026-12-19T12:00:00Z',
-      active_references: { reads: 0, writes: 1 },
+      mtime: '2026-12-19T11:42:00Z',
+      content_hash: null,
+      category: 'media',
+      owner: 'qbittorrent',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-19T03:00:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
     },
     {
-      display_name: 'photo-batch-0001.jpg',
+      file_id: 22,
+      volume_key: 'fs:2b4d6f8a13579bdf',
+      fs_uuid_seen_at_scan: '2b4d6f8a-1357-9bdf-aa11-223344556677',
+      path: '/srv/media/library/movies/contested-sample.mkv',
+      size_bytes: 640_000_000,
+      mtime: '2026-12-13T10:00:00Z',
+      content_hash: null,
+      category: 'media',
+      owner: 'qbittorrent',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-13T03:00:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
+    },
+    {
+      file_id: 31,
+      volume_key: 'fs:7c1d3e5f9012ab34',
+      fs_uuid_seen_at_scan: '7c1d3e5f-9012-ab34-8c7d-665544332211',
       path: '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg',
-      volume_key: 'fs:7c1d3e5f9012ab34',
-      drive_friendly_name: 'Backup Drive Bravo',
-      fs_uuid: '7c1d3e5f-9012-ab34-8c7d-665544332211',
-      partition_uuid: 'b2c3d4e5-1111-2222-3333-555566667777',
-      mount_point: '/srv/backup',
-      ownership: { application: 'syncthing', user: 'backup-user-1' },
       size_bytes: 3_847_192,
-      allocated_bytes: 4_096_000,
-      last_verified_at: '2026-12-19T09:30:00Z',
-      active_references: { reads: 0, writes: 0 },
+      mtime: '2026-12-18T09:30:00Z',
+      content_hash: 'sha256:9d8c7b6a5f4e3d2c1b0a99887766554433221100ffeeddccbbaa998877665544',
+      category: 'backup',
+      owner: 'syncthing',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-14T09:30:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
     },
     {
-      display_name: 'doc-archive-2026.zip',
-      path: '/srv/backup/users/backup-user-2/pc-docs/doc-archive-2026.zip',
+      file_id: 32,
       volume_key: 'fs:7c1d3e5f9012ab34',
-      drive_friendly_name: 'Backup Drive Bravo',
-      fs_uuid: '7c1d3e5f-9012-ab34-8c7d-665544332211',
-      partition_uuid: 'b2c3d4e5-1111-2222-3333-555566667777',
-      mount_point: '/srv/backup',
-      ownership: { application: 'syncthing', user: 'backup-user-2' },
+      fs_uuid_seen_at_scan: '7c1d3e5f-9012-ab34-8c7d-665544332211',
+      path: '/srv/backup/users/backup-user-2/pc-docs/doc-archive-2026.zip',
       size_bytes: 152_043_520,
-      allocated_bytes: 152_043_520,
-      last_verified_at: '2026-12-19T09:30:00Z',
-      active_references: { reads: 0, writes: 0 },
+      mtime: '2026-12-17T20:05:00Z',
+      content_hash: null,
+      category: 'backup',
+      owner: 'syncthing',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-14T09:30:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
+    },
+    {
+      file_id: 33,
+      volume_key: 'fs:7c1d3e5f9012ab34',
+      fs_uuid_seen_at_scan: '7c1d3e5f-9012-ab34-8c7d-665544332211',
+      path: '/srv/backup/system/state-2026-12.db',
+      size_bytes: 4_096_000,
+      mtime: '2026-12-19T02:58:00Z',
+      content_hash: null,
+      category: 'system',
+      owner: 'backup-agent',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-14T09:30:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
+    },
+    {
+      file_id: 41,
+      volume_key: 'part:d4e5f6a7-3333-4444-5555-777788899999',
+      fs_uuid_seen_at_scan: 'e5f6a7b8-4444-5555-6666-888899990000',
+      path: '/srv/pending/unknown-identity-sample.mkv',
+      size_bytes: 96_000_000,
+      mtime: '2026-12-16T08:00:00Z',
+      content_hash: null,
+      category: 'system',
+      owner: 'scan-walker',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-16T03:00:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
     },
   ];
 }
 
-export function buildInventoryCoverage(): InventoryCoverage {
+/**
+ * The LATEST persisted reconciliation summary (§7.7 view — read from the
+ * inventory's `inventory_scan_applied` audit event at the API layer).
+ * Consistent with the Alpha inventory: one scan entry (the movie) that
+ * CHANGED since the last scan, and the series row MISSING from the scan
+ * (a scan never deletes — the row stays for the orphan view).
+ */
+export function buildReconciliation(): ReconciliationSummaryView {
   return {
-    last_scan_at: '2026-12-19T03:00:00Z',
-    last_reconciled_at: null,
-    state: 'unknown',
+    volume_key: 'fs:3f2a9c1d5e7b4062',
+    occurred_at: '2026-12-19T03:05:00Z',
+    scanned_at: '2026-12-19T03:00:00Z',
+    counts: { new: 0, changed: 1, unchanged: 0, missing: 1 },
+    scan_entry_count: 1,
+    inventory_row_count: 2,
+    hash_compared: 0,
+    hash_unverified: 1,
+    drift: [
+      {
+        path: '/srv/media/library/movies/movie-sample-1080p.mkv',
+        kind: 'changed',
+        reason: 'size or mtime changed outside the application since the last scan',
+      },
+      {
+        path: '/srv/media/library/series/series-sample-s01e01.mkv',
+        kind: 'missing',
+        reason: 'in the inventory but absent from the latest scan (orphaned/missing, §7.7)',
+      },
+    ],
+    drift_truncated: false,
+    drift_total: 2,
+    note: 'Latest applied scan for fs:3f2a9c1d5e7b4062; a scan never deletes — missing rows stay visible for the §7.7 orphan view.',
   };
+}
+
+/**
+ * Locate semantics mirroring the API handler VERBATIM (controlplane/app.py
+ * explorer_search + locate_result_model over storage/inventory.py locate() —
+ * probed live against `.worktrees/apic`, 2026-12-22): resolve the expectation
+ * from the REGISTRY by walking the path's parent mount points, then apply
+ * the model's branch order:
+ * 1. no rows → `not_found` (`reason: no_inventory_row_for_path`) — the honest
+ *    non-answer, served verbatim;
+ * 2. 2+ distinct claiming identities → `identity_mismatch`
+ *    (`reason: path_claimed_by_multiple_volumes`, the §8 CONTESTED case),
+ *    EVERY claimant named and NO record (one claim is never privileged);
+ * 3. expectation with no fs UUID → `identity_unknown`
+ *    (`reason: expected_identity_has_no_fs_uuid`) — refused;
+ * 4. claiming volume ≠ expected → `identity_mismatch`
+ *    (`reason: path_belongs_to_different_volume`);
+ * 5. scan UUID ≠ expected UUID → `identity_mismatch`
+ *    (`reason: fs_uuid_mismatch_vs_expected`);
+ * 6. otherwise `ok` (`reason: identity_verified`).
+ * The §7.6 gate holds everywhere: ONLY `ok` carries `volume_key` (the answer)
+ * and a matching `volume`. For the refusal kinds the model DOES carry the
+ * single claimant's `record` — inventory EVIDENCE for what contradicted the
+ * expectation (`volume_key` stays null), never the answer — and `volume`
+ * (when non-null) is the EXPECTED identity's info, which the UI labels as
+ * such. A multi-claimant (contested) result carries no record.
+ */
+export function buildLocateResult(path: string): ExplorerSearchResponseView {
+  const trimmed = path.trim();
+  // Expectation resolution: walk the path's parents until a registered
+  // mount point matches (mirrors controlplane/app.py; stop before '/').
+  let candidate = trimmed;
+  let expectation: { volume_key: string; fs_uuid: string | null } | null = null;
+  while (true) {
+    const hit = MOCK_MOUNT_EXPECTATIONS[candidate];
+    if (hit) {
+      expectation = hit;
+      break;
+    }
+    const parent = candidate.slice(0, Math.max(candidate.lastIndexOf('/'), 0));
+    if (parent === '/' || parent === candidate || parent === '') break;
+    candidate = parent;
+  }
+  const generated = GENERATED_AT;
+  if (expectation === null) {
+    // The API answers 404 unknown_volume here (the §7.6 expectation cannot
+    // be resolved); the UI renders the typed degraded/not-found banner.
+    throw new ApiProblem(
+      'unknown_volume',
+      `no registered volume expects a mount point at or above '${trimmed}' — the §7.6 expectation cannot be resolved from the registry`,
+    );
+  }
+  const expectedInfo = buildVolumeInfo(expectation.volume_key);
+  // The model queries rows for the path ORDER BY volume_key, id — mirror it.
+  const claims = buildFileInventory()
+    .filter((f) => f.path === trimmed)
+    .sort(
+      (a, b) =>
+        a.volume_key < b.volume_key ? -1 : a.volume_key > b.volume_key ? 1 : a.file_id! - b.file_id!,
+    );
+  const contenders = claims.map((c) => ({
+    volume_key: c.volume_key,
+    fs_uuid_seen_at_scan: c.fs_uuid_seen_at_scan,
+  }));
+  // storage/identity.py normalize_token (compare-normalized identity):
+  // lowercase, drop separators/prefixes.
+  const norm = (token: string): string =>
+    token.toLowerCase().replace(/[^0-9a-z]/g, '').replace(/^(uuid|partuuid|wwn)/, '');
+
+  const finish = (result: LocateResultView): ExplorerSearchResponseView => ({
+    generated_at: generated,
+    query_path: trimmed,
+    result,
+  });
+
+  if (claims.length === 0) {
+    return finish({
+      kind: 'not_found',
+      path: trimmed,
+      reason: 'no_inventory_row_for_path',
+      record: null,
+      volume_key: null,
+      expected_volume_key: expectation.volume_key,
+      contenders: [],
+      volume: expectedInfo,
+    });
+  }
+  const distinct = new Set(
+    claims.map((c) => `${c.volume_key}|${norm(c.fs_uuid_seen_at_scan)}`),
+  );
+  if (distinct.size > 1) {
+    // Contested path (§8): EVERY claimant named, no record privileged,
+    // no drive named — checked BEFORE the fs-UUID-None branch, exactly
+    // like the model (storage/inventory.py locate()).
+    return finish({
+      kind: 'identity_mismatch',
+      path: trimmed,
+      reason: 'path_claimed_by_multiple_volumes',
+      record: null,
+      volume_key: null,
+      expected_volume_key: expectation.volume_key,
+      contenders,
+      volume: expectedInfo,
+    });
+  }
+  const claim = claims[0]!;
+  if (expectation.fs_uuid === null) {
+    // §11: an expectation without fs UUID cannot be verified — refused.
+    // The single claim row is attached as EVIDENCE (volume_key stays null).
+    return finish({
+      kind: 'identity_unknown',
+      path: trimmed,
+      reason: 'expected_identity_has_no_fs_uuid',
+      record: claim,
+      volume_key: null,
+      expected_volume_key: expectation.volume_key,
+      contenders,
+      volume: expectedInfo,
+    });
+  }
+  if (claim.volume_key !== expectation.volume_key) {
+    return finish({
+      kind: 'identity_mismatch',
+      path: trimmed,
+      reason: 'path_belongs_to_different_volume',
+      record: claim,
+      volume_key: null,
+      expected_volume_key: expectation.volume_key,
+      contenders,
+      volume: expectedInfo,
+    });
+  }
+  if (norm(claim.fs_uuid_seen_at_scan) !== norm(expectation.fs_uuid)) {
+    return finish({
+      kind: 'identity_mismatch',
+      path: trimmed,
+      reason: 'fs_uuid_mismatch_vs_expected',
+      record: claim,
+      volume_key: null,
+      expected_volume_key: expectation.volume_key,
+      contenders,
+      volume: expectedInfo,
+    });
+  }
+  return finish({
+    kind: 'ok',
+    path: trimmed,
+    reason: 'identity_verified',
+    record: claim,
+    volume_key: claim.volume_key,
+    expected_volume_key: expectation.volume_key,
+    // The served ok carries its verified claim (identity evidence).
+    contenders,
+    volume: buildVolumeInfo(claim.volume_key),
+  });
 }
 
 /* ------------------------------------------------------------------ */

@@ -1,0 +1,89 @@
+=== SPR2-A6-05 M-1 reconciliation r2 — verification transcript (agent A6, worktree .worktrees/a6e, branch task/SPR2-A6-05) ===
+Date: 2026-12-22 (local UTC+06:00). Runtime: bundled Node + pnpm from dsh-primary-runtime, invoked: node.exe pnpm.mjs <cmd>.
+
+---- node --version ----
+v24.21.0
+
+exit code: 0
+
+---- pnpm --version ----
+11.28.5
+
+exit code: 0
+
+---- pnpm install (cwd admin-ui) ----
+Already up to date
+Done in 374ms using pnpm v11.28.5
+Update available! 11.28.5 → 12.30.1.
+Changelog: https://pnpm.io/v/12.30.1
+To update, run: Invoke-WebRequest https://get.pnpm.io/install.ps1 -UseBasicParsing | Invoke-Expression
+
+exit code: 0
+
+---- pnpm run build (cwd admin-ui) ----
+node.exe : $ vite build --configLoader native
+At line:11 char:40
++   @('pnpm run build (cwd admin-ui)', { & $node $pnpm run build }),
++                                        ~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ($ vite build --configLoader native:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+11:30:10 PM [vite-plugin-svelte] !!! Support for vite 8 beta in vite-plugin-svelte is experimental (rolldown: 
+1.0.0-beta.53, vite: 7.3.1) !!!
+	See https://github.com/sveltejs/vite-plugin-svelte/issues/1143 for a list of known issues and to report feedback.
+rolldown-vite v7.3.1 building client environment for production...
+[2K
+transforming...✓ 147 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.48 kB │ gzip:  0.31 kB
+dist/assets/index-BVH1XUFS.css   14.55 kB │ gzip:  2.96 kB
+dist/assets/index-BQXMSs2m.js   180.90 kB │ gzip: 54.08 kB
+✓ built in 305ms
+
+exit code: 0
+
+---- pnpm run test (cwd admin-ui) ----
+node.exe : $ vitest run --configLoader native
+At line:12 char:39
++   @('pnpm run test (cwd admin-ui)', { & $node $pnpm run test }),
++                                       ~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ($ vitest run --configLoader native:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+11:30:12 PM [vite-plugin-svelte] !!! Support for vite 8 beta in vite-plugin-svelte is experimental (rolldown: 
+1.0.0-beta.53, vite: 7.3.1) !!!
+	See https://github.com/sveltejs/vite-plugin-svelte/issues/1143 for a list of known issues and to report feedback.
+
+ RUN  v4.1.12 C:/Users/mahmudu.hasan/Documents/Exp Work Space/Olympusmons/.worktrees/a6e/admin-ui
+
+ ✓ tests/api/client.test.ts (18 tests) 25ms
+ ✓ tests/api/transport.test.ts (28 tests) 38ms
+ ✓ tests/api/contract-roundtrip.test.ts (59 tests) 48ms
+ ✓ tests/views/views-smoke.test.ts (32 tests) 2585ms
+
+ Test Files  4 passed (4)
+      Tests  137 passed (137)
+   Start at  23:30:12
+   Duration  7.41s (transform 1.47s, setup 0ms, import 1.92s, tests 2.70s, environment 13.39s)
+
+
+exit code: 0
+
+---- pnpm run check (cwd admin-ui) ----
+node.exe : $ svelte-check --tsconfig ./tsconfig.json
+At line:13 char:40
++   @('pnpm run check (cwd admin-ui)', { & $node $pnpm run check })
++                                        ~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ($ svelte-check ..../tsconfig.json:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+failed to load config from c:\Users\mahmudu.hasan\Documents\Exp Work 
+Space\Olympusmons\.worktrees\a6e\admin-ui\vite.config.ts
+Loading svelte-check in workspace: c:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\a6e\admin-ui
+Getting Svelte diagnostics...
+
+svelte-check found 0 errors and 0 warnings
+
+exit code: 0
+

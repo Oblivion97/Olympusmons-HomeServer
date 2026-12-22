@@ -28,8 +28,7 @@ import {
   parseAllocationSummary,
   parseBackupUserStatus,
   parseDownloadQueueItem,
-  parseFileLocationRecord,
-  parseInventoryCoverage,
+  parseFileRecord,
   parseMediaServiceStatus,
   parseAdmissionDecisionItem,
   parseAdmissionPolicy,
@@ -52,6 +51,7 @@ import {
 } from '../types';
 import {
   GENERATED_AT,
+  buildVolumeInfo,
   buildAdmissionDecisions,
   buildAdmissionPolicy,
   buildNotifications,
@@ -63,9 +63,10 @@ import {
   buildFileInventory,
   buildIdentityCapabilities,
   buildIdentityRoles,
-  buildInventoryCoverage,
   buildLastThrottlingPlan,
+  buildLocateResult,
   buildMediaServices,
+  buildReconciliation,
   buildRetentionPolicy,
   buildVolumeAuditEvents,
   buildVolumes,
@@ -89,8 +90,7 @@ export class MockAdapter implements AdminTransport {
   };
 
   private readonly volumes: VolumeRecord[];
-  private readonly files: ReturnType<typeof parseFileLocationRecord>[];
-  private readonly coverage: ReturnType<typeof parseInventoryCoverage>;
+  private readonly files: ReturnType<typeof parseFileRecord>[];
   private readonly decisions: ReturnType<typeof parseAdmissionDecisionItem>[];
   private readonly policy: ReturnType<typeof parseAdmissionPolicy>;
   private readonly notifications: ReturnType<typeof parseNotificationRecord>[];
@@ -109,8 +109,7 @@ export class MockAdapter implements AdminTransport {
   constructor(options?: { delayMs?: number }) {
     this.delayMs = options?.delayMs ?? 0;
     this.volumes = buildVolumes().map(parseVolumeRecord);
-    this.files = buildFileInventory().map(parseFileLocationRecord);
-    this.coverage = parseInventoryCoverage(buildInventoryCoverage());
+    this.files = buildFileInventory().map(parseFileRecord);
     this.decisions = buildAdmissionDecisions().map(parseAdmissionDecisionItem);
     this.policy = parseAdmissionPolicy(buildAdmissionPolicy());
     this.notifications = buildNotifications().map(parseNotificationRecord);
@@ -307,6 +306,27 @@ export class MockAdapter implements AdminTransport {
   }
 
   private route(path: string, query: Record<string, string>): unknown {
+    const explorerFiles = /^\/api\/v1\/explorer\/volume\/([^/]+)\/files$/.exec(path);
+    if (explorerFiles) {
+      // RECONCILED §7.7 per-volume view: nested `volume` info from the
+      // registry, sorted by path. An UNKNOWN key is NOT an error — the
+      // API serves `volume: null` with an empty list (honest C5 null; the
+      // inventory may hold rows for a key the registry no longer lists).
+      const key = decodeURIComponent(explorerFiles[1] as string);
+      if (!this.volumes.some((v) => v.volume_key === key)) {
+        return { generated_at: GENERATED_AT, volume: null, files: [], count: 0 };
+      }
+      const files = this.files
+        .filter((f) => f.volume_key === key)
+        .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      return {
+        generated_at: GENERATED_AT,
+        volume: buildVolumeInfo(key),
+        files,
+        count: files.length,
+      };
+    }
+
     const volumeDetail = /^\/api\/v1\/volumes\/([^/]+)$/.exec(path);
     if (volumeDetail) {
       const key = decodeURIComponent(volumeDetail[1] as string);
@@ -357,24 +377,26 @@ export class MockAdapter implements AdminTransport {
         return this.identityRoles;
       case '/api/v1/identity/capabilities':
         return this.identityCapabilities;
-      // ---- DEFERRED server-side (mock-only fixtures, CONTRACT.md §1) ----
+      // ---- Storage Explorer (SPR2-A0-06 INTEGRATED; §11 semantics) ----
       case '/api/v1/explorer/search': {
-        const q = (query['q'] ?? '').trim().toLowerCase();
-        const matches = q
-          ? this.files.filter((f) =>
-              [
-                f.display_name,
-                f.path,
-                f.drive_friendly_name ?? '',
-                f.ownership.user ?? '',
-                f.ownership.application ?? '',
-              ]
-                .join(' ')
-                .toLowerCase()
-                .includes(q),
-            )
-          : [];
-        return { query: q, matches, coverage: this.coverage, generated_at: GENERATED_AT };
+        const path = query['path'];
+        if (path === undefined || path.trim() === '') {
+          throw new ApiProblem(
+            'validation_error',
+            'path query parameter is required (the explorer answers per path, §7.6)',
+          );
+        }
+        return buildLocateResult(path);
+      }
+      case '/api/v1/explorer/reconciliation': {
+        // RECONCILED: the API serves the LATEST single report (read from
+        // the inventory's `inventory_scan_applied` audit event), not a
+        // per-volume list; `report: null` would be the honest unknown.
+        return {
+          generated_at: GENERATED_AT,
+          report: buildReconciliation(),
+          source: 'inventory_scan_applied audit event',
+        };
       }
       case '/api/v1/admission/decisions':
         return { decisions: this.decisions, generated_at: GENERATED_AT };

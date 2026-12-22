@@ -1,0 +1,145 @@
+=== SPR2-A6-05 r2 — live API probe: served LocateResult shapes (truth for the M-1 reconciliation) ===
+Date: 2026-12-22 (local UTC+06:00). Run against .worktrees/apic (SPR2-A0-06 tip) with the
+established PYTHONPATH/deps arrangement (.worktrees/api/tmp/py314-deps), system Python 3.14.6,
+fastapi TestClient over create_app with the suite's fixture world (build_world(with_inventory=True)).
+Purpose: establish what GET /api/v1/explorer/search ACTUALLY serves per verdict so the UI pins
+adapt to the API (A8-11 §5.2: 'the UI adapts to the API'). Read-only probe; DBs under gitignored tmp/.
+
+--- probe script: .worktrees/apic/tmp/a6e-api-probe.py (gitignored tmp; removed after) ---
+app module: C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\apic\controlplane\app.py
+python.exe : C:\Users\mahmudu.hasan\Documents\Exp Work 
+Space\Olympusmons\.worktrees\api\tmp\py314-deps\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` 
+with `starlette.testclient` is deprecated; install `httpx2` instead.
+At line:37 char:6
++ $r = & $py $probeFile 2>&1 | Out-String
++      ~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (C:\Users\mahmud...ttpx2` instead.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  from starlette.testclient import TestClient as TestClient  # noqa
+storage module: C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\apic\storage\inventory.py
+== ok ==
+{
+ "kind": "ok",
+ "path": "/srv/media/movies/movie-a.mkv",
+ "reason": "identity_verified",
+ "record": {
+  "file_id": 3,
+  "volume_key": "fs:aaaa1111aaaa",
+  "fs_uuid_seen_at_scan": "aaaa-1111-aaaa",
+  "path": "/srv/media/movies/movie-a.mkv",
+  "size_bytes": 4000000000,
+  "mtime": "2026-12-20T12:00:00+00:00",
+  "content_hash": null,
+  "category": "media",
+  "owner": "media-library",
+  "last_verified": "2026-12-20T13:00:00+00:00",
+  "created_at": "2026-12-22T17:30:52+00:00",
+  "updated_at": "2026-12-22T17:30:52+00:00"
+ },
+ "volume_key": "fs:aaaa1111aaaa",
+ "expected_volume_key": "fs:aaaa1111aaaa",
+ "contenders": [
+  {
+   "volume_key": "fs:aaaa1111aaaa",
+   "fs_uuid_seen_at_scan": "aaaa-1111-aaaa"
+  }
+ ],
+ "volume": {
+  "volume_key": "fs:aaaa1111aaaa",
+  "friendly_name": "Media Drive Alpha",
+  "mount_point": "/srv/media",
+  "fs_uuid": "aaaa-1111-aaaa",
+  "state": "registered"
+ }
+}
+== not_found ==
+{
+ "kind": "not_found",
+ "path": "/srv/media/missing.mkv",
+ "reason": "no_inventory_row_for_path",
+ "record": null,
+ "volume_key": null,
+ "expected_volume_key": "fs:aaaa1111aaaa",
+ "contenders": [],
+ "volume": {
+  "volume_key": "fs:aaaa1111aaaa",
+  "friendly_name": "Media Drive Alpha",
+  "mount_point": "/srv/media",
+  "fs_uuid": "aaaa-1111-aaaa",
+  "state": "registered"
+ }
+}
+== mismatch different-volume ==
+{
+ "kind": "identity_mismatch",
+ "path": "/srv/scratch/swap-target.bin",
+ "reason": "path_belongs_to_different_volume",
+ "record": {
+  "file_id": 9,
+  "volume_key": "fs:aaaa1111aaaa",
+  "fs_uuid_seen_at_scan": "aaaa-1111-aaaa",
+  "path": "/srv/scratch/swap-target.bin",
+  "size_bytes": 5,
+  "mtime": "2026-12-20T12:00:00+00:00",
+  "content_hash": null,
+  "category": "media",
+  "owner": "stale-claim",
+  "last_verified": "2026-12-20T12:00:00+00:00",
+  "created_at": "2026-12-22T17:30:53+00:00",
+  "updated_at": "2026-12-22T17:30:53+00:00"
+ },
+ "volume_key": null,
+ "expected_volume_key": "fs:ffff1111ffff",
+ "contenders": [
+  {
+   "volume_key": "fs:aaaa1111aaaa",
+   "fs_uuid_seen_at_scan": "aaaa-1111-aaaa"
+  }
+ ],
+ "volume": {
+  "volume_key": "fs:ffff1111ffff",
+  "friendly_name": "Scratch Drive Foxtrot",
+  "mount_point": "/srv/scratch",
+  "fs_uuid": "ffff-1111-ffff",
+  "state": "eject_pending"
+ }
+}
+== contested ==
+{
+ "kind": "identity_mismatch",
+ "path": "/srv/media/movies/movie-b.mkv",
+ "reason": "path_claimed_by_multiple_volumes",
+ "record": null,
+ "volume_key": null,
+ "expected_volume_key": "fs:aaaa1111aaaa",
+ "contenders": [
+  {
+   "volume_key": "fs:aaaa1111aaaa",
+   "fs_uuid_seen_at_scan": "aaaa-1111-aaaa"
+  },
+  {
+   "volume_key": "fs:bbbb1111bbbb",
+   "fs_uuid_seen_at_scan": "bbbb-1111-bbbb"
+  }
+ ],
+ "volume": {
+  "volume_key": "fs:aaaa1111aaaa",
+  "friendly_name": "Media Drive Alpha",
+  "mount_point": "/srv/media",
+  "fs_uuid": "aaaa-1111-aaaa",
+  "state": "registered"
+ }
+}
+PROBE DONE
+
+probe exit code: 0 (TestClient teardown prints a non-zero stderr warning; all assertions are the printed payloads)
+
+Established truths (pinned by admin-ui guards + tests after this probe):
+1. ok: reason=identity_verified; contenders=[the verified claim]; record+volume_key+volume name the answer.
+2. not_found: reason=no_inventory_row_for_path; no record, no contenders; expected volume attached.
+3. single-claimant identity_mismatch: record = the claiming row (EVIDENCE), volume_key null, contenders=[claim].
+4. contested (2+ distinct identities): reason=path_claimed_by_multiple_volumes, record NULL, both contenders;
+   the contested branch is checked BEFORE the no-fs-UUID expectation (identity_unknown).
+5. identity_unknown: reason=expected_identity_has_no_fs_uuid, volume_key null; the model attaches the single
+   claim as record (probed storage/inventory.py locate()); volume = expected info with fs_uuid: null.

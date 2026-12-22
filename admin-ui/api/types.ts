@@ -974,40 +974,213 @@ export interface FileOwnershipView {
   user: string | null;
 }
 
+/* =========================================================================
+ * Storage Explorer — the §7.6/§7.7 file-to-drive inventory
+ * (RECONCILED with the integrated SPR2-A0-06 API: controlplane/models.py
+ * FileRecordModel / VolumeInfoModel / VolumeClaimModel / LocateResultModel /
+ * ExplorerSearchResponse / ExplorerFileListResponse / ScanVerdictModel /
+ * ReconciliationSummaryModel / ExplorerReconciliationResponse; semantics:
+ * storage/inventory.py §11. SPR2-A6-05-r1 — the A8-11 §5.2 reconciliation:
+ * the UI adapts to the API; the §11 SEMANTIC pins are unchanged.)
+ * ========================================================================= */
+
+/** §7.7 file category. Source: file-inventory DDL `CHECK (category IN …)`. */
+export type FileCategory = 'media' | 'backup' | 'system';
+
 /**
- * One managed file record answering §7.6 "Which physical drive contains this
- * movie or file?". Fields mirror the §7.6 required display list (display name
- * and path, physical volume ID + friendly drive name, filesystem UUID +
- * partition identity, mount point, application/library ownership, user
- * ownership, size and allocated space, last scan/verification time, active
- * read/write references where detectable).
- * NOTE §7.6: the system must never infer physical location from a pathname
- * alone — the volume identity fields are the authoritative answer.
+ * One file row of the §7.6/§7.7 file inventory. Mirrors the integrated
+ * `storage/inventory.py FileRecord` via `controlplane/models.py
+ * FileRecordModel`: identity evidence (`fs_uuid_seen_at_scan` — REQUIRED by
+ * the store: a scan that could not observe the filesystem UUID carries no
+ * identity evidence), absolute POSIX `path`, `category`
+ * (`media | backup | system` — the §7.7 filters and nothing else), `owner`
+ * (application/library ownership), optional opaque `content_hash`
+ * (recommended `sha256:<hex>`; the UI displays it verbatim, never parses).
+ * `file_id`/`created_at`/`updated_at` are nullable (bookkeeping fields the
+ * API serves as honest nulls before a row is persisted). Drive names,
+ * friendly names, mount points are NOT stored in the inventory — the API
+ * resolves them by `volume_key` through the volume registry at read time.
+ * NOTE §7.6 (the gate): physical location is answered by the identity
+ * verdict, never by a pathname alone.
  */
-export interface FileLocationRecord {
-  display_name: string;
-  path: string;
+export interface FileRecordView {
+  file_id: number | null;
   volume_key: string;
-  drive_friendly_name: string | null;
-  fs_uuid: string | null;
-  partition_uuid: string | null;
-  mount_point: string | null;
-  ownership: FileOwnershipView;
-  size_bytes: number | null;
-  allocated_bytes: number | null;
-  last_verified_at: string | null;
-  active_references: ActiveReferencesView;
+  /** Identity evidence at scan time (normalized compare is server-side). */
+  fs_uuid_seen_at_scan: string;
+  /** Absolute POSIX path. */
+  path: string;
+  size_bytes: number;
+  /** tz-aware ISO-8601 observation. */
+  mtime: string;
+  /** Optional opaque checksum (e.g. `sha256:<hex>`); null = unverified. */
+  content_hash: string | null;
+  category: FileCategory;
+  owner: string;
+  last_verified: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+/** One volume identity claiming a path (identity_mismatch diagnostics).
+ *  Source: storage/inventory.py `VolumeClaim.to_dict()` via
+ *  `VolumeClaimModel`. */
+export interface VolumeClaimView {
+  volume_key: string;
+  fs_uuid_seen_at_scan: string;
 }
 
 /**
- * Inventory scan/reconciliation status (§7.7 "Last inventory scan and
- * reconciliation status"). The file-inventory indexer is a later task
- * (storage/README.md §10) — until then the honest state is `unknown`.
+ * The §7.6 physical-drive display fields, resolved from the volume registry
+ * by `volume_key` (single source of truth — the inventory stores no names).
+ * Every field is `null` when the registry does not know it; an unknown
+ * volume key serves `volume: null` honestly (C5). Source:
+ * `controlplane/models.py VolumeInfoModel`.
  */
-export interface InventoryCoverage {
-  last_scan_at: string | null;
-  last_reconciled_at: string | null;
-  state: 'current' | 'stale' | 'unknown';
+export interface VolumeInfoView {
+  volume_key: string;
+  friendly_name: string | null;
+  mount_point: string | null;
+  fs_uuid: string | null;
+  state: string | null;
+}
+
+/**
+ * The §7.6/§11 identity verdict of a file-to-drive lookup — served VERBATIM
+ * by the API (all four kinds; the reconciliation: the UI union now INCLUDES
+ * `not_found` and renders it as the honest non-answer, not an error).
+ * Source: `storage/inventory.py LocateResult.kind` via
+ * `controlplane/models.py LocateResultModel`.
+ *
+ * The GATE (§7.6/§11, probed against the integrated API): ONLY `ok` carries
+ * `volume_key` + `record` + a `volume` naming the ANSWER. Every refusal has
+ * `volume_key: null` — a drive is never named as the answer — while the
+ * model DOES serve, for refusals, the claim data as EVIDENCE: a
+ * single-claimant mismatch/unknown carries the claiming `record` (never
+ * privileged as the answer), a contested (multi-claimant) mismatch carries
+ * NO record, and `volume` (when non-null) is the EXPECTED identity's display
+ * info which the UI labels as such.
+ * - `ok` — single claimant, expected-identity verification PASSED (the
+ *   claiming row's volume_key equals the expected key AND its
+ *   `fs_uuid_seen_at_scan` matches the expected filesystem UUID, normalized).
+ *   `reason: identity_verified`; `contenders` carries the verified claim as
+ *   identity evidence.
+ * - `not_found` — no inventory row for the path
+ *   (`reason: no_inventory_row_for_path`); the honest non-answer.
+ * - `identity_mismatch` — the path is claimed by a different volume than
+ *   expected (`path_belongs_to_different_volume`), the observed fs UUID
+ *   differs (disk swapped/recreated — `fs_uuid_mismatch_vs_expected`), or
+ *   the path is contested (`path_claimed_by_multiple_volumes`, 2+ distinct
+ *   identities — the §8 case). `contenders` names every claimant; a
+ *   single-claimant result also carries the claiming `record` as evidence.
+ *   Detection is sticky until an explicit `remove_volume`.
+ * - `identity_unknown` — the expectation carries no fs UUID, so the scan
+ *   evidence cannot be verified; refused, fail closed
+ *   (`expected_identity_has_no_fs_uuid`). The single claim's `record` rides
+ *   as evidence; `volume`, when non-null, is the EXPECTED identity's info.
+ */
+export type LocateKind = 'ok' | 'not_found' | 'identity_mismatch' | 'identity_unknown';
+
+/** The §11 locate result, nested under the search envelope (probed against
+ *  the integrated API — controlplane/app.py + storage/inventory.py). */
+export interface LocateResultView {
+  kind: LocateKind;
+  path: string;
+  /** Stable machine-readable cause, served VERBATIM
+   *  (`identity_verified`, `no_inventory_row_for_path`,
+   *  `path_claimed_by_multiple_volumes`, `expected_identity_has_no_fs_uuid`,
+   *  `path_belongs_to_different_volume`, `fs_uuid_mismatch_vs_expected`) —
+   *  rendered as-is. */
+  reason: string | null;
+  /** The verified row (ok — the ANSWER) or, for a single-claimant refusal,
+   *  the claiming row as EVIDENCE (never the answer: `volume_key` stays
+   *  null). Null for not_found and for contested (multi-claimant) results —
+   *  one claim is never privileged. */
+  record: FileRecordView | null;
+  /** The answered volume — non-null ONLY for `kind: ok` (§7.6 gate). */
+  volume_key: string | null;
+  /** The registry-resolved expectation (non-null for every kind — the API
+   *  refuses unresolved expectations with 404 `unknown_volume`). */
+  expected_volume_key: string | null;
+  /** Claiming identities (§11: every claimant named, never a guess). For
+   *  `ok` this is the single VERIFIED claim (identity evidence). */
+  contenders: VolumeClaimView[];
+  /** Registry-resolved display info: for ok, THE ANSWER; for the other
+   *  kinds, the EXPECTED identity's info (labeled as expectation by the
+   *  UI); null when the registry does not know the key. */
+  volume: VolumeInfoView | null;
+}
+
+/**
+ * `GET /api/v1/explorer/search?path=…` — the file-to-drive answer envelope
+ * (RECONCILED: `query_path` at the envelope; the locate result nested under
+ * `result`). Source: `controlplane/models.py ExplorerSearchResponse`.
+ */
+export interface ExplorerSearchResponseView {
+  generated_at: string;
+  query_path: string;
+  result: LocateResultView;
+}
+
+/**
+ * `GET /api/v1/explorer/volume/{volume_key}/files` — the §7.7 per-volume
+ * inventory view, with the registry-resolved display fields. RECONCILED:
+ * `volume` is the nested `VolumeInfoView` and is `null` when the key is
+ * unknown to the registry (honest C5 null, NOT an error — the inventory may
+ * legitimately hold rows for a key the registry no longer lists; §7.6
+ * forbids guessing identity either way). Source:
+ * `controlplane/models.py ExplorerFileListResponse`.
+ */
+export interface ExplorerFileListResponseView {
+  generated_at: string;
+  volume: VolumeInfoView | null;
+  files: FileRecordView[];
+  count: number;
+}
+
+/** One per-file scan verdict. Source: storage/inventory.py
+ *  `ScanVerdict.to_dict()` via `ScanVerdictModel`. */
+export interface ScanVerdictView {
+  path: string;
+  kind: 'new' | 'changed' | 'unchanged' | 'missing';
+  reason: string | null;
+}
+
+/**
+ * The LATEST persisted reconciliation summary (§7.7 view), read from the
+ * inventory's own `inventory_scan_applied` audit event. The verdict list is
+ * not persisted — `drift` (changed+missing) is, capped at the package's
+ * `DRIFT_AUDIT_CAP` with an explicit `drift_truncated` flag and the true
+ * `drift_total` (event-size hygiene, never a silent omission). Source:
+ * `controlplane/models.py ReconciliationSummaryModel`.
+ */
+export interface ReconciliationSummaryView {
+  volume_key: string;
+  occurred_at: string;
+  scanned_at: string;
+  /** Verbatim store counters (`new`/`changed`/`unchanged`/`missing`). */
+  counts: Record<string, number>;
+  scan_entry_count: number;
+  inventory_row_count: number;
+  hash_compared: number;
+  hash_unverified: number;
+  drift: ScanVerdictView[];
+  drift_truncated: boolean;
+  drift_total: number;
+  note: string;
+}
+
+/**
+ * `GET /api/v1/explorer/reconciliation` — RECONCILED: the API serves the
+ * LATEST single report (not a per-volume list). `report` is `null` (honest
+ * unknown, C5) when no scan has ever been applied; `source` names where the
+ * summary came from. Source:
+ * `controlplane/models.py ExplorerReconciliationResponse`.
+ */
+export interface ExplorerReconciliationResponseView {
+  generated_at: string;
+  report: ReconciliationSummaryView | null;
+  source: string | null;
 }
 
 /* =========================================================================
@@ -1217,16 +1390,6 @@ export interface AuditResponse {
   limit: number;
   truncated: boolean;
   events: AuditEvent[];
-}
-
-/** §7.7 "Search by file, movie, series, folder, owner or drive".
- *  DEFERRED (mock-only): the §7.6/§7.7 file-inventory indexer does not exist
- *  yet (controlplane/README.md §4 — deferred to a later task). */
-export interface FileSearchResponse {
-  query: string;
-  matches: FileLocationRecord[];
-  coverage: InventoryCoverage;
-  generated_at: string;
 }
 
 /**
