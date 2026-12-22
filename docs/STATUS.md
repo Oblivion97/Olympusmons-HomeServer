@@ -16,37 +16,30 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 
 **In flight at time of writing (specialist subagents were running; their worktrees persist):**
 
-| Agent | Task | Worktree | Branch | Expected deliverable (per brief) |
+| Agent | Task | Worktree | Branch | Status |
 |---|---|---|---|---|
-| a9-test | SPR1-A9-01→03 | `.worktrees/a9` | `task/SPR1-A9-03` | All integrated; idle |
-| a3-gateway | SPR2-A3-02 | `.worktrees/a3c` | `task/SPR2-A3-02` | Auth gateway core — **INTEGRATED (`99136fc`); idle; wiring task queued post-pair** |
-| a4-media | SPR1-A4-01 → SPR1-A4-02 | `.worktrees/a4` | `task/SPR1-A4-02` | Both **INTEGRATED** (`e56d052`, `bb5a60c`); idle |
-| a5-backup | SPR1-A5-01 → SPR1-A5-02 | `.worktrees/a5` | `task/SPR1-A5-02` | Both **INTEGRATED** (`5fc56ac`, `f9278a8`); idle |
-| a7-reliability | SPR2-A7-03 → SPR2-A7-04 | `.worktrees/a7b` → `.worktrees/emit` | `task/SPR2-A7-04` | Alert center integrated; **emission recovered (`97546bb`) — under A8-12 review** |
-| a8-reviewer-24 | SPR2-A8-12 | `.worktrees/emit` | — | Emission review (recovery scrutiny + controlplane cross-impact) — **running** |
-| a2-storage-2 | SPR2-A2-01 → SPR2-A2-02 | `.worktrees/a2` | `task/SPR2-A2-02` | Both **INTEGRATED**; idle |
-| a2-storage-3 | SPR2-A2-03 | `.worktrees/a2b` | `task/SPR2-A2-03` | Inventory model — **INTEGRATED (`dcc2602`); idle** |
-| a5-backup-2 | SPR2-A5-01 | `.worktrees/a5b` | `task/SPR2-A5-01` | Recovery manifest — **INTEGRATED (`6850d15`); idle** |
-| a3-identity | SPR2-A3-01 | `.worktrees/a3b` | `task/SPR2-A3-01` | Session store — **INTEGRATED; idle** |
-| api-notifications | SPR2-A0-05 | `.worktrees/apib` | `task/SPR2-A0-05` | Notifications API — **INTEGRATED (`6a306cd`); idle** |
-| controlplane-explorer | SPR2-A0-06 | `.worktrees/apic` | `task/SPR2-A0-06` | Explorer API — approved-with-changes (M-1); **merge waits for the pair reconciliation** |
-| a6-ux-3 | SPR2-A6-05-r1 | `.worktrees/a6e` | `task/SPR2-A6-05` | Explorer reconciliation finishing (3 stale test pins; 2 prior agents failed) — **running** |
-| api-integration | SPR2-A0-08 | `.worktrees/apid` | `task/SPR2-A0-08` | systemd/rename/runner — **INTEGRATED (`722b126`); idle** |
+| gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | Auth gateway wired into controlplane (zero-regression gating, login/logout, 19-route inventory) — **running** |
+| a7-emit-2 | SPR2-A7-05 | `.worktrees/emit` | `task/SPR2-A7-05` | Emission follow-ups: M1 dedup discriminator, M2 detail-as-param, M3 severity unify, L1/L2 — **running** |
+| a8-reviewer-25 | SPR2-A8-13 | main (read-only) | — | Post-integration verification of the reconciled explorer pair — **running** |
 
-**DEPLOYMENT STATUS (owner directive, 2026-12-22): Pi work STARTS ONLY AFTER remaining authoring development is finished.** Pi connectivity is ready (`olympusmons-1`, 100.111.216.108, port 22 confirmed; agent SSH keypair generated at `~/.ssh/olympusmons_ed25519` — owner runs the key-install command when deployment begins). Remaining authoring: pair merge (recovery in flight) → gateway wiring → emission integration → P2 UI/API surfaces → P3 remainder.
+**Idle worktrees — all their work INTEGRATED to `main` (retained for history):** a2, a2b, a3, a3b,
+a3c, a4, a5, a5b, a6, a6b, a6c, a6d, a6e, a7, a7b, api, apib, apic, apid, a9, plat, plat2, emit.
 
-**Sprint 2 — COMPLETE including wave 3, tagged `v0.6-sprint2-wave3`.** Platform spans 8 modules —
-storage 377, identity 99, monitoring 251, media 155, backup 140, admin-ui 105, controlplane 81,
-platform 86 = **1,378 tests** green under their documented runtimes, **25 A8 review gates**.
-R7-1 rule for the future notifications API: responses carry RENDERED/REDACTED messages, never raw
-sensitive params. Remaining pre-deployment surface: notifications API endpoints (store now ready),
-auth gateway, deferred surfaces; then the deployment phase (Pi-gated).
-| a1-scout | SPR1-A1-02 | main worktree (report-only, no branch) | — | ARM64 image survey — **COMPLETE; report committed by A0; worktree idle** |
-| a7-reliability | SPR1-A7-01 | `.worktrees/a7` | `task/SPR1-A7-01` | Admission policy — **INTEGRATED into `main` (`7ce5b7e`); worktree idle** |
+**DEPLOYMENT STATUS (owner directive, 2026-12-22): Pi work STARTS ONLY AFTER remaining authoring
+development is finished.** Pi connectivity ready (`olympusmons-1`, 100.111.216.108, port 22
+confirmed; agent SSH keypair at `~/.ssh/olympusmons_ed25519` — owner runs the key-install command
+when deployment begins). Never claim hardware facts (rule 5).
 
-If a session ended while these ran: inspect each branch (`git log main..<branch>`, `git diff main...<branch> --stat`, run its test suite under both runtimes). Complete work → dispatch the A8 review gate (fresh instance) → integrate. Incomplete work → either re-dispatch the same brief to a fresh specialist (it will see the partial commits) or drop the branch and restart.
+**Remaining authoring after the 3 in-flight items:** P2 — eject-workflow UI + request/authorize
+endpoints · admission decision/policy stores + live feed · Recovery/Settings/Audit views ·
+media-status contracts. P3 — Phase-11 failure-test plan · versioned-backup + watchdog decision
+notes · LICENSE (owner choice).
 
-**Queue after in-flight:** A8 review gates for A9/A3/A7 → integrate each → media/backup Compose authoring + ARM64 image survey (R0 research) → A4/A5 media/backup modules (consume storage contracts) → A6 admin UX once contracts stabilize.
+**If a session ended while the above ran:** inspect each branch (`git log main..<branch>`,
+`git diff main...<branch> --stat`, run its suite under documented runtimes). Complete → A8 gate
+(fresh instance) → integrate. Incomplete → re-dispatch the same brief to a fresh specialist (it
+sees the partial commits) or drop the branch and restart. Batched A8 reviews are permitted for
+small disjoint branches.
 
 **Resume protocol (any new session or fresh A0):**
 1. Read `AGENTS.md`, then the governing docs in order (AGENT_SYSTEM → ARCHITECTURE → DEVELOPMENT_PLAN), then this file in full.
@@ -125,8 +118,9 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A8-13 | A8 | [agents/briefs/SPR2-A8-13.md](../agents/briefs/SPR2-A8-13.md) | In progress — post-integration verification of the reconciled pair (truth-chain: inventory ↔ API ↔ guards); fresh instance, main worktree |
 | SPR2-A0-07 | A0-delegated | [agents/briefs/SPR2-A0-07.md](../agents/briefs/SPR2-A0-07.md) | In progress — gateway wiring into controlplane (zero-regression gating; login/logout; route inventory 19) (worktree `.worktrees/apie`) |
 | SPR2-A8-11 | A8 | [agents/briefs/SPR2-A8-11.md](../agents/briefs/SPR2-A8-11.md) | **Completed — A3-02 + A0-08 APPROVE (both integrated: `99136fc`, `722b126`); A6-05/A0-06 approve-with-changes (M-1 pair reconciliation, in flight)**; report: [docs/reviews/SPR2-A8-11.md](reviews/SPR2-A8-11.md) |
-| SPR2-A7-04 | A7 | [agents/briefs/SPR2-A7-04.md](../agents/briefs/SPR2-A7-04.md) | **Implementation complete (recovered) — PASS** (292/292 both runtimes; crosscheck drift-detection + hygiene ban proven by deliberate probe injection; recovery adjudications documented in evidence-notes) on `task/SPR2-A7-04` (@ `97546bb`) |
-| SPR2-A8-12 | A8 | [agents/briefs/SPR2-A8-12.md](../agents/briefs/SPR2-A8-12.md) | In progress — review of emission wiring incl. recovery-adjudication scrutiny + controlplane cross-impact (fresh instance, in `.worktrees/emit`) |
+| SPR2-A7-04 | A7 | [agents/briefs/SPR2-A7-04.md](../agents/briefs/SPR2-A7-04.md) | **Integrated** — merged `8562188` (+2,314; merge-tree-verified vs post-explorer main); post-merge monitoring 292/292 + controlplane 188/188 on main |
+| SPR2-A8-12 | A8 | [agents/briefs/SPR2-A8-12.md](../agents/briefs/SPR2-A8-12.md) | **Completed — APPROVE-WITH-CHANGES** (crosscheck teeth proven via shadow mutation of live packages; hygiene proven by planted imports; 0C/0H; M1 dedup-swallow, M2 unpersisted detail, M3 severity split + L1/L2 → ticketed); report: [docs/reviews/SPR2-A8-12.md](reviews/SPR2-A8-12.md) |
+| SPR2-A7-05 | A7 | [agents/briefs/SPR2-A7-05.md](../agents/briefs/SPR2-A7-05.md) | In progress — M1–M3/L1–L2 follow-ups (dedup_key, detail-as-param, severity unification) (worktree `.worktrees/emit`, branch `task/SPR2-A7-05`) |
 | SPR2-A0-07 (gateway wiring) | A0-delegated | (to be briefed at dispatch) | **QUEUED with ordering constraint**: must branch AFTER the A0-06/A6-05 pair merges (both touch controlplane surfaces — one-writer rule prevents conflict) |
 | P3: CHANGELOG + CI (A0) | A0 | — | **DONE (governance files, `main`)**: `CHANGELOG.md` (milestone history) + `.github/workflows/tests.yml` (Python 3.12 on ubuntu+windows via `scripts/run_all_tests.py`; admin-ui Node 24 + pnpm 11). NOTE: first CI run verifies on push to GitHub — owner credentials pending; if the runner envs differ from the dev host the workflow is the fixable surface. **LICENSE remains owner-decisioned** (not authored) |
 | SPR2-A0-06 | A0-delegated | [agents/briefs/SPR2-A0-06.md](../agents/briefs/SPR2-A0-06.md) | **Implementation complete — PASS** (188/188 tests; 4 explorer routes over the integrated inventory model; registry-backed expectations; ingest R2-gated default-off; deferral replaced with the real contract) on `task/SPR2-A0-06` (1 commit); awaiting batched A8-11 |
