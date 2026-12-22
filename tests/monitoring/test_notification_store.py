@@ -253,7 +253,9 @@ class EmitTests(StoreTestBase):
         self.assertEqual(second.updated_at, T1)
         self.assertEqual(store.get(1).count, 2)
 
-    def test_emit_takes_the_newest_params_when_coalescing(self):
+    def test_emit_coalescing_preserves_first_created_at_and_bumps_count(self):
+        """Renamed (SPR2-A8-15 L-A): coalescing keeps the identity params
+        (they ARE the record's identity, M1) — count/updated_at advance."""
         store = NotificationStore(self.path)
         store.emit(stale_backup_alert(window=600), actor="backup-monitor", now=T0)
         newer = stale_backup_alert(window=600, folder="family-photos")  # identical params

@@ -188,8 +188,10 @@ class StorageThresholdEmitterTests(EmitterTestBase):
 
     def test_dedup_within_the_window_through_a_real_store(self):
         # Published rules ship dedup_window_seconds=0 (README: "coalesce only
-        # same-instant repeats"), keyed on (code, source) — params never split
-        # a coalesce (the store takes the newest params). Pin that contract.
+        # same-instant repeats"); the store discriminates on the persisted
+        # params identity (code, source, params — SPR2-A7-05 M1), so two
+        # same-rule emissions for the SAME target with identical params
+        # coalesce into one record, and different targets never do.
         store = self.store()
         class Report:
             level = "critical"
