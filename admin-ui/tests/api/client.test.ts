@@ -76,50 +76,89 @@ describe('typed client over the mock adapter (reconciled shapes)', () => {
     expect([...times].sort().reverse()).toEqual(times);
   });
 
-  it('locates a file by path with a verified identity verdict (§7.6/§11)', async () => {
-    const ok = await client.locateFile(
+  it('locates a file by path with a verified identity verdict (§7.6/§11, reconciled shapes)', async () => {
+    const response = await client.locateFile(
       '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg',
     );
-    expect(ok.verdict).toBe('ok');
-    expect(ok.volume_key).toBe('fs:7c1d3e5f9012ab34');
-    expect(ok.friendly_name).toBe('Backup Drive Bravo');
-    expect(ok.record?.fs_uuid_seen_at_scan).toBe('7c1d3e5f-9012-ab34-8c7d-665544332211');
-  });
-
-  it('answers identity_mismatch and identity_unknown as first-class results (never a guessed drive)', async () => {
-    // Swapped-disk scenario: evidence contradicts the expectation → NO drive named.
-    const mismatch = await client.locateFile('/srv/media/library/movies/movie-sample-1080p.mkv');
-    expect(mismatch.verdict).toBe('identity_mismatch');
-    expect(mismatch.volume_key).toBeNull();
-    expect(mismatch.friendly_name).toBeNull();
-    expect(mismatch.contenders.length).toBe(1);
-
-    // Contested path: two claimants named (§8 same-path/different-volume).
-    const contested = await client.locateFile('/srv/media/library/movies/contested-sample.mkv');
-    expect(contested.verdict).toBe('identity_mismatch');
-    expect(contested.contenders).toHaveLength(2);
-
-    // Expectation without fs UUID → refused, fail closed.
-    const unknown = await client.locateFile('/srv/archive/unknown-identity-sample.mkv');
-    expect(unknown.verdict).toBe('identity_unknown');
-    expect(unknown.volume_key).toBeNull();
-
-    // A miss is an honest non-answer.
-    const miss = await client.locateFile('/srv/media/nowhere-sample.bin');
-    expect(miss.volume_key).toBeNull();
-    expect(miss.record).toBeNull();
-  });
-
-  it('serves the per-volume file list and the reconciliation summary (§7.7)', async () => {
-    const reconciliation = await client.listReconciliation();
-    expect(reconciliation.count).toBe(2);
-    expect(reconciliation.volumes.map((v) => v.volume_key)).toEqual([
-      'fs:3f2a9c1d5e7b4062',
-      'fs:2b4d6f8a13579bdf',
+    // Reconciled: nested result; the envelope carries query_path.
+    expect(response.query_path).toBe(
+      '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg',
+    );
+    expect(response.result.kind).toBe('ok');
+    expect(response.result.volume_key).toBe('fs:7c1d3e5f9012ab34');
+    expect(response.result.volume?.friendly_name).toBe('Backup Drive Bravo');
+    expect(response.result.record?.fs_uuid_seen_at_scan).toBe('7c1d3e5f-9012-ab34-8c7d-665544332211');
+    // Probed API truth: ok carries reason identity_verified + the verified
+    // claim in contenders (evidence, not ambiguity).
+    expect(response.result.reason).toBe('identity_verified');
+    expect(response.result.contenders).toEqual([
+      { volume_key: 'fs:7c1d3e5f9012ab34', fs_uuid_seen_at_scan: '7c1d3e5f-9012-ab34-8c7d-665544332211' },
     ]);
+  });
+
+  it('answers the refusal kinds as first-class results (never a guessed drive)', async () => {
+    // Swapped-disk scenario: evidence contradicts the expectation → NO drive
+    // named (volume_key null); the single claim row rides as EVIDENCE.
+    const mismatch = await client.locateFile('/srv/media/library/movies/movie-sample-1080p.mkv');
+    expect(mismatch.result.kind).toBe('identity_mismatch');
+    expect(mismatch.result.volume_key).toBeNull();
+    expect(mismatch.result.record?.path).toBe('/srv/media/library/movies/movie-sample-1080p.mkv');
+    expect(mismatch.result.reason).toBe('fs_uuid_mismatch_vs_expected');
+    expect(mismatch.result.contenders.length).toBe(1);
+    // The `volume` on a refusal is the EXPECTED identity's info — labeled
+    // as the expectation by the view, never the answer.
+    expect(mismatch.result.expected_volume_key).toBe('fs:3f2a9c1d5e7b4062');
+    expect(mismatch.result.volume?.volume_key).toBe('fs:3f2a9c1d5e7b4062');
+
+    // Contested path: two claimants named (§8 same-path/different-volume);
+    // probed reason verbatim; NO record (one claim is never privileged).
+    const contested = await client.locateFile('/srv/media/library/movies/contested-sample.mkv');
+    expect(contested.result.kind).toBe('identity_mismatch');
+    expect(contested.result.reason).toBe('path_claimed_by_multiple_volumes');
+    expect(contested.result.record).toBeNull();
+    expect(contested.result.contenders).toHaveLength(2);
+
+    // Expectation without fs UUID → refused, fail closed (the pending
+    // volume's expectation carries no fs UUID).
+    const unknown = await client.locateFile('/srv/pending/unknown-identity-sample.mkv');
+    expect(unknown.result.kind).toBe('identity_unknown');
+    expect(unknown.result.volume_key).toBeNull();
+    expect(unknown.result.reason).toBe('expected_identity_has_no_fs_uuid');
+    expect(unknown.result.expected_volume_key).toBe('part:d4e5f6a7-3333-4444-5555-777788899999');
+    // The single claim rides as evidence; the expectation names the pending
+    // volume with fs_uuid: null (honest, no guess).
+    expect(unknown.result.record?.volume_key).toBe('part:d4e5f6a7-3333-4444-5555-777788899999');
+    expect(unknown.result.volume?.fs_uuid).toBeNull();
+
+    // `not_found` is served VERBATIM (reconciled: the 4-member vocabulary) —
+    // the honest non-answer, not an error.
+    const miss = await client.locateFile('/srv/media/library/movies/nowhere-sample.bin');
+    expect(miss.result.kind).toBe('not_found');
+    expect(miss.result.reason).toBe('no_inventory_row_for_path');
+    expect(miss.result.volume_key).toBeNull();
+    expect(miss.result.record).toBeNull();
+    expect(miss.result.expected_volume_key).toBe('fs:3f2a9c1d5e7b4062');
+
+    // A path outside every registered mount point → 404 unknown_volume
+    // (the §7.6 expectation cannot be resolved from the registry).
+    await expect(client.locateFile('/mnt/external/nowhere.bin')).rejects.toMatchObject({
+      code: 'unknown_volume',
+    });
+  });
+
+  it('serves the per-volume file list and the LATEST reconciliation report (§7.7, reconciled)', async () => {
+    const reconciliation = await client.getReconciliation();
+    // Reconciled: a single latest report (not a per-volume list).
+    expect(reconciliation.report).not.toBeNull();
+    expect(reconciliation.report?.volume_key).toBe('fs:3f2a9c1d5e7b4062');
+    expect(reconciliation.source).toContain('inventory_scan_applied');
+    expect(reconciliation.report?.drift).toHaveLength(2);
+    expect(reconciliation.report?.drift[0]?.kind).toBe('changed');
+    expect(reconciliation.report?.drift[1]?.kind).toBe('missing');
+    expect(reconciliation.report?.counts['missing']).toBe(1);
 
     const alpha = await client.listVolumeFiles('fs:3f2a9c1d5e7b4062');
-    expect(alpha.friendly_name).toBe('Media Drive Alpha');
+    expect(alpha.volume?.friendly_name).toBe('Media Drive Alpha');
     expect(alpha.count).toBe(alpha.files.length);
     // Sorted by path (the model keeps one sorted accessor).
     const paths = alpha.files.map((f) => f.path);
@@ -127,10 +166,14 @@ describe('typed client over the mock adapter (reconciled shapes)', () => {
 
     const empty = await client.listVolumeFiles('fs:9e8d7c6b50a41322');
     expect(empty.count).toBe(0);
+    expect(empty.volume?.friendly_name).toBe('Archive Drive Charlie');
 
-    await expect(client.listVolumeFiles('fs:missing')).rejects.toMatchObject({
-      code: 'unknown_volume',
-    });
+    // Reconciled behavior: an unknown key answers `volume: null` honestly
+    // (NOT an error) — the inventory may hold rows for a key the registry
+    // no longer lists; §7.6 forbids guessing identity either way.
+    const unknownKey = await client.listVolumeFiles('fs:missing');
+    expect(unknownKey.volume).toBeNull();
+    expect(unknownKey.count).toBe(0);
   });
 
   it('serves admission, notifications, backup and media fixtures (notifications INTEGRATED)', async () => {

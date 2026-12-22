@@ -51,7 +51,7 @@ import {
 } from '../types';
 import {
   GENERATED_AT,
-  MOCK_FRIENDLY_NAMES,
+  buildVolumeInfo,
   buildAdmissionDecisions,
   buildAdmissionPolicy,
   buildNotifications,
@@ -308,20 +308,22 @@ export class MockAdapter implements AdminTransport {
   private route(path: string, query: Record<string, string>): unknown {
     const explorerFiles = /^\/api\/v1\/explorer\/volume\/([^/]+)\/files$/.exec(path);
     if (explorerFiles) {
-      // §7.7 per-volume inventory view (sorted by path; the API layer does
-      // the category/owner/prefix filtering; the friendly name is resolved
-      // from the volume registry — the inventory stores no drive names).
+      // RECONCILED §7.7 per-volume view: nested `volume` info from the
+      // registry, sorted by path. An UNKNOWN key is NOT an error — the
+      // API serves `volume: null` with an empty list (honest C5 null; the
+      // inventory may hold rows for a key the registry no longer lists).
       const key = decodeURIComponent(explorerFiles[1] as string);
-      this.findVolume(key); // cross-reference integrity (mirrors the API)
+      if (!this.volumes.some((v) => v.volume_key === key)) {
+        return { generated_at: GENERATED_AT, volume: null, files: [], count: 0 };
+      }
       const files = this.files
         .filter((f) => f.volume_key === key)
         .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
       return {
-        volume_key: key,
-        friendly_name: MOCK_FRIENDLY_NAMES[key] ?? null,
+        generated_at: GENERATED_AT,
+        volume: buildVolumeInfo(key),
         files,
         count: files.length,
-        generated_at: GENERATED_AT,
       };
     }
 
@@ -375,7 +377,7 @@ export class MockAdapter implements AdminTransport {
         return this.identityRoles;
       case '/api/v1/identity/capabilities':
         return this.identityCapabilities;
-      // ---- Storage Explorer (SPR2-A0-06 contract-first; §11 semantics) ----
+      // ---- Storage Explorer (SPR2-A0-06 INTEGRATED; §11 semantics) ----
       case '/api/v1/explorer/search': {
         const path = query['path'];
         if (path === undefined || path.trim() === '') {
@@ -387,8 +389,14 @@ export class MockAdapter implements AdminTransport {
         return buildLocateResult(path);
       }
       case '/api/v1/explorer/reconciliation': {
-        const volumes = buildReconciliation();
-        return { volumes, count: volumes.length, generated_at: GENERATED_AT };
+        // RECONCILED: the API serves the LATEST single report (read from
+        // the inventory's `inventory_scan_applied` audit event), not a
+        // per-volume list; `report: null` would be the honest unknown.
+        return {
+          generated_at: GENERATED_AT,
+          report: buildReconciliation(),
+          source: 'inventory_scan_applied audit event',
+        };
       }
       case '/api/v1/admission/decisions':
         return { decisions: this.decisions, generated_at: GENERATED_AT };

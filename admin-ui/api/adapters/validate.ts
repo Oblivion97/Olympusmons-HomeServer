@@ -21,9 +21,9 @@ import {
   parseAuditResponse,
   parseBackupStatusListResponse,
   parseDependencyListResponse,
-  parseExplorerReconciliationListResponse,
+  parseExplorerFileListResponse,
+  parseExplorerReconciliationResponse,
   parseExplorerSearchResponse,
-  parseExplorerVolumeFilesResponse,
   parseIdentityCapabilitiesResponse,
   parseIdentityRolesResponse,
   parseMediaStatusResponse,
@@ -41,9 +41,9 @@ const EXACT_PARSERS: Readonly<Record<string, ResponseParser>> = {
   [ENDPOINTS.notifications]: parseNotificationListResponse,
   [ENDPOINTS.identityRoles]: parseIdentityRolesResponse,
   [ENDPOINTS.identityCapabilities]: parseIdentityCapabilitiesResponse,
-  // Storage Explorer (SPR2-A0-06 contract-first):
+  // Storage Explorer (RECONCILED SPR2-A0-06 shapes):
   [ENDPOINTS.explorerSearch]: parseExplorerSearchResponse,
-  [ENDPOINTS.explorerReconciliation]: parseExplorerReconciliationListResponse,
+  [ENDPOINTS.explorerReconciliation]: parseExplorerReconciliationResponse,
   // DEFERRED server-side (mock-only fixtures) — still guard-pinned:
   [ENDPOINTS.admissionDecisions]: parseAdmissionDecisionListResponse,
   [ENDPOINTS.admissionPolicy]: parseAdmissionPolicyResponse,
@@ -60,7 +60,7 @@ const VOLUME_SCOPED_PARSERS: ReadonlyArray<{ pattern: RegExp; parser: ResponsePa
   { pattern: /^\/api\/v1\/volumes\/[^/]+\/dependencies$/, parser: parseDependencyListResponse },
   {
     pattern: /^\/api\/v1\/explorer\/volume\/[^/]+\/files$/,
-    parser: parseExplorerVolumeFilesResponse,
+    parser: parseExplorerFileListResponse,
   },
   { pattern: /^\/api\/v1\/volumes\/[^/]+$/, parser: parseVolumeDetailResponse },
 ];

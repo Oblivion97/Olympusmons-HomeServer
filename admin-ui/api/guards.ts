@@ -53,16 +53,15 @@ import {
   type DependencyRecordView,
   type DependencyStatus,
   type DownloadQueueItemView,
-  type ExplorerClaimantView,
-  type ExplorerReconciliationListResponseView,
-  type ExplorerReconciliationView,
+  type ExplorerFileListResponseView,
+  type ExplorerReconciliationResponseView,
   type ExplorerSearchResponseView,
-  type ExplorerVerdict,
-  type ExplorerVolumeFilesResponseView,
   type FileRecordView,
   type FolderPolicyView,
   type IdentityCapabilitiesResponse,
   type IdentityRolesResponse,
+  type LocateKind,
+  type LocateResultView,
   type MediaServiceStatusView,
   type MediaStatusResponse,
   type MetricStatus,
@@ -73,16 +72,20 @@ import {
   type NotificationSeverity,
   type NotificationState,
   type ReadingView,
+  type ReconciliationSummaryView,
   type RetentionPolicyView,
   type RoleId,
   type RoleView,
+  type ScanVerdictView,
   type ThrottlingPlanView,
   type ThrottlingStepView,
   type ThresholdBehaviors,
   type ThresholdDecisionView,
   type ThresholdLevel,
   type VersioningStrategyView,
+  type VolumeClaimView,
   type VolumeDetailResponse,
+  type VolumeInfoView,
   type VolumeListResponse,
   type VolumeRecord,
   type VolumeState,
@@ -754,10 +757,11 @@ export function parseThrottlingPlan(raw: unknown): ThrottlingPlanView {
 /* ------------------------------------------------------------------ */
 
 /**
- * One inventory file row (mirrors the integrated `FileRecord`,
- * file-inventory-schema v1). The server refuses paths that are not absolute
- * POSIX (backslash/relative/`..`); the guard re-checks the shape-level
- * rule so drift cannot render.
+ * One inventory file row (mirrors the integrated `FileRecord` via
+ * `FileRecordModel`). The server refuses paths that are not absolute POSIX
+ * (backslash/relative/`..`); the guard re-checks the shape-level rule so
+ * drift cannot render. `file_id`/`created_at`/`updated_at` are honest nulls
+ * before a row is persisted.
  */
 export function parseFileRecord(raw: unknown): FileRecordView {
   const ctx = new GuardContext();
@@ -768,7 +772,7 @@ export function parseFileRecord(raw: unknown): FileRecordView {
     throw contractViolation(ctx.problems.join('; '));
   }
   return {
-    file_id: num(ctx, o, 'file_id'),
+    file_id: nullableNum(ctx, o, 'file_id'),
     volume_key: str(ctx, o, 'volume_key'),
     // Identity evidence is REQUIRED (storage/README.md §11: a scan that
     // could not observe the fs UUID carries no evidence and is refused).
@@ -780,12 +784,12 @@ export function parseFileRecord(raw: unknown): FileRecordView {
     category: enumOf(ctx, o['category'], 'category', ['media', 'backup', 'system'] as const),
     owner: str(ctx, o, 'owner'),
     last_verified: str(ctx, o, 'last_verified'),
-    created_at: str(ctx, o, 'created_at'),
-    updated_at: str(ctx, o, 'updated_at'),
+    created_at: nullableStr(ctx, o, 'created_at'),
+    updated_at: nullableStr(ctx, o, 'updated_at'),
   };
 }
 
-function parseExplorerClaimant(raw: unknown): ExplorerClaimantView {
+export function parseVolumeClaim(raw: unknown): VolumeClaimView {
   const ctx = new GuardContext();
   const o = obj(ctx, raw, 'contender');
   return {
@@ -794,108 +798,231 @@ function parseExplorerClaimant(raw: unknown): ExplorerClaimantView {
   };
 }
 
-/**
- * The §7.6/§11 locate result. Fail-closed shape rules pinned here:
- * `record` is present ONLY for `verdict: ok`; `contenders` is non-empty
- * ONLY for `identity_mismatch` (every claimant named — the lookup never
- * guesses); `volume_key`/`friendly_name` are non-null only for `ok` (a
- * mismatched/unknown path must never display a guessed drive).
- */
-export function parseExplorerSearchResponse(raw: unknown): ExplorerSearchResponseView {
+export function parseVolumeInfo(raw: unknown): VolumeInfoView {
   const ctx = new GuardContext();
-  const o = obj(ctx, raw, 'explorer search');
-  const verdict = enumOf<ExplorerVerdict>(ctx, o['verdict'], 'verdict', [
+  const o = obj(ctx, raw, 'volume info');
+  const volumeKey = str(ctx, o, 'volume_key');
+  if (volumeKey.length === 0) fail(ctx, 'volume_key', 'non-empty string', volumeKey);
+  return {
+    volume_key: volumeKey,
+    friendly_name: nullableStr(ctx, o, 'friendly_name'),
+    mount_point: nullableStr(ctx, o, 'mount_point'),
+    fs_uuid: nullableStr(ctx, o, 'fs_uuid'),
+    state: nullableStr(ctx, o, 'state'),
+  };
+}
+
+/**
+ * The §7.6/§11 locate result (RECONCILED against the SPR2-A0-06 API —
+ * probed live at `.worktrees/apic`, controlplane/app.py `locate_result_model`
+ * over storage/inventory.py `locate()`; nested shape, 4-member kind
+ * vocabulary served verbatim). The §7.6 gate pinned as SHAPE rules:
+ * - ONLY `ok` names a drive as the ANSWER: `volume_key` non-null, `record`
+ *   non-null, `record.volume_key` equals the answered key, and when
+ *   `volume` is present its key equals it too. The served `ok` carries
+ *   `contenders` = [the verified claim] (identity evidence, not ambiguity)
+ *   — any contender naming a DIFFERENT volume than the answer fails closed.
+ * - Every non-ok kind has `volume_key: null` — a refusal NEVER names a
+ *   drive as the answer (the guessed-drive drift this rule kills).
+ * - `expected_volume_key` is non-null for EVERY kind: locate always echoes
+ *   the registry expectation (an unresolved expectation answers 404
+ *   `unknown_volume` before locate runs).
+ * - `not_found` → no record, no contenders (no row exists — the honest
+ *   non-answer, served verbatim, not an error).
+ * - `identity_mismatch` → every claimant named (contenders non-empty);
+ *   a CONTESTED path (2+ claimants) carries NO record (the model refuses
+ *   to privilege one claim row); a single-claimant mismatch may carry the
+ *   claiming row as EVIDENCE (never the answer — `volume_key` is null).
+ * - `identity_unknown` → claimants named (the refusal only happens when
+ *   rows exist under an expectation with no fs UUID) and at most a single
+ *   identity (2+ distinct identities are the contested mismatch branch).
+ * - a `record` on any kind must echo the queried `path` (claim evidence
+ *   consistency); `volume`, when present, is the registry info — for ok
+ *   the ANSWER, for the other kinds the EXPECTATION (labeled by the UI).
+ */
+export function parseLocateResult(raw: unknown): LocateResultView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'locate result');
+  const kind = enumOf<LocateKind>(ctx, o['kind'], 'kind', [
     'ok',
+    'not_found',
     'identity_mismatch',
     'identity_unknown',
   ] as const);
-  const volumeKey = nullableStr(ctx, o, 'volume_key');
-  const friendlyName = nullableStr(ctx, o, 'friendly_name');
   const record =
-    o['record'] === null || o['record'] === undefined
-      ? null
-      : parseFileRecord(o['record']);
-  const contenders = arr(ctx, o, 'contenders', (c, entry) => parseExplorerClaimant(entry));
+    o['record'] === null || o['record'] === undefined ? null : parseFileRecord(o['record']);
+  const volume = o['volume'] === null || o['volume'] === undefined ? null : parseVolumeInfo(o['volume']);
+  const volumeKey = nullableStr(ctx, o, 'volume_key');
+  const expectedKey = nullableStr(ctx, o, 'expected_volume_key');
+  const contenders = arr(ctx, o, 'contenders', (c, entry) => parseVolumeClaim(entry));
+  const path = str(ctx, o, 'path');
 
-  if (verdict === 'ok') {
-    if (volumeKey === null || friendlyName === null || record === null) {
-      ctx.fail('verdict ok: requires volume_key, friendly_name and the verified record');
+  if (expectedKey === null) {
+    ctx.fail(`${kind}: expected_volume_key is required (unresolved expectations answer 404)`);
+    throw contractViolation(ctx.problems.join('; '));
+  }
+  if (record !== null && record.path !== path) {
+    ctx.fail(`${kind}: a carried record must echo the queried path (claim evidence)`);
+    throw contractViolation(ctx.problems.join('; '));
+  }
+
+  if (kind === 'ok') {
+    if (record === null || volumeKey === null) {
+      ctx.fail('kind ok: requires the verified record and the volume_key');
       throw contractViolation(ctx.problems.join('; '));
     }
-    if (contenders.length !== 0) {
-      ctx.fail('verdict ok: must not carry contenders');
+    if (record.volume_key !== volumeKey) {
+      ctx.fail('kind ok: the verified record must claim the answered volume');
       throw contractViolation(ctx.problems.join('; '));
+    }
+    if (volume !== null && volume.volume_key !== volumeKey) {
+      ctx.fail('kind ok: volume info must describe the verified volume');
+      throw contractViolation(ctx.problems.join('; '));
+    }
+    // The served ok carries its verified claim (reason identity_verified);
+    // a contender naming a different volume contradicts a VERIFIED answer.
+    for (const claim of contenders) {
+      if (claim.volume_key !== volumeKey) {
+        ctx.fail('kind ok: contenders must name the answered volume (a contradiction fails closed)');
+        throw contractViolation(ctx.problems.join('; '));
+      }
     }
   } else {
-    if (volumeKey !== null || friendlyName !== null || record !== null) {
-      ctx.fail(`${verdict}: must NOT carry volume_key/friendly_name/record (never a guessed drive)`);
+    if (volumeKey !== null) {
+      ctx.fail(`${kind}: must NOT name a drive as the answer (volume_key must be null — never a guessed drive)`);
       throw contractViolation(ctx.problems.join('; '));
     }
-    if (verdict === 'identity_mismatch' && contenders.length === 0) {
+    if (kind === 'not_found' && contenders.length !== 0) {
+      ctx.fail('kind not_found: no inventory row exists, so no contenders may be named');
+      throw contractViolation(ctx.problems.join('; '));
+    }
+    if (kind === 'identity_mismatch' && contenders.length === 0) {
       ctx.fail('identity_mismatch: must name its claimants (contenders)');
       throw contractViolation(ctx.problems.join('; '));
     }
+    if (kind === 'identity_mismatch' && contenders.length > 1 && record !== null) {
+      ctx.fail('contested path (2+ claimants): carries NO record — the lookup never privileges one claim');
+      throw contractViolation(ctx.problems.join('; '));
+    }
+    if (kind === 'identity_unknown') {
+      if (contenders.length === 0) {
+        ctx.fail('identity_unknown: must name its claimant (rows exist under an unverifiable expectation)');
+        throw contractViolation(ctx.problems.join('; '));
+      }
+      if (new Set(contenders.map((c) => c.volume_key)).size > 1) {
+        ctx.fail('identity_unknown: 2+ distinct identities is the contested identity_mismatch branch');
+        throw contractViolation(ctx.problems.join('; '));
+      }
+    }
   }
   return {
-    query: str(ctx, o, 'query'),
-    volume_key: volumeKey,
-    friendly_name: friendlyName,
-    verdict,
-    details: str(ctx, o, 'details'),
-    contenders,
+    kind,
+    path,
+    reason: nullableStr(ctx, o, 'reason'),
     record,
-    generated_at: str(ctx, o, 'generated_at'),
+    volume_key: volumeKey,
+    expected_volume_key: expectedKey,
+    contenders,
+    volume,
   };
 }
 
-export function parseExplorerVolumeFilesResponse(raw: unknown): ExplorerVolumeFilesResponseView {
+/** RECONCILED envelope: `query_path` + the nested locate result. */
+export function parseExplorerSearchResponse(raw: unknown): ExplorerSearchResponseView {
   const ctx = new GuardContext();
-  const o = obj(ctx, raw, 'explorer volume files');
+  const o = obj(ctx, raw, 'explorer search');
   return {
-    volume_key: str(ctx, o, 'volume_key'),
-    friendly_name: nullableStr(ctx, o, 'friendly_name'),
-    files: arr(ctx, o, 'files', (c, entry) => parseFileRecord(entry)),
-    count: num(ctx, o, 'count'),
     generated_at: str(ctx, o, 'generated_at'),
+    query_path: str(ctx, o, 'query_path'),
+    result: parseLocateResult(o['result']),
   };
 }
 
-function parseExplorerReconciliation(raw: unknown): ExplorerReconciliationView {
+/** RECONCILED envelope: nested `volume` info; unknown key → `volume: null`
+ *  with an (honest, C5) empty/possibly-nonempty file list, NOT an error. */
+export function parseExplorerFileListResponse(raw: unknown): ExplorerFileListResponseView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'explorer file list');
+  const volume =
+    o['volume'] === null || o['volume'] === undefined ? null : parseVolumeInfo(o['volume']);
+  const files = arr(ctx, o, 'files', (c, entry) => parseFileRecord(entry));
+  const count = num(ctx, o, 'count');
+  if (count !== files.length) {
+    ctx.fail('count: must equal the files array length');
+    throw contractViolation(ctx.problems.join('; '));
+  }
+  return {
+    generated_at: str(ctx, o, 'generated_at'),
+    volume,
+    files,
+    count,
+  };
+}
+
+function parseScanVerdict(raw: unknown): ScanVerdictView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'scan verdict');
+  return {
+    path: str(ctx, o, 'path'),
+    kind: enumOf(ctx, o['kind'], 'kind', ['new', 'changed', 'unchanged', 'missing'] as const),
+    reason: nullableStr(ctx, o, 'reason'),
+  };
+}
+
+/** RECONCILED: the LATEST single report (not a per-volume list), read from
+ *  the inventory's `inventory_scan_applied` audit event; `report: null` is
+ *  the honest unknown when no scan has ever been applied. */
+export function parseExplorerReconciliationResponse(
+  raw: unknown,
+): ExplorerReconciliationResponseView {
   const ctx = new GuardContext();
   const o = obj(ctx, raw, 'reconciliation');
-  const counts = obj(ctx, o['counts'], 'counts');
-  const drift = arr(ctx, o, 'drift', (c: GuardContext, entry: unknown) => {
-    const d = obj(c, entry, 'drift[]');
-    return {
-      path: str(c, d, 'path'),
-      kind: enumOf(c, d['kind'], 'drift[].kind', ['changed', 'missing'] as const),
-      detail: str(c, d, 'detail'),
-    };
-  });
+  const reportRaw = o['report'];
+  if (reportRaw === null || reportRaw === undefined) {
+    const source = nullableStr(ctx, o, 'source');
+    if (source !== null) {
+      ctx.fail('source: must be null when no report exists (honest unknown)');
+      throw contractViolation(ctx.problems.join('; '));
+    }
+    return { generated_at: str(ctx, o, 'generated_at'), report: null, source: null };
+  }
+  const r = obj(ctx, reportRaw, 'report');
+  const countsRaw = obj(ctx, r['counts'], 'counts');
+  const counts: Record<string, number> = {};
+  for (const [key, value] of Object.entries(countsRaw)) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      fail(ctx, `counts.${key}`, 'finite number', value);
+    }
+    counts[key] = value;
+  }
+  const drift = arr(ctx, r, 'drift', (c: GuardContext, entry: unknown) => parseScanVerdict(entry));
+  const driftTruncated = bool(ctx, r, 'drift_truncated');
+  const driftTotal = num(ctx, r, 'drift_total');
+  if (driftTotal < drift.length) {
+    ctx.fail('drift_total: must not be smaller than the served drift list');
+    throw contractViolation(ctx.problems.join('; '));
+  }
+  if (!driftTruncated && driftTotal !== drift.length) {
+    ctx.fail('drift_total: must equal the drift list length when not truncated');
+    throw contractViolation(ctx.problems.join('; '));
+  }
   return {
-    volume_key: str(ctx, o, 'volume_key'),
     generated_at: str(ctx, o, 'generated_at'),
-    counts: {
-      new: num(ctx, counts, 'new'),
-      changed: num(ctx, counts, 'changed'),
-      unchanged: num(ctx, counts, 'unchanged'),
-      missing: num(ctx, counts, 'missing'),
+    source: str(ctx, o, 'source'),
+    report: {
+      volume_key: str(ctx, r, 'volume_key'),
+      occurred_at: str(ctx, r, 'occurred_at'),
+      scanned_at: str(ctx, r, 'scanned_at'),
+      counts,
+      scan_entry_count: num(ctx, r, 'scan_entry_count'),
+      inventory_row_count: num(ctx, r, 'inventory_row_count'),
+      hash_compared: num(ctx, r, 'hash_compared'),
+      hash_unverified: num(ctx, r, 'hash_unverified'),
+      drift,
+      drift_truncated: driftTruncated,
+      drift_total: driftTotal,
+      note: str(ctx, r, 'note'),
     },
-    drift,
-    hash_compared: num(ctx, o, 'hash_compared'),
-    hash_unverified: num(ctx, o, 'hash_unverified'),
-  };
-}
-
-export function parseExplorerReconciliationListResponse(
-  raw: unknown,
-): ExplorerReconciliationListResponseView {
-  const ctx = new GuardContext();
-  const o = obj(ctx, raw, 'reconciliation list');
-  return {
-    volumes: arr(ctx, o, 'volumes', (c, entry) => parseExplorerReconciliation(entry)),
-    count: num(ctx, o, 'count'),
-    generated_at: str(ctx, o, 'generated_at'),
   };
 }
 

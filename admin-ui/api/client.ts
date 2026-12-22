@@ -17,9 +17,9 @@ import type {
   AuditResponse,
   BackupStatusListResponse,
   DependencyListResponse,
-  ExplorerReconciliationListResponseView,
+  ExplorerReconciliationResponseView,
   ExplorerSearchResponseView,
-  ExplorerVolumeFilesResponseView,
+  ExplorerFileListResponseView,
   IdentityCapabilitiesResponse,
   IdentityRolesResponse,
   MediaStatusResponse,
@@ -57,7 +57,7 @@ export interface AdminTransport {
  * Served by the integrated API (controlplane/README.md §2): volumes, volume
  * detail, volume dependencies, merged audit, identity roles/capabilities.
  * Mock-only (deferred server-side, §4): explorer/search, admission
- * admission decision/policy stores, backup/users, media/status. The Storage Explorer routes are contract-first per the SPR2-A0-06 brief (parallel task).
+ * admission decision/policy stores, backup/users, media/status. The Storage Explorer routes are INTEGRATED (SPR2-A0-06) and the UI pins are RECONCILED to the served shapes (SPR2-A6-05-r1/r2, A8-11 §5.2).
  */
 export const ENDPOINTS = {
   volumes: '/api/v1/volumes',
@@ -73,7 +73,7 @@ export const ENDPOINTS = {
   notifications: '/api/v1/notifications',
   identityRoles: '/api/v1/identity/roles',
   identityCapabilities: '/api/v1/identity/capabilities',
-  /** Storage Explorer (SPR2-A0-06 contract-first; storage/README.md §11
+  /** Storage Explorer (SPR2-A0-06 INTEGRATED; storage/README.md §11
    *  LocateResult semantics). The path search answers the §7.6 question
    *  with a first-class identity verdict. `POST /explorer/scan-ingest` is
    *  R2-gated scan ingestion — NOT a UI concern; never called here. */
@@ -110,13 +110,16 @@ export interface OlympusAdminClient {
    *  (`GET /api/v1/audit?volume_key=…`). */
   listVolumeAudit(volumeKey: string): Promise<AuditResponse>;
   /** §7.6 file→drive lookup by path — the answer carries a FIRST-CLASS
-   *  identity verdict (`ok | identity_mismatch | identity_unknown`, §11
-   *  LocateResult semantics); mismatched/unknown results never name a drive. */
+   *  identity verdict (`ok | not_found | identity_mismatch |
+   *  identity_unknown`, §11 LocateResult semantics served verbatim);
+   *  mismatched/unknown/not_found results never name a drive as the answer. */
   locateFile(path: string): Promise<ExplorerSearchResponseView>;
-  /** §7.7 per-volume inventory (browse/filter). */
-  listVolumeFiles(volumeKey: string): Promise<ExplorerVolumeFilesResponseView>;
-  /** §7.7 reconciliation summary (counts + drift/orphans per volume). */
-  listReconciliation(): Promise<ExplorerReconciliationListResponseView>;
+  /** §7.7 per-volume inventory (browse/filter). Unknown keys answer
+   *  `volume: null` honestly, not an error. */
+  listVolumeFiles(volumeKey: string): Promise<ExplorerFileListResponseView>;
+
+  /** §7.7 reconciliation: the LATEST single report (null = no scan ever; honest unknown). */
+  getReconciliation(): Promise<ExplorerReconciliationResponseView>;
   listAdmissionDecisions(): Promise<AdmissionDecisionListResponse>;
   getAdmissionPolicy(): Promise<AdmissionPolicyResponse>;
   listNotifications(query?: NotificationQuery): Promise<NotificationListResponseView>;
@@ -149,11 +152,11 @@ export function createClient(transport: AdminTransport): OlympusAdminClient {
         query: { path },
       }),
     listVolumeFiles: (volumeKey) =>
-      transport.request<ExplorerVolumeFilesResponseView>(
+      transport.request<ExplorerFileListResponseView>(
         resolvePath(ENDPOINTS.explorerVolumeFiles, volumeKey),
       ),
-    listReconciliation: () =>
-      transport.request<ExplorerReconciliationListResponseView>(ENDPOINTS.explorerReconciliation),
+    getReconciliation: () =>
+      transport.request<ExplorerReconciliationResponseView>(ENDPOINTS.explorerReconciliation),
     listAdmissionDecisions: () =>
       transport.request<AdmissionDecisionListResponse>(ENDPOINTS.admissionDecisions),
     getAdmissionPolicy: () =>

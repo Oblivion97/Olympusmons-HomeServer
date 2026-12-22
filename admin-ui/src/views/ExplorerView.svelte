@@ -2,9 +2,9 @@
   import { onMount } from 'svelte';
   import type { OlympusAdminClient } from '../../api/client';
   import type {
+    ExplorerFileListResponseView,
+    ExplorerReconciliationResponseView,
     ExplorerSearchResponseView,
-    ExplorerVolumeFilesResponseView,
-    ExplorerReconciliationListResponseView,
   } from '../../api/types';
   import { ApiProblem, isApiProblem } from '../../api/errors';
   import Notice from '../lib/components/Notice.svelte';
@@ -12,37 +12,35 @@
   import { formatBytes, formatTimestamp } from '../lib/format';
 
   /**
-   * Storage Explorer (ARCHITECTURE §7.6, §7.7) — wired to the SPR2-A0-06
-   * explorer contract (contract-first; storage/README.md §11 semantics).
+   * Storage Explorer (ARCHITECTURE §7.6, §7.7) — wired to the INTEGRATED
+   * SPR2-A0-06 API (RECONCILED per A8-11 §5.2: nested locate result,
+   * 4-member kind vocabulary, registry-resolved `volume` info, the LATEST
+   * single reconciliation report). The §11 SEMANTIC pins are unchanged:
    *
-   * THE §7.6 GATE: a wrong answer is worse than an honest unknown. The
-   * identity verdicts `identity_mismatch` and `identity_unknown` are
-   * rendered as FIRST-CLASS result states with explanatory copy — the view
-   * never names a guessed drive, and only `verdict: ok` (expected-identity
-   * verification PASSED: volume key + fs UUID evidence) displays a physical
-   * volume. Contested/mismatched diagnostics render verbatim with every
-   * claimant named (§11: the lookup never guesses; remediation is an
-   * explicit remove_volume, which is a mutation and stays disabled here).
+   * THE §7.6 GATE: a wrong answer is worse than an honest unknown. Only
+   * `kind: ok` (expected-identity verification PASSED) displays a physical
+   * volume AS THE ANSWER. `identity_mismatch` / `identity_unknown` /
+   * `not_found` are explicit result states: the lookup never guesses, and
+   * the `volume` info attached to the refusals is labeled as the EXPECTED
+   * identity — never as the answer.
    */
   let { client }: { client: OlympusAdminClient } = $props();
 
   let pathQuery = $state('');
   let result: ExplorerSearchResponseView | null = $state(null);
-  let volumeFiles: ExplorerVolumeFilesResponseView | null = $state(null);
-  let reconciliation: ExplorerReconciliationListResponseView | null = $state(null);
+  let volumeFiles: ExplorerFileListResponseView | null = $state(null);
+  let reconciliation: ExplorerReconciliationResponseView | null = $state(null);
   let problem: ApiProblem | null = $state(null);
   let searching = $state(false);
   let browseLoading = $state(true);
   const live = $derived(client.source.mode === 'http');
 
   onMount(async () => {
-    // §7.7 side panels: per-volume inventory + reconciliation summary.
-    // Fail-closed: a failure here renders its own degraded banner and the
-    // search stays usable.
+    // §7.7 side panels: the latest reconciliation + one volume's inventory.
     try {
-      reconciliation = await client.listReconciliation();
-      if (reconciliation.volumes.length > 0) {
-        volumeFiles = await client.listVolumeFiles(reconciliation.volumes[0]!.volume_key);
+      reconciliation = await client.getReconciliation();
+      if (reconciliation.report !== null) {
+        volumeFiles = await client.listVolumeFiles(reconciliation.report.volume_key);
       }
     } catch (cause) {
       problem = isApiProblem(cause) ? cause : new ApiProblem('unavailable', String(cause));
@@ -77,6 +75,13 @@
       browseLoading = false;
     }
   }
+
+  const kindLabels: Record<string, string> = {
+    ok: 'Located — identity verified',
+    not_found: 'Not in the inventory — honest non-answer',
+    identity_mismatch: 'Identity mismatch — no drive named',
+    identity_unknown: 'Identity unknown — lookup refused, fail closed',
+  };
 </script>
 
 <h2>Storage Explorer</h2>
@@ -117,29 +122,30 @@
   {/if}
 
   {#if result}
-    {#if result.verdict === 'ok'}
+    {@const located = result.result}
+    {#if located.kind === 'ok'}
       <article class="result ok" data-testid="locate-result-ok">
-        <h4>Located — identity verified</h4>
+        <h4>{kindLabels.ok}</h4>
         <dl>
           <dt>File (§7.6)</dt>
-          <dd><code>{result.record!.path}</code></dd>
-          <dt>Physical drive</dt>
+          <dd><code>{located.record!.path}</code></dd>
+          <dt>Physical drive (the answer)</dt>
           <dd data-testid="located-drive">
-            <strong>{result.friendly_name}</strong>
-            <span class="muted">({result.volume_key})</span>
+            <strong>{located.volume?.friendly_name ?? 'unknown (registry has no name)'}</strong>
+            <span class="muted">({located.volume_key})</span>
           </dd>
           <dt>Identity evidence at scan time</dt>
-          <dd><code>{result.record!.fs_uuid_seen_at_scan}</code> — matches the expected filesystem UUID</dd>
+          <dd><code>{located.record!.fs_uuid_seen_at_scan}</code> — matches the expected filesystem UUID</dd>
           <dt>Size</dt>
-          <dd>{formatBytes(result.record!.size_bytes)} · modified {formatTimestamp(result.record!.mtime)}</dd>
+          <dd>{formatBytes(located.record!.size_bytes)} · modified {formatTimestamp(located.record!.mtime)}</dd>
           <dt>Owner</dt>
-          <dd>{result.record!.owner}</dd>
+          <dd>{located.record!.owner}</dd>
           <dt>Category</dt>
-          <dd>{result.record!.category}</dd>
+          <dd>{located.record!.category}</dd>
           <dt>Content hash</dt>
-          <dd>{result.record!.content_hash ?? 'not verified by hash (size+mtime only)'}</dd>
+          <dd>{located.record!.content_hash ?? 'not verified by hash (size+mtime only)'}</dd>
           <dt>Last verified</dt>
-          <dd>{formatTimestamp(result.record!.last_verified)}</dd>
+          <dd>{formatTimestamp(located.record!.last_verified)}</dd>
         </dl>
         <p class="muted">
           A path alone never proves location: this answer passed the §7.6
@@ -147,44 +153,99 @@
           against the registry expectation).
         </p>
       </article>
-    {:else if result.verdict === 'identity_mismatch'}
+    {:else if located.kind === 'identity_mismatch'}
       <article class="result mismatch" data-testid="locate-result-mismatch" role="note">
-        <h4>Identity mismatch — no drive named</h4>
+        <h4>{kindLabels.identity_mismatch}</h4>
         <p>
-          {result.details}
+          Cause (served verbatim): <code data-testid="mismatch-reason">{located.reason ?? 'unknown'}</code>
+          {#if located.contenders.length > 1}
+            — <strong data-testid="contested-marker">CONTESTED path</strong>: {located.contenders.length} distinct
+            volume identities claim it; no single claim is privileged.
+          {/if}
         </p>
-        {#if result.contenders.length > 0}
-          <h5>Claiming identities (every claimant named — the lookup never guesses)</h5>
-          <table>
-            <caption class="sr-only">Contending volume identities for this path</caption>
-            <thead>
-              <tr><th scope="col">Volume key</th><th scope="col">Scan-time fs UUID</th></tr>
-            </thead>
-            <tbody>
-              {#each result.contenders as contender (contender.volume_key + contender.fs_uuid_seen_at_scan)}
-                <tr data-testid="contender-row">
-                  <td><code>{contender.volume_key}</code></td>
-                  <td><code>{contender.fs_uuid_seen_at_scan}</code></td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+        <p>
+          §7.6 gate: a wrong answer is worse than an honest unknown — this
+          result deliberately names NO drive. Detection is sticky: remediation
+          is an explicit <code>remove_volume</code> of the stale claimant (a
+          mutation — not offered in this read-only UI).
+        </p>
+        {#if located.volume && located.expected_volume_key}
+          <p class="muted">
+            What the registry EXPECTED here: <code>{located.expected_volume_key}</code>
+            {#if located.volume.friendly_name}
+              ({located.volume.friendly_name})
+            {/if}
+            — shown for context, not as the answer.
+          </p>
+        {/if}
+        {#if located.record}
+          <p class="muted" data-testid="claim-evidence">
+            Claiming row (evidence, NOT the answer):
+            <code>{located.record.path}</code> · owner {located.record.owner} ·
+            scan-time fs UUID <code>{located.record.fs_uuid_seen_at_scan}</code>
+          </p>
+        {/if}
+        <h5>Claiming identities (every claimant named — the lookup never guesses)</h5>
+        <table>
+          <caption class="sr-only">Contending volume identities for this path</caption>
+          <thead>
+            <tr><th scope="col">Volume key</th><th scope="col">Scan-time fs UUID</th></tr>
+          </thead>
+          <tbody>
+            {#each located.contenders as contender (contender.volume_key + contender.fs_uuid_seen_at_scan)}
+              <tr data-testid="contender-row">
+                <td><code>{contender.volume_key}</code></td>
+                <td><code>{contender.fs_uuid_seen_at_scan}</code></td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </article>
+    {:else if located.kind === 'identity_unknown'}
+      <article class="result unknown" data-testid="locate-result-unknown" role="note">
+        <h4>{kindLabels.identity_unknown}</h4>
+        <p>
+          Cause (served verbatim): <code data-testid="unknown-reason">{located.reason ?? 'unknown'}</code>
+        </p>
+        <p>
+          The expected volume identity carries no filesystem UUID, so the
+          scan evidence for this path cannot be verified. The lookup is
+          refused, fail closed (§11).
+        </p>
+        {#if located.volume && located.expected_volume_key}
+          <p class="muted">
+            What the registry EXPECTED here: <code>{located.expected_volume_key}</code>
+            {#if located.volume.friendly_name}
+              ({located.volume.friendly_name})
+            {/if}
+            {#if located.volume.fs_uuid === null}
+              — the expected identity has <strong>no filesystem UUID</strong>
+            {/if}
+            — shown for context, not as the answer.
+          </p>
+        {/if}
+        {#if located.record}
+          <p class="muted" data-testid="claim-evidence">
+            Claiming row (evidence, NOT the answer):
+            <code>{located.record.path}</code> · owner {located.record.owner} ·
+            scan-time fs UUID <code>{located.record.fs_uuid_seen_at_scan}</code>
+          </p>
         {/if}
         <p class="muted">
-          §7.6 gate: a wrong answer is worse than an honest unknown — this
-          result deliberately names NO drive. Detection is sticky until the
-          stale claimant's rows are removed explicitly (a mutation — not
-          offered in this read-only UI).
+          No drive can be honestly named from the available evidence.
         </p>
       </article>
     {:else}
-      <article class="result unknown" data-testid="locate-result-unknown" role="note">
-        <h4>Identity unknown — lookup refused, fail closed</h4>
-        <p>{result.details}</p>
+      <article class="result unknown" data-testid="locate-result-not-found" role="note">
+        <h4>{kindLabels.not_found}</h4>
+        <p>
+          No inventory row claims <code>{located.path}</code>. The explorer
+          answers only what the inventory can verify — an unknown path is not
+          a located file (§11: served verbatim, not an error).
+        </p>
         <p class="muted">
-          No drive can be honestly named from the available evidence (§11:
-          an expectation without fs UUID cannot be verified; a path with no
-          inventory row is not a located file).
+          The registry expected a volume at <code>{located.expected_volume_key}</code>;
+          no drive is named — there is no verified evidence for this path.
         </p>
       </article>
     {/if}
@@ -193,32 +254,35 @@
 
 <section aria-labelledby="browse-heading">
   <h3 id="browse-heading">Per-volume inventory (§7.7)</h3>
-  {#if reconciliation && reconciliation.volumes.length > 0}
-    <p class="muted">
-      Inventoried volumes: {reconciliation.volumes.map((v) => v.volume_key).join(', ')}
-    </p>
+  {#if reconciliation && reconciliation.report}
+    {@const report = reconciliation.report}
     <div class="volume-tabs" role="group" aria-label="Choose a volume to browse">
-      {#each reconciliation.volumes as rec (rec.volume_key)}
-        <button
-          type="button"
-          class:active={volumeFiles?.volume_key === rec.volume_key}
-          onclick={() => void browseVolume(rec.volume_key)}
-        >
-          {rec.volume_key}
-        </button>
-      {/each}
+      <button
+        type="button"
+        class:active={volumeFiles?.volume?.volume_key === report.volume_key}
+        onclick={() => void browseVolume(report.volume_key)}
+      >
+        {report.volume_key}
+      </button>
     </div>
   {/if}
   {#if browseLoading}
     <p role="status">Loading volume inventory…</p>
   {:else if volumeFiles}
     {#if volumeFiles.files.length === 0}
-      <p class="muted">No inventory rows for {volumeFiles.volume_key}.</p>
+      <p class="muted" data-testid="volume-files-empty">
+        No inventory rows for <code>{volumeFiles.volume?.volume_key ?? 'the requested key'}</code>.
+        {#if volumeFiles.volume === null}
+          The registry does not currently list this key — served honestly as
+          an unknown identity (C5), not an error.
+        {/if}
+      </p>
     {:else}
       <table data-testid="volume-files">
         <caption>
           {volumeFiles.count} inventoried file{volumeFiles.count === 1 ? '' : 's'} on
-          {volumeFiles.friendly_name ?? volumeFiles.volume_key} (§7.7 browse — sorted by path)
+          {volumeFiles.volume?.friendly_name ?? volumeFiles.volume?.volume_key ?? 'an unknown volume identity'}
+          (§7.7 browse — sorted by path)
         </caption>
         <thead>
           <tr>
@@ -232,7 +296,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each volumeFiles.files as file (file.file_id)}
+          {#each volumeFiles.files as file, index (file.volume_key + file.path + String(index))}
             <tr>
               <th scope="row"><code>{file.path}</code></th>
               <td>{file.category}</td>
@@ -253,46 +317,62 @@
   {/if}
 </section>
 
-{#if reconciliation && reconciliation.volumes.length > 0}
+{#if reconciliation}
   <section aria-labelledby="reconciliation-heading">
     <h3 id="reconciliation-heading">Scan reconciliation &amp; orphans (§7.7)</h3>
     <p class="muted">
-      The latest persisted scan per volume. <strong>changed</strong> files were
-      modified outside the application; <strong>missing</strong> entries are
-      the §7.7 orphaned view — a scan never deletes, so drift stays visible
-      until an explicit removal. <code>hash_unverified</code> pairs (size+mtime
-      equal, no hash on one side) are counted transparently, never guessed.
+      The LATEST persisted scan report (read from the inventory's
+      <code>inventory_scan_applied</code> audit trail). <strong>changed</strong>
+      files were modified outside the application; <strong>missing</strong>
+      entries are the §7.7 orphaned view — a scan never deletes, so drift
+      stays visible until an explicit removal.
     </p>
-    {#each reconciliation.volumes as rec (rec.volume_key)}
+    {#if reconciliation.report === null}
+      <p class="muted" data-testid="reconciliation-unknown" role="status">
+        No scan has ever been applied — the honest unknown (the API serves
+        <code>report: null</code>), never a fabricated clean state.
+      </p>
+    {:else}
+      {@const report = reconciliation.report}
       <article class="reconciliation" data-testid="reconciliation-card">
-        <h4>{rec.volume_key}</h4>
+        <h4>{report.volume_key}</h4>
         <p data-testid="reconciliation-counts">
-          new: {rec.counts.new} · changed: <strong class="drift-yes">{rec.counts.changed}</strong> ·
-          unchanged: {rec.counts.unchanged} · missing: <strong class="drift-yes">{rec.counts.missing}</strong>
-          · hash-verified comparisons: {rec.hash_compared} · hash-unverified: {rec.hash_unverified}
-          <span class="muted">(scanned {formatTimestamp(rec.generated_at)})</span>
+          new: {report.counts['new'] ?? 0} · changed: <strong class="drift-yes">{report.counts['changed'] ?? 0}</strong> ·
+          unchanged: {report.counts['unchanged'] ?? 0} · missing: <strong class="drift-yes">{report.counts['missing'] ?? 0}</strong>
+          · scan entries: {report.scan_entry_count} · inventory rows: {report.inventory_row_count}
+          · hash-verified comparisons: {report.hash_compared} · hash-unverified: {report.hash_unverified}
+          <span class="muted">(scanned {formatTimestamp(report.scanned_at)}, applied {formatTimestamp(report.occurred_at)})</span>
         </p>
-        {#if rec.drift.length === 0}
+        {#if report.drift_truncated}
+          <p class="muted" data-testid="drift-truncated">
+            Drift list truncated for event-size hygiene: showing {report.drift.length} of
+            {report.drift_total} entries (never a silent omission — the flag is explicit).
+          </p>
+        {/if}
+        {#if report.drift.length === 0}
           <p class="muted">No drift recorded.</p>
         {:else}
           <table>
-            <caption class="sr-only">Drift list for {rec.volume_key} (sorted by path)</caption>
+            <caption class="sr-only">Drift list for {report.volume_key} (sorted by path)</caption>
             <thead>
-              <tr><th scope="col">Kind</th><th scope="col">Path</th><th scope="col">Detail</th></tr>
+              <tr><th scope="col">Kind</th><th scope="col">Path</th><th scope="col">Reason</th></tr>
             </thead>
             <tbody>
-              {#each rec.drift as entry (entry.path)}
+              {#each report.drift as entry, index (entry.path + entry.kind + String(index))}
                 <tr data-testid="drift-row">
                   <td><strong>{entry.kind}</strong></td>
                   <td><code>{entry.path}</code></td>
-                  <td>{entry.detail}</td>
+                  <td>{entry.reason ?? '—'}</td>
                 </tr>
               {/each}
             </tbody>
           </table>
         {/if}
+        {#if report.note}
+          <p class="muted">{report.note}</p>
+        {/if}
       </article>
-    {/each}
+    {/if}
   </section>
 {/if}
 

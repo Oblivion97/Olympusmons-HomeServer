@@ -46,11 +46,12 @@ afterEach(() => {
 
 /** A fetch-mock that behaves like the integrated API: reconciled GET routes
  *  succeed (served by a MockAdapter standing in for the server), the
- *  DEFERRED surfaces answer 404 not_found like the live API does. */
+ *  DEFERRED surfaces answer 404 not_found like the live API does. The
+ *  explorer surfaces (SPR2-A0-06) are INTEGRATED and served by the MockAdapter
+ *  here — RECONCILED pins, A8-11 §5.2 resolved. */
 function integratedApiTransport(): AdminTransport {
   const server = new MockAdapter();
   const DEFERRED = new Set<string>([
-    ENDPOINTS.explorerSearch,
     ENDPOINTS.admissionDecisions,
     ENDPOINTS.admissionPolicy,
     ENDPOINTS.backupUsers,
@@ -273,7 +274,7 @@ describe('http-mode rendering (fetch-mocked, reconciled shapes)', () => {
   });
 
   it('renders the deferred surfaces as visible degraded banners (not_found)', async () => {
-    // Explorer is now contract-first wired (SPR2-A0-06); the remaining
+    // Explorer is RECONCILED to the merged SPR2-A0-06 API; the remaining
     // deferred read surface with a view is backup/users.
     const backupTarget = render(BackupView, { client: httpModeClient });
     expect(backupTarget.textContent).toContain('deferred server-side');
@@ -300,7 +301,7 @@ describe('http-mode rendering (fetch-mocked, reconciled shapes)', () => {
   });
 });
 
-describe('ExplorerView (SPR2-A0-06 contract-first, §11 verdicts)', () => {
+describe('ExplorerView (SPR2-A0-06 RECONCILED, §11 verdicts served verbatim)', () => {
   function search(target: HTMLElement, value: string): void {
     const input = target.querySelector<HTMLInputElement>('#explorer-path')!;
     input.value = value;
@@ -329,38 +330,79 @@ describe('ExplorerView (SPR2-A0-06 contract-first, §11 verdicts)', () => {
 
   it('renders identity_mismatch as a FIRST-CLASS result — no drive named, claimants listed', async () => {
     const target = render(ExplorerView, { client: mockClient });
-    // Swapped-disk scenario.
+    // Swapped-disk scenario. POSTURE (reconciled design): only `ok` renders
+    // the answer card; for refusal kinds the served `volume` is the
+    // EXPECTED identity's info, explicitly labeled as such — never the answer.
     search(target, '/srv/media/library/movies/movie-sample-1080p.mkv');
     await vi.waitFor(() => {
       expect(target.querySelector('[data-testid="locate-result-mismatch"]')).not.toBeNull();
     });
+    // No ok-result element exists — no drive is named AS THE ANSWER.
+    expect(target.querySelector('[data-testid="locate-result-ok"]')).toBeNull();
+    expect(target.querySelector('[data-testid="located-drive"]')).toBeNull();
     let banner = target.querySelector('[data-testid="locate-result-mismatch"]')?.textContent ?? '';
     expect(banner).toContain('Identity mismatch — no drive named');
+    // The probed served reason renders verbatim.
+    expect(banner).toContain('fs_uuid_mismatch_vs_expected');
     expect(banner).toContain('a wrong answer is worse than an honest unknown');
-    expect(banner).toContain('fs:3f2a9c1d5e7b4062');
-    expect(banner).not.toContain('Media Drive Alpha');
+    // The expected-volume key, labeled as the expectation (the friendly name
+    // may ride along FOR CONTEXT, never as the answer):
+    expect(banner).toContain('What the registry EXPECTED here: fs:3f2a9c1d5e7b4062');
+    expect(banner).toContain('shown for context, not as the answer');
+    // The single claim row is served as EVIDENCE, explicitly not the answer.
+    expect(banner).toContain('Claiming row (evidence, NOT the answer)');
 
-    // Contested path: BOTH claimants named.
+    // Contested path: BOTH claimants named, CONTESTED marker, explicit
+    // remove_volume remediation copy (storage/README.md §11: sticky until
+    // the stale claimant's rows are removed explicitly).
     search(target, '/srv/media/library/movies/contested-sample.mkv');
     await vi.waitFor(() => {
       expect(target.querySelectorAll('[data-testid="contender-row"]').length).toBe(2);
     });
     banner = target.querySelector('[data-testid="locate-result-mismatch"]')?.textContent ?? '';
-    expect(banner).toContain('CONTESTED');
+    expect(target.querySelector('[data-testid="locate-result-ok"]')).toBeNull();
+    expect(banner).toContain('path_claimed_by_multiple_volumes'); // probed reason, verbatim
+    expect(target.querySelector('[data-testid="contested-marker"]')?.textContent).toContain('CONTESTED');
     expect(banner).toContain('fs:2b4d6f8a13579bdf');
-    expect(banner).toContain('remediation is an explicit remove_volume');
+    expect(banner).toContain('fs:3f2a9c1d5e7b4062');
+    expect(banner).toContain('remove_volume');
+    // A contested result privileges NO claim: the model serves record null.
+    expect(banner).not.toContain('Claiming row (evidence, NOT the answer)');
   });
 
   it('renders identity_unknown as a refused, fail-closed result', async () => {
     const target = render(ExplorerView, { client: mockClient });
-    search(target, '/srv/archive/unknown-identity-sample.mkv');
+    // API semantics (probed storage/inventory.py + app.py): identity_unknown
+    // = an EXPECTATION EXISTS but carries no fs UUID (the pending volume at
+    // /srv/pending), refused; a path under NO registered mount must instead
+    // answer the typed unknown_volume error (pinned below).
+    search(target, '/srv/pending/unknown-identity-sample.mkv');
     await vi.waitFor(() => {
       expect(target.querySelector('[data-testid="locate-result-unknown"]')).not.toBeNull();
     });
+    expect(target.querySelector('[data-testid="locate-result-ok"]')).toBeNull();
     const banner = target.querySelector('[data-testid="locate-result-unknown"]')?.textContent ?? '';
     expect(banner).toContain('Identity unknown — lookup refused, fail closed');
+    expect(banner).toContain('expected_identity_has_no_fs_uuid'); // probed reason, verbatim
+    expect(banner).toContain('part:d4e5f6a7-3333-4444-5555-777788899999');
+    expect(banner).toContain('no filesystem UUID');
+    expect(banner).toContain('shown for context, not as the answer');
+    // The single claim row rides as EVIDENCE; no drive is named as the answer.
+    expect(banner).toContain('Claiming row (evidence, NOT the answer)');
+    expect(banner).toContain('/srv/pending/unknown-identity-sample.mkv');
+    // The /srv/archive expectation HAS an fs UUID — it is not the
+    // identity_unknown scenario (a probe there would be not_found/mismatch).
     expect(banner).not.toContain('Archive Drive Charlie');
-    expect(banner).not.toContain('fs:9e8d7c6b50a41322');
+
+    // Contrast (the rule the fixture choice encodes): a path under no
+    // registered mount → typed unknown_volume problem, NOT a refusal verdict.
+    search(target, '/mnt/external/nowhere.bin');
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="problem-banner"]')?.textContent).toContain(
+        'unknown_volume',
+      );
+    });
+    expect(target.querySelector('[data-testid="locate-result-unknown"]')).toBeNull();
   });
 
   it('renders the per-volume inventory and the §7.7 reconciliation with drift', async () => {
@@ -368,25 +410,34 @@ describe('ExplorerView (SPR2-A0-06 contract-first, §11 verdicts)', () => {
     await vi.waitFor(() => {
       expect(target.querySelector('[data-testid="volume-files"]')).not.toBeNull();
     });
-    // Default browse volume = the first inventoried volume (Alpha).
+    // Reconciled view: the initial browse is the LATEST REPORT's volume
+    // (Alpha — the single report's volume_key button drives it).
     const files = target.querySelector('[data-testid="volume-files"]')?.textContent ?? '';
     expect(files).toContain('/srv/media/library/movies/movie-sample-1080p.mkv');
     expect(files).toContain('jellyfin');
+    // The single report's volume-key browse button exists.
+    const tabs = [...target.querySelectorAll('.volume-tabs button')].map((b) => b.textContent);
+    expect(tabs).toEqual(['fs:3f2a9c1d5e7b4062']);
 
+    // RECONCILED contract: the API serves the LATEST SINGLE report
+    // ({generated_at, report, source}) — exactly one card, not a list.
     const recs = [...target.querySelectorAll('[data-testid="reconciliation-card"]')];
-    expect(recs.length).toBe(2);
+    expect(recs.length).toBe(1);
     const driftRows = [...target.querySelectorAll('[data-testid="drift-row"]')];
-    expect(driftRows.length).toBe(2);
-    const counts = [...target.querySelectorAll('[data-testid="reconciliation-counts"]')]
-      .map((el) => el.textContent)
-      .join(' ');
+    expect(driftRows.length).toBe(2); // buildReconciliation: changed 1 + missing 1
+    const counts =
+      target.querySelector('[data-testid="reconciliation-counts"]')?.textContent ?? '';
+    // Counts from buildReconciliation (changed: 1, missing: 1).
+    expect(counts).toContain('changed: 1');
     expect(counts).toContain('missing: 1');
+    expect(counts).toContain('hash-unverified: 1');
     expect(target.textContent).toContain('hash-unverified');
     // §7.7 honesty: a scan never deletes — the orphan stays visible.
+    expect(target.textContent).toContain('a scan never deletes');
     expect(target.textContent).toContain('orphaned/missing');
   });
 
-  it('shows the degraded banner when the explorer call fails (never fabricated data)', async () => {
+  it('renders the degraded banner when the explorer call fails (never fabricated data)', async () => {
     const failingTransport: AdminTransport = {
       source: { mode: 'http', note: 'live control-plane API at http://127.0.0.1:8080' },
       request: () =>
@@ -405,6 +456,29 @@ describe('ExplorerView (SPR2-A0-06 contract-first, §11 verdicts)', () => {
     const banner = target.querySelector('[data-testid="problem-banner"]')?.textContent ?? '';
     expect(banner).toContain('OLYMPUS_INVENTORY_DB');
     expect(banner).toContain('never fabricates data');
+  });
+
+  it('renders the SAME verdicts through the http path (fetch-mocked integrated API, RECONCILED)', async () => {
+    // The A8-11 §5.2 reconciliation proved end-to-end: the reconciled shapes
+    // travel the validating HTTP transport (not just the mock) and render.
+    const target = render(ExplorerView, { client: httpModeClient });
+    expect(target.textContent).toContain('Live explorer data');
+    await vi.waitFor(() => {
+      // The LATEST single report drives the initial browse.
+      expect(target.querySelector('[data-testid="reconciliation-card"]')).not.toBeNull();
+    });
+    search(target, '/srv/media/library/movies/movie-sample-1080p.mkv');
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="locate-result-mismatch"]')).not.toBeNull();
+    });
+    expect(target.querySelector('[data-testid="locate-result-ok"]')).toBeNull();
+    search(target, '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg');
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="locate-result-ok"]')).not.toBeNull();
+    });
+    expect(target.querySelector('[data-testid="located-drive"]')?.textContent).toContain(
+      'Backup Drive Bravo',
+    );
   });
 });
 

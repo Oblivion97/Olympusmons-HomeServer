@@ -35,9 +35,9 @@ import {
   parseBackupUserStatus,
   parseDependencyListResponse,
   parseDependencyRecord,
-  parseExplorerReconciliationListResponse,
+  parseExplorerFileListResponse,
+  parseExplorerReconciliationResponse,
   parseExplorerSearchResponse,
-  parseExplorerVolumeFilesResponse,
   parseFileRecord,
   parseIdentityCapabilitiesResponse,
   parseIdentityRolesResponse,
@@ -608,7 +608,7 @@ describe('alternative-option invariant (decision.py §9.4 — LOW-2 fix)', () =>
   });
 });
 
-describe('explorer + notification envelopes', () => {
+describe('explorer + notification envelopes (RECONCILED SPR2-A0-06 shapes)', () => {
   it('round-trips FileRecord rows (§11: identity evidence required, POSIX paths)', () => {
     for (const file of buildFileInventory()) {
       const parsed = parseFileRecord(JSON.parse(JSON.stringify(file)));
@@ -633,101 +633,171 @@ describe('explorer + notification envelopes', () => {
     expect(() => parseFileRecord(relative)).toThrow(/absolute POSIX/);
   });
 
-  it('pins the §11 locate verdicts: ok, identity_mismatch (contested + swapped), identity_unknown', () => {
-    // ok — verified: record + volume identity + friendly name.
+  it('pins the §11 locate kinds VERBATIM (probed SPR2-A0-06 API shapes)', () => {
+    // ok — verified: nested record + volume info + registry answer + the
+    // verified claim as contender (probed: reason identity_verified; the
+    // model's ok carries its single claim in contenders).
     const ok = buildLocateResult('/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg');
-    expect(ok.verdict).toBe('ok');
-    expect(ok.volume_key).toBe('fs:7c1d3e5f9012ab34');
-    expect(ok.friendly_name).toBe('Backup Drive Bravo');
-    expect(ok.record?.path).toContain('photo-batch-0001.jpg');
-    expect(ok.contenders).toEqual([]);
+    expect(ok.result.kind).toBe('ok');
+    expect(ok.query_path).toBe('/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg');
+    expect(ok.result.reason).toBe('identity_verified');
+    expect(ok.result.volume_key).toBe('fs:7c1d3e5f9012ab34');
+    expect(ok.result.volume?.friendly_name).toBe('Backup Drive Bravo');
+    expect(ok.result.record?.path).toContain('photo-batch-0001.jpg');
+    expect(ok.result.contenders).toEqual([
+      { volume_key: 'fs:7c1d3e5f9012ab34', fs_uuid_seen_at_scan: '7c1d3e5f-9012-ab34-8c7d-665544332211' },
+    ]);
     expect(parseExplorerSearchResponse(JSON.parse(JSON.stringify(ok)))).toEqual(ok);
 
-    // identity_mismatch — swapped-disk scenario: NO drive named, claimant listed.
+    // identity_mismatch — swapped-disk scenario: NO drive named as the
+    // answer (volume_key null), the claimant listed, the expected key +
+    // info attached for context, and the single claim row attached as
+    // EVIDENCE (probed storage/inventory.py behavior).
     const mismatch = buildLocateResult('/srv/media/library/movies/movie-sample-1080p.mkv');
-    expect(mismatch.verdict).toBe('identity_mismatch');
-    expect(mismatch.volume_key).toBeNull();
-    expect(mismatch.friendly_name).toBeNull();
-    expect(mismatch.record).toBeNull();
-    expect(mismatch.contenders.length).toBeGreaterThan(0);
+    expect(mismatch.result.kind).toBe('identity_mismatch');
+    expect(mismatch.result.reason).toBe('fs_uuid_mismatch_vs_expected');
+    expect(mismatch.result.volume_key).toBeNull();
+    expect(mismatch.result.record?.path).toBe('/srv/media/library/movies/movie-sample-1080p.mkv');
+    expect(mismatch.result.contenders.length).toBe(1);
+    expect(mismatch.result.expected_volume_key).toBe('fs:3f2a9c1d5e7b4062');
+    expect(mismatch.result.volume?.volume_key).toBe('fs:3f2a9c1d5e7b4062');
 
-    // identity_mismatch — contested path: every claimant named.
+    // identity_mismatch — contested path: every claimant named, NO record
+    // (one claim is never privileged), probed reason verbatim.
     const contested = buildLocateResult('/srv/media/library/movies/contested-sample.mkv');
-    expect(contested.verdict).toBe('identity_mismatch');
-    expect(contested.contenders).toHaveLength(2);
-    expect(new Set(contested.contenders.map((c) => c.volume_key)).size).toBe(2);
+    expect(contested.result.kind).toBe('identity_mismatch');
+    expect(contested.result.reason).toBe('path_claimed_by_multiple_volumes');
+    expect(contested.result.record).toBeNull();
+    expect(contested.result.contenders).toHaveLength(2);
+    expect(new Set(contested.result.contenders.map((c) => c.volume_key)).size).toBe(2);
 
-    // identity_unknown — expectation without fs UUID evidence: refused.
-    const unknown = buildLocateResult('/srv/archive/unknown-identity-sample.mkv');
-    expect(unknown.verdict).toBe('identity_unknown');
-    expect(unknown.volume_key).toBeNull();
-    expect(unknown.contenders).toEqual([]);
+    // identity_unknown — expectation without fs UUID evidence: refused,
+    // claim row attached as evidence (volume_key stays null).
+    const unknown = buildLocateResult('/srv/pending/unknown-identity-sample.mkv');
+    expect(unknown.result.kind).toBe('identity_unknown');
+    expect(unknown.result.reason).toBe('expected_identity_has_no_fs_uuid');
+    expect(unknown.result.volume_key).toBeNull();
+    expect(unknown.result.record?.path).toBe('/srv/pending/unknown-identity-sample.mkv');
+    expect(unknown.result.contenders).toHaveLength(1);
+    expect(unknown.result.expected_volume_key).toBe('part:d4e5f6a7-3333-4444-5555-777788899999');
+    expect(unknown.result.volume?.fs_uuid).toBeNull();
 
-    // A miss is an honest non-answer (no drive named, no fabricated record).
-    const miss = buildLocateResult('/srv/media/nowhere-sample.bin');
-    expect(miss.volume_key).toBeNull();
-    expect(miss.friendly_name).toBeNull();
-    expect(miss.record).toBeNull();
+    // not_found — served VERBATIM (the reconciled 4-member vocabulary).
+    const miss = buildLocateResult('/srv/media/library/movies/nowhere-sample.bin');
+    expect(miss.result.kind).toBe('not_found');
+    expect(miss.result.reason).toBe('no_inventory_row_for_path');
+    expect(miss.result.volume_key).toBeNull();
+    expect(miss.result.record).toBeNull();
+    expect(miss.result.expected_volume_key).toBe('fs:3f2a9c1d5e7b4062');
+
+    // The §7.6 expectation cannot be resolved outside registered mounts →
+    // the API answers 404 unknown_volume (the mock mirrors it).
+    expect(() => buildLocateResult('/mnt/external/nowhere.bin')).toThrow(ApiProblem);
+
     for (const result of [mismatch, contested, unknown, miss]) {
       expect(parseExplorerSearchResponse(JSON.parse(JSON.stringify(result)))).toEqual(result);
     }
   });
 
-  it('rejects locate-shape drift: a mismatch/unknown must never name a drive', () => {
-    // The §7.6 gate as a shape rule: a non-ok verdict carrying volume_key,
-    // friendly_name or a record fails closed (never a guessed answer).
-    const wrong = JSON.parse(JSON.stringify(buildLocateResult('/srv/media/library/movies/movie-sample-1080p.mkv')));
-    wrong.volume_key = 'fs:3f2a9c1d5e7b4062';
-    expect(() => parseExplorerSearchResponse(wrong)).toThrow(/never a guessed drive/);
-    const guessed = JSON.parse(JSON.stringify(buildLocateResult('/srv/archive/unknown-identity-sample.mkv')));
-    guessed.friendly_name = 'Archive Drive Charlie';
-    expect(() => parseExplorerSearchResponse(guessed)).toThrow(/never a guessed drive/);
+  it('rejects locate-shape drift: a refusal never names a drive; a contested never privileges one claim', () => {
+    // The §7.6 gate as a shape rule on the nested shape: a non-ok kind
+    // naming a volume_key (a GUESSED DRIVE — never served by the API)
+    // fails closed.
+    const guessedDrive = JSON.parse(JSON.stringify(buildLocateResult('/srv/media/library/movies/movie-sample-1080p.mkv')));
+    guessedDrive.result.volume_key = 'fs:3f2a9c1d5e7b4062';
+    expect(() => parseExplorerSearchResponse(guessedDrive)).toThrow(/never a guessed drive/);
     const unnamed = JSON.parse(JSON.stringify(buildLocateResult('/srv/media/library/movies/movie-sample-1080p.mkv')));
-    unnamed.contenders = [];
+    unnamed.result.contenders = [];
+    unnamed.result.record = null;
     expect(() => parseExplorerSearchResponse(unnamed)).toThrow(/contenders/);
-    const unknownSeverity = JSON.parse(JSON.stringify(buildLocateResult('/srv/media/x.mkv')));
-    unknownSeverity.verdict = 'not_found'; // §11 kind outside the brief's three search verdicts
-    expect(() => parseExplorerSearchResponse(unknownSeverity)).toThrow(/verdict/);
+    const unverified = JSON.parse(JSON.stringify(buildLocateResult('/srv/media/library/movies/movie-sample-1080p.mkv')));
+    unverified.result.expected_volume_key = null;
+    expect(() => parseExplorerSearchResponse(unverified)).toThrow(/expected_volume_key/);
+    // A contested result (2+ claimants) carrying one claim's record →
+    // contract_violation (one claim is never privileged).
+    const contestedWithRecord = JSON.parse(JSON.stringify(buildLocateResult('/srv/media/library/movies/contested-sample.mkv')));
+    contestedWithRecord.result.record = buildFileInventory()[1];
+    expect(() => parseExplorerSearchResponse(contestedWithRecord)).toThrow(/never privileges/);
+    // A record that does not echo the queried path → contract_violation.
+    const foreignRecord = JSON.parse(JSON.stringify(buildLocateResult('/srv/media/library/movies/movie-sample-1080p.mkv')));
+    foreignRecord.result.record.path = '/srv/elsewhere/other.mkv';
+    expect(() => parseExplorerSearchResponse(foreignRecord)).toThrow(/must echo the queried path/);
+    // ok without its verified record → contract_violation.
+    const incomplete = JSON.parse(JSON.stringify(buildLocateResult('/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg')));
+    incomplete.result.record = null;
+    expect(() => parseExplorerSearchResponse(incomplete)).toThrow(/kind ok/);
+    // ok with mismatched volume info → contract_violation.
+    const wrongInfo = JSON.parse(JSON.stringify(buildLocateResult('/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg')));
+    wrongInfo.result.volume.volume_key = 'fs:3f2a9c1d5e7b4062';
+    expect(() => parseExplorerSearchResponse(wrongInfo)).toThrow(/kind ok: volume info/);
+    // ok with a contender naming a DIFFERENT volume than the answer →
+    // contract_violation (contradicts a verified answer).
+    const withContenders = JSON.parse(JSON.stringify(buildLocateResult('/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg')));
+    withContenders.result.contenders = [{ volume_key: 'fs:x', fs_uuid_seen_at_scan: 'y' }];
+    expect(() => parseExplorerSearchResponse(withContenders)).toThrow(/must name the answered volume/);
   });
 
-  it('round-trips the §7.7 per-volume files and reconciliation envelopes', () => {
+  it('round-trips the reconciled §7.7 envelopes (nested volume info; single latest report)', () => {
     const files = buildFileInventory().filter((f) => f.volume_key === 'fs:7c1d3e5f9012ab34');
     const volumeFiles = {
-      volume_key: 'fs:7c1d3e5f9012ab34',
-      friendly_name: 'Backup Drive Bravo',
+      generated_at: '2026-12-19T18:30:00Z',
+      volume: {
+        volume_key: 'fs:7c1d3e5f9012ab34',
+        friendly_name: 'Backup Drive Bravo',
+        mount_point: '/srv/backup',
+        fs_uuid: '7c1d3e5f-9012-ab34-8c7d-665544332211',
+        state: 'registered',
+      },
       files,
       count: files.length,
-      generated_at: '2026-12-19T18:30:00Z',
     };
-    const parsedFiles = parseExplorerVolumeFilesResponse(JSON.parse(JSON.stringify(volumeFiles)));
+    const parsedFiles = parseExplorerFileListResponse(JSON.parse(JSON.stringify(volumeFiles)));
     expect(parsedFiles).toEqual(volumeFiles);
     expect(parsedFiles.count).toBe(parsedFiles.files.length);
 
-    const recs = buildReconciliation();
-    const list = { volumes: recs, count: recs.length, generated_at: '2026-12-19T18:30:00Z' };
-    const parsedRecs = parseExplorerReconciliationListResponse(JSON.parse(JSON.stringify(list)));
-    expect(parsedRecs).toEqual(list);
-    expect(parsedRecs.count).toBe(parsedRecs.volumes.length);
-    for (const rec of parsedRecs.volumes) {
-      // counts + drift consistency (the store computes them; the envelope
-      // must not contradict itself).
-      expect(rec.counts.changed + rec.counts.missing).toBe(rec.drift.length);
-      for (const entry of rec.drift) {
-        expect(['changed', 'missing']).toContain(entry.kind);
-      }
-    }
+    // Unknown registry key → volume: null (honest C5, NOT an error).
+    const unknownKey = {
+      generated_at: '2026-12-19T18:30:00Z',
+      volume: null,
+      files: [],
+      count: 0,
+    };
+    expect(parseExplorerFileListResponse(JSON.parse(JSON.stringify(unknownKey)))).toEqual(unknownKey);
+
+    const report = buildReconciliation();
+    const response = {
+      generated_at: '2026-12-19T18:30:00Z',
+      report,
+      source: 'inventory_scan_applied audit event',
+    };
+    const parsedRecs = parseExplorerReconciliationResponse(JSON.parse(JSON.stringify(response)));
+    expect(parsedRecs).toEqual(response);
+    expect(parsedRecs.report?.drift.length).toBe(parsedRecs.report?.drift_total);
+    expect(parsedRecs.report?.drift_truncated).toBe(false);
   });
 
-  it('rejects reconciliation drift: a drift kind outside changed|missing', () => {
-    const recs = JSON.parse(JSON.stringify(buildReconciliation()));
-    recs[0].drift[0].kind = 'vanished';
-    expect(() =>
-      parseExplorerReconciliationListResponse({
-        volumes: recs,
-        count: recs.length,
-        generated_at: 'x',
-      }),
-    ).toThrow(/drift\[\]\.kind/);
+  it('rejects reconciliation drift: verdict kinds, count consistency, truncation honesty', () => {
+    const response = JSON.parse(JSON.stringify({
+      generated_at: 'x',
+      report: buildReconciliation(),
+      source: 'inventory_scan_applied audit event',
+    }));
+    response.report.drift[0].kind = 'vanished';
+    expect(() => parseExplorerReconciliationResponse(response)).toThrow(/kind/);
+    response.report.drift[0].kind = 'changed';
+    response.report.drift_total = 1; // smaller than the served list
+    expect(() => parseExplorerReconciliationResponse(response)).toThrow(/drift_total/);
+    response.report.drift_total = 2;
+    response.report.drift_truncated = false;
+    response.report.drift = response.report.drift.slice(0, 1); // 1 of 2, not truncated
+    expect(() => parseExplorerReconciliationResponse(response)).toThrow(/when not truncated/);
+  });
+
+  it('accepts the honest unknown: report null with source null', () => {
+    const noScan = { generated_at: '2026-12-19T18:30:00Z', report: null, source: null };
+    expect(parseExplorerReconciliationResponse(JSON.parse(JSON.stringify(noScan)))).toEqual(noScan);
+    const badSource = { generated_at: 'x', report: null, source: 'inventory_scan_applied audit event' };
+    expect(() => parseExplorerReconciliationResponse(badSource)).toThrow(/honest unknown/);
   });
 
   it('round-trips notification records with the reconciled 3-member severity', () => {
