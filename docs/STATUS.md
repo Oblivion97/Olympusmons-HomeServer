@@ -21,7 +21,8 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | Auth gateway wired into controlplane (zero-regression gating, login/logout, 19-route inventory) — **running** |
 | a7-emit-2 | SPR2-A7-05 | `.worktrees/emit` | `task/SPR2-A7-05` | Emission follow-ups: M1 dedup discriminator, M2 detail-as-param, M3 severity unify, L1/L2 — **running** |
 | a9-test | SPR2-A9-01 | `.worktrees/a9` | `task/SPR2-A9-01` | Phase-11 test plan — **complete** (`36fea4c`, 39 cases, orphan-free traceability, zero invented numbers, ALREADY-VERIFIED anchors evidence-linked) — **A8 spot-review running** |
-| a8-reviewer-26 | SPR2-A8-14 | `.worktrees/a9` | — | Docs spot-review of the test plan (traceability extraction, ALREADY-VERIFIED honesty, no-invented-numbers grep) — **running** |
+| a8-reviewer-26 | SPR2-A8-14 | `.worktrees/a9` | — | Test-plan docs review — **DONE: fix-forward** (F-1 Critical §17 orphan, F-2 citation, 4 Low); report collected (`2fd4ca8`) |
+| a9-test | SPR2-A9-02 | `.worktrees/a9` | `task/SPR2-A9-02` | Test-plan fixes: P11-REC-12 + totals 27/32/40 + citation corrections + extraction guarded by section markers |
 | a6-ux-3 | SPR2-A6-07 | `.worktrees/a6e` | `task/SPR2-A6-07` | AuditView wiring to integrated GET /api/v1/audit (§13.10; live-probe pinning method) — **running** |
 | a1-research-2 | SPR2-A1-04 | main (report-only) | — | Decision briefs: versioned-PC-backup tool + Pi 5 watchdog/UPS (§10.2/§11.4 research). *Incident: first instance (a1-scout) failed pre-write with no output — re-dispatched fresh with incremental-write rule; partial work now always survives* |
 
