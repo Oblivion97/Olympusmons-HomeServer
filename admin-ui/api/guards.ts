@@ -892,9 +892,18 @@ export function parseLocateResult(raw: unknown): LocateResultView {
       ctx.fail(`${kind}: must NOT name a drive as the answer (volume_key must be null — never a guessed drive)`);
       throw contractViolation(ctx.problems.join('; '));
     }
-    if (kind === 'not_found' && contenders.length !== 0) {
-      ctx.fail('kind not_found: no inventory row exists, so no contenders may be named');
-      throw contractViolation(ctx.problems.join('; '));
+    if (kind === 'not_found') {
+      // A record is a ROW CLAIM — not_found says no rows exist; the two
+      // contradict (storage/inventory.py never sets record on this branch).
+      // L-2 (A8-13): the asymmetry vs not_found+contenders is closed.
+      if (record !== null) {
+        ctx.fail('kind not_found: must NOT carry a record (no inventory row exists to claim)');
+        throw contractViolation(ctx.problems.join('; '));
+      }
+      if (contenders.length !== 0) {
+        ctx.fail('kind not_found: no inventory row exists, so no contenders may be named');
+        throw contractViolation(ctx.problems.join('; '));
+      }
     }
     if (kind === 'identity_mismatch' && contenders.length === 0) {
       ctx.fail('identity_mismatch: must name its claimants (contenders)');
