@@ -801,6 +801,25 @@ describe('explorer endpoints over the http adapter (fetch-mock, RECONCILED SPR2-
       unnamedTransport.request(ENDPOINTS.explorerSearch, { query: { path: '/x' } }),
     ).rejects.toMatchObject({ code: 'contract_violation', message: expect.stringContaining('contenders') });
 
+    // L-2 (A8-13): a not_found carrying a record → contract_violation — the
+    // model never emits one (a row claim contradicts "no rows exist");
+    // the asymmetry vs not_found+contenders (pinned below in round-trip) is
+    // closed.
+    const notFoundWithRecord = JSON.parse(JSON.stringify(LOCATE_NOT_FOUND));
+    notFoundWithRecord.result.record = {
+      ...FILE_RECORD,
+      path: notFoundWithRecord.result.path, // echo the path so ONLY the L-2 rule can fire
+    };
+    const notFoundRecordTransport = createValidatingTransport(
+      httpFixture(() => jsonResponse(notFoundWithRecord)),
+    );
+    await expect(
+      notFoundRecordTransport.request(ENDPOINTS.explorerSearch, { query: { path: '/x' } }),
+    ).rejects.toMatchObject({
+      code: 'contract_violation',
+      message: expect.stringContaining('not_found: must NOT carry a record'),
+    });
+
     // An ok kind without the verified record → contract_violation.
     const incomplete = JSON.parse(JSON.stringify(LOCATE_OK));
     incomplete.result.record = null;
