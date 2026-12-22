@@ -1,9 +1,12 @@
-# ADR-0006 — Authentication architecture: session-gated API with Bearer-of-opaque-id (PROPOSAL)
+# ADR-0006 — Authentication architecture: session-gated API with Bearer-of-opaque-id (ACCEPTED)
 
-- **Status:** PROPOSAL — authored by A3 (SPR2-A3-02); **A0 ratifies at review.** This ADR
+- **Status:** ACCEPTED — authored as a PROPOSAL by A3 (SPR2-A3-02); **A0 ratified at integration
+  (2026-12-22), endorsed by A8 review SPR2-A8-11 (fail-closed matrix, rate limiting and verifier
+  boundary independently probed).** This ADR
   deliberately does NOT enable anything at runtime: mounting the gate in the controlplane is a
   separate A0-delegated wiring task, and every deployment enablement named below remains
-  R2/R3 owner-gated (consistent with ADR-0003 §2 and ADR-0005 decision 3).
+  R2/R3 owner-gated (consistent with ADR-0003 §2 and ADR-0005 decision 3). The keyword-only `now`
+  deviation is endorsed (a `TypeError` beats a silent clock fallback).
 - **Date:** 2026-12-22
 - **Deciders:** A0 Lead Orchestrator (ratification pending)
 - **Extends:** ADR-0003 (control-plane API; Q1 "auth mechanism" is hereby answered at the core
