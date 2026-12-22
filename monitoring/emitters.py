@@ -31,14 +31,16 @@ Rule-code mapping (published in monitoring/README.md):
 Emitter input               Fired rule code(s)
 =========================== =====================================
 ``emit_storage_thresholds`` storage_capacity_warning (level >=
-                            warning), storage_capacity_critical
-                            (level >= critical)
+                            warning, or ANY level carrying the
+                            read-only note — M2),
+                            storage_capacity_critical (level >= critical)
 ``emit_eject_outcome``      ejection_blocked (refused) /
                             ejection_completed (authorized)
 ``emit_migration_outcome``  migration_failed / migration_completed
 ``emit_admission_decision`` playback_admission_rejected /
                             playback_admission_warned (allow: none)
-``emit_backup_refusal``     backup_job_failed
+``emit_backup_refusal``     backup_job_failed (policy refusals) /
+                            backup_stale (staleness, warning — M3)
 =========================== =====================================
 """
 
@@ -198,6 +200,21 @@ def _volume_key_string(volume_key) -> str:
     return volume_key
 
 
+def _looks_like_path(value: str) -> bool:
+    """Conservative path-shape heuristic for key params (L2, fail-closed).
+
+    Published stable keys (storage README — e.g. ``fs:vol-a``) contain no
+    path separators and no ``..`` segments; anything shaped like a path
+    (``/``, ``\\``, a drive prefix) is treated as potentially private and
+    flagged sensitive so the general audience renders ``[redacted]``.
+    """
+    if "/" in value or "\\" in value:
+        return True
+    if value.startswith("..") or "/../" in value or value.endswith("/.."):
+        return True
+    return len(value) >= 2 and value[1] == ":" and value[0].isalpha()
+
+
 def _read_reason_codes(shape, field_name: str) -> Tuple[str, ...]:
     """Read machine-readable reason codes off a duck-typed reasons sequence."""
     reasons = getattr(shape, field_name, ()) or ()
@@ -234,11 +251,16 @@ def emit_storage_thresholds(
     shape: attribute ``level`` (a §7.4 level or its string value); optional
     ``note``.  Levels at/above ``warning`` fire
     ``storage_capacity_warning``; at/above ``critical`` additionally fire
-    ``storage_capacity_critical``.  ``ok``/``notice`` emit nothing — those
-    levels carry no notify-admins behavior (storage §7.4).  The volume
-    key is a stable registry identifier (non-sensitive); no path params
-    exist because the ThresholdDecision shape carries none (nothing
-    invented).
+    ``storage_capacity_critical``.  A non-empty ``note`` (the published
+    read-only warning, storage/thresholds.py — "surface to administrators
+    independently of the threshold level") additionally fires
+    ``storage_capacity_warning`` at ``ok``/``notice`` levels, carrying the
+    note as a SENSITIVE ``note`` message param (M2, SPR2-A7-05: a
+    detail-only fold never persists — the record has no detail column).
+    ``ok``/``notice`` without a note emit nothing — those levels carry no
+    notify-admins behavior (storage §7.4).  The volume key is a stable
+    registry identifier (non-sensitive); no path params exist because the
+    ThresholdDecision shape carries none (nothing invented).
     """
     _volume_key_string(volume_key)
     if threshold_report is None or not hasattr(threshold_report, "level"):
@@ -255,29 +277,32 @@ def emit_storage_thresholds(
     note = getattr(threshold_report, "note", "")
     if note is not None and not isinstance(note, str):
         raise EmissionError("threshold_report.note must be a str or absent")
-    params = (
-        NotificationParam(name="volume", value=volume_key),
+    params: list = [
+        NotificationParam(name="volume", value=volume_key,
+                          sensitive=_looks_like_path(volume_key)),
         NotificationParam(name="level", value=str(level_value)),
-    )
-    # The storage-published read-only note (thresholds.py: filesystem reports
-    # read-only state) rides in the alert DETAIL — never in the rendered
-    # message params (the templates address volume+level only).
-    note_suffix = f"; {note}" if note else ""
+    ]
+    # M2: the note rides as a persisted MESSAGE param (fail-closed
+    # sensitive: future notes may embed paths; admins see, general
+    # audience renders [redacted]).
+    has_note = bool(note)
+    if has_note:
+        params.append(NotificationParam(name="note", value=note, sensitive=True))
+    params_tuple = tuple(params)
+    detail = "storage §7.4 threshold evaluation" + (
+        " with read-only note" if has_note else "")
     emitted: list = []
-    if level_value in _WARNING_LEVELS:
+    fires_warning = level_value in _WARNING_LEVELS or has_note
+    if fires_warning:
         emitted.append(_dispatch(
             store,
-            _build_alert("storage_capacity_warning", params,
-                         "storage §7.4 threshold at warning or beyond"
-                         + note_suffix),
+            _build_alert("storage_capacity_warning", params_tuple, detail),
             actor=actor, now=now,
         ))
     if level_value in _CRITICAL_LEVELS:
         emitted.append(_dispatch(
             store,
-            _build_alert("storage_capacity_critical", params,
-                         "storage §7.4 threshold at critical or beyond"
-                         + note_suffix),
+            _build_alert("storage_capacity_critical", params_tuple, detail),
             actor=actor, now=now,
         ))
     return tuple(emitted)
@@ -327,7 +352,8 @@ def emit_eject_outcome(
     # The published templates address the volume by key ('{volume}'); stable
     # registry keys are non-sensitive and render as-is for every audience.
     reason_codes = _read_reason_codes(decision_shape, "reasons")
-    params = [NotificationParam(name="volume", value=volume_key)]
+    params = [NotificationParam(name="volume", value=volume_key,
+                                sensitive=_looks_like_path(volume_key))]
     if reason_codes:
         params.append(NotificationParam(name="reasons", value="; ".join(reason_codes)))
     return _dispatch(store, _build_alert(code, tuple(params), detail),
@@ -373,10 +399,16 @@ def emit_migration_outcome(
     code = ("migration_completed" if outcome == "completed"
             else "migration_failed")
     # The published templates address the volume by key ('{volume}'); the
-    # executor reports keys, not paths — the target key renders as-is.
+    # executor reports keys, not paths.  L2 (SPR2-A7-05, fail-closed): a
+    # key-shaped value that LOOKS path-shaped (separators) is flagged
+    # sensitive — stable registry keys never contain separators, so normal
+    # keys still render for every audience while an accidental path leaks
+    # nothing to general viewers.
     params = [
-        NotificationParam(name="volume", value=target_key),
-        NotificationParam(name="source", value=source_key),
+        NotificationParam(name="volume", value=target_key,
+                          sensitive=_looks_like_path(target_key)),
+        NotificationParam(name="source", value=source_key,
+                          sensitive=_looks_like_path(source_key)),
     ]
     if detail:
         params.append(NotificationParam(name="detail", value=detail, sensitive=True))
@@ -447,16 +479,28 @@ def emit_admission_decision(
 
 
 # ---------------------------------------------------------------------------
-# Backup refusals → backup_job_failed
+# Backup refusals → backup_job_failed / backup_stale (M3: one severity per
+# event — the §8 staleness path fires the published backup_stale WARNING,
+# never backup_job_failed critical)
 # ---------------------------------------------------------------------------
 
 #: Published backup refusal kinds this emitter accepts (fail-closed list;
-#: anything else is refused — never mapped to a guessed rule code).
+#: anything else is refused — never mapped to a guessed rule code).  Each
+#: kind maps onto exactly one published rule (M3): policy refusals →
+#: ``backup_job_failed`` (critical); staleness → ``backup_stale`` (warning),
+#: matching the ``evaluate_alert_rules`` matrix path.
 BACKUP_REFUSAL_KINDS: Tuple[str, ...] = (
     "pruning_not_allowed",       # plan_pruning refused (backup/README §7)
     "retention_policy_invalid",  # missing/invalid retention policy (§7)
-    "stale_backup",              # §8 staleness rule fired (alerts only)
+    "stale_backup",              # §8 staleness rule fired (warning path)
 )
+
+#: kind → published rule code (single source of truth; no guessing).
+_BACKUP_KIND_RULE_CODES = {
+    "pruning_not_allowed": "backup_job_failed",
+    "retention_policy_invalid": "backup_job_failed",
+    "stale_backup": "backup_stale",
+}
 
 
 def emit_backup_refusal(
@@ -467,16 +511,26 @@ def emit_backup_refusal(
     actor: str,
     now=None,
     detail: str = "",
+    age_hours=None,
+    limit_hours=None,
 ) -> EmittedNotification:
-    """Emit one notification for a backup refusal (§12 backup rows).
+    """Emit one notification for a backup refusal or staleness event (§12).
 
     ``kind`` must be one of :data:`BACKUP_REFUSAL_KINDS` (fail closed —
-    never guessed).  ``folder`` is the backup folder identifier, flagged
-    **sensitive** per the §12 policy (folder names are private user data).
-    ``detail`` (optional) is flagged sensitive too — error messages embed
-    paths.  Fires the published ``backup_job_failed`` rule (critical).
+    never guessed).  Policy refusals (``pruning_not_allowed``,
+    ``retention_policy_invalid``) fire ``backup_job_failed`` (critical);
+    ``stale_backup`` fires the published ``backup_stale`` rule (warning) —
+    the same event class the matrix path emits, at one consistent severity
+    (M3).  The stale path REQUIRES ``age_hours``/``limit_hours`` (the caller
+    already computed them to detect staleness: backup/README §8,
+    ``now - last_successful_sync > interval × slack``); missing or
+    non-positive values are refused — nothing is invented.  ``folder`` is
+    the backup folder identifier, flagged **sensitive** per the §12 policy
+    (folder names are private user data).  ``detail`` (optional) is flagged
+    sensitive too — error messages embed paths.
     """
-    if kind not in BACKUP_REFUSAL_KINDS:
+    code = _BACKUP_KIND_RULE_CODES.get(kind) if kind in BACKUP_REFUSAL_KINDS else None
+    if code is None:
         raise EmissionError(
             f"backup refusal kind {kind!r} is not published; emitters never "
             f"guess kinds (published: {BACKUP_REFUSAL_KINDS})"
@@ -485,18 +539,45 @@ def emit_backup_refusal(
         raise EmissionError("folder must be a non-empty string (sensitive param)")
     if not isinstance(detail, str):
         raise EmissionError("detail must be a str or absent")
-    # The published template is "Backup job failed: {job}"; the refusal kind
-    # fills {job} (a machine-readable token), the folder rides as an extra
-    # sensitive param appended by _build_alert.
     params = [
-        NotificationParam(name="job", value=kind),
         NotificationParam(name="folder", value=folder, sensitive=True),
     ]
+    if kind == "stale_backup":
+        # Published template: "Backup for '{folder}' is stale ({age_hours} h
+        # since last sync, limit {limit_hours} h)" — caller-supplied numbers
+        # only, formatted the same way the matrix path formats them.
+        age = _hours_param("age_hours", age_hours)
+        limit = _hours_param("limit_hours", limit_hours)
+        params = [params[0], age, limit]
+        base_detail = "backup staleness fired (backup policy §8, alerts only)"
+    else:
+        # The published template is "Backup job failed: {job}"; the refusal
+        # kind fills {job} (a machine-readable token).
+        params.insert(0, NotificationParam(name="job", value=kind))
+        base_detail = "backup refusal (backup policy, fail closed)"
     if detail:
         params.append(NotificationParam(name="detail", value=detail, sensitive=True))
     return _dispatch(
         store,
-        _build_alert("backup_job_failed", tuple(params),
-                     detail or "backup refusal (backup policy, fail closed)"),
+        _build_alert(code, tuple(params), detail or base_detail),
         actor=actor, now=now,
     )
+
+
+def _hours_param(name: str, value) -> NotificationParam:
+    """Validate one hours value for the stale template (fail closed)."""
+    if value is None:
+        raise EmissionError(
+            f"stale_backup emissions require {name!r} — the caller detected "
+            "staleness from the published §8 rule and has the numbers; the "
+            "emitter never invents them"
+        )
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise EmissionError(f"{name} must be a number or numeric string")
+    try:
+        number = float(value)
+    except ValueError:
+        raise EmissionError(f"{name} is not a number: {value!r}") from None
+    if number != number or number in (float("inf"), float("-inf")) or number < 0:
+        raise EmissionError(f"{name} must be a finite non-negative number")
+    return NotificationParam(name=name, value=f"{number:.1f}")

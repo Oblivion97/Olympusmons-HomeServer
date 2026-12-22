@@ -1,0 +1,9 @@
+﻿C:\Users\mahmudu.hasan\Documents\Exp Work Space\Olympusmons\.worktrees\api\tmp\py314-deps\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+...................................................................................unhandled error (returned as internal, no stack trace)
+NoneType: None
+.........................................................................................................
+----------------------------------------------------------------------
+Ran 188 tests in 70.382s
+
+OK
