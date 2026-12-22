@@ -31,6 +31,7 @@ import {
   parseAdmissionDecisionItem,
   parseAdmissionPolicy,
   parseAuditEvent,
+  parseAuditResponse,
   parseBackupAccessGrant,
   parseBackupUserStatus,
   parseDependencyListResponse,
@@ -1021,6 +1022,106 @@ describe('mock adapter behavior (reconciled routes)', () => {
       { query: { category: 'eject' } },
     );
     expect(byCategory.events.map((e) => e.category)).toEqual(['eject']);
+  });
+
+  it('rejects a bad audit limit with the LIVE per-field 400 details (SPR2-A6-07 probe)', async () => {
+    // Probed live (TestClient on main): FastAPI Query(ge=1, le=500) answers
+    // 400 `bad_request` with the specific per-field detail messages, and
+    // the validation runs BEFORE the handler (a ghost volume_key + a bad
+    // limit is the 400, not the 404).
+    const adapter = new MockAdapter();
+    await expect(adapter.request('/api/v1/audit', { query: { limit: 'nope' } })).rejects.toMatchObject({
+      code: 'bad_request',
+      details: [
+        {
+          loc: ['query', 'limit'],
+          msg: 'Input should be a valid integer, unable to parse string as an integer',
+          type: 'int_parsing',
+        },
+      ],
+    });
+    await expect(adapter.request('/api/v1/audit', { query: { limit: '0' } })).rejects.toMatchObject({
+      code: 'bad_request',
+      details: [
+        { loc: ['query', 'limit'], msg: 'Input should be greater than or equal to 1', type: 'greater_than_equal' },
+      ],
+    });
+    await expect(adapter.request('/api/v1/audit', { query: { limit: '501' } })).rejects.toMatchObject({
+      code: 'bad_request',
+      details: [
+        { loc: ['query', 'limit'], msg: 'Input should be less than or equal to 500', type: 'less_than_equal' },
+      ],
+    });
+    // Validation precedes the volume lookup (probed order): ghost + 0 → the
+    // limit 400, never the volume 404.
+    await expect(
+      adapter.request('/api/v1/audit', { query: { volume_key: 'fs:ghost', limit: '0' } }),
+    ).rejects.toMatchObject({ code: 'bad_request' });
+    // Unknown volume key → 404-shaped unknown_volume (the API refuses).
+    await expect(
+      adapter.request('/api/v1/audit', { query: { volume_key: 'fs:ghost' } }),
+    ).rejects.toMatchObject({ code: 'unknown_volume' });
+    // Probed: category='' is an EQUALITY filter — it matches nothing and
+    // answers the honest empty feed (200, count 0), not "no filter".
+    const emptyCat = await adapter.request<{ count: number }>('/api/v1/audit', {
+      query: { category: '' },
+    });
+    expect(emptyCat.count).toBe(0);
+  });
+
+  it('pins the audit envelope integrity (count/limit/truncated/order — SPR2-A6-07)', () => {
+    // Honest envelope: merged feed passes the strengthened guard.
+    const events = [...buildVolumeAuditEvents(), ...buildDependencyAuditEvents()].sort((a, b) =>
+      a.occurred_at < b.occurred_at ? 1 : a.occurred_at > b.occurred_at ? -1 : 0,
+    );
+    const good = {
+      generated_at: '2026-12-19T18:30:00Z',
+      count: events.length,
+      limit: 50,
+      truncated: false,
+      events,
+    };
+    const parsed = parseAuditResponse(JSON.parse(JSON.stringify(good)));
+    expect(parsed).toEqual(good);
+    // count ≠ events length → violation.
+    expect(() => parseAuditResponse({ ...good, count: events.length + 1 })).toThrow(/count/);
+    // count beyond the served limit → violation (the API caps before counting).
+    expect(() => parseAuditResponse({ ...good, limit: 3 })).toThrow(/exceeds the served limit/);
+    // oldest-first ordering (the API serves newest-first) → violation.
+    const reversed = [...events].reverse();
+    expect(() => parseAuditResponse({ ...good, count: reversed.length, events: reversed })).toThrow(
+      /newest-first/,
+    );
+    // truncated is a BOOLEAN flag (honest cap signal), never a count.
+    expect(() => parseAuditResponse({ ...good, truncated: 1 })).toThrow(/truncated/);
+    // Three-source drift (a notifications-sourced event): the merged audit
+    // surface serves EXACTLY two sources (live-probed) — a third fails
+    // closed on the source discriminator.
+    expect(() =>
+      parseAuditResponse({
+        ...good,
+        events: [{ ...events[0], source: 'notification_store' }],
+      }),
+    ).toThrow(/source/);
+  });
+
+  it('serves the merged audit feed through the mock with two-source provenance (SPR2-A6-07)', async () => {
+    const adapter = new MockAdapter();
+    const feed = await adapter.request<{
+      count: number;
+      limit: number;
+      truncated: boolean;
+      events: Array<{ source: string; category: string; occurred_at: string }>;
+    }>('/api/v1/audit');
+    expect(feed.count).toBe(feed.events.length);
+    expect(feed.limit).toBe(50); // the API default (probed)
+    expect(feed.truncated).toBe(false);
+    expect(new Set(feed.events.map((e) => e.source))).toEqual(
+      new Set(['volume_registry', 'dependency_registry']),
+    );
+    // Newest-first across the merge.
+    const times = feed.events.map((e) => e.occurred_at);
+    expect([...times].sort().reverse()).toEqual(times);
   });
 
   it('maps a bad audit limit to bad_request, exactly like the live API (LOW-A)', async () => {

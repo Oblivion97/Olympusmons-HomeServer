@@ -153,36 +153,49 @@ export class MockAdapter implements AdminTransport {
 
   /**
    * Merged audit surface (both registries), mirroring the API's
-   * `/api/v1/audit`: filter by volume/category, merge, sort newest-first,
-   * cap at `limit`, report `truncated`.
+   * `/api/v1/audit` (live-probed SPR2-A6-07): filter by volume/category,
+   * merge, sort newest-first, cap at `limit`, report `truncated`.
    */
   private auditResponse(query: Record<string, string>): AuditResponse {
-    const volumeKey = query['volume_key'];
-    let volumeId: number | null = null;
-    if (volumeKey !== undefined) {
-      volumeId = this.findVolume(volumeKey).id;
-    }
-    const category = query['category'];
+    // FastAPI validates Query constraints BEFORE the handler body runs, so
+    // a bad `limit` answers 400 even alongside an unknown volume_key —
+    // mirror that ordering (probed: ghost key + limit=0 → the limit 400).
     const rawLimit = query['limit'] ?? String(DEFAULT_AUDIT_LIMIT);
     const limit = Number(rawLimit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_AUDIT_LIMIT) {
-      // LOW-A fix: mirror the LIVE API exactly (controlplane/app.py). The
-      // audit `limit` is a FastAPI Query(ge=1, le=500) constraint, so an
-      // out-of-range or non-integer limit trips RequestValidationError,
-      // whose handler answers 400 `bad_request` — "request does not match
-      // the API contract" with the per-field details array. (`validation_error`
-      // is reserved for the registries' own errors and the in-handler
-      // `state` filter check.)
+    if (!Number.isInteger(limit)) {
       throw new ApiProblem('bad_request', 'request does not match the API contract', {
         details: [
           {
             loc: ['query', 'limit'],
-            msg: `Input should be an integer between 1 and ${MAX_AUDIT_LIMIT}`,
+            msg: 'Input should be a valid integer, unable to parse string as an integer',
             type: 'int_parsing',
           },
         ],
       });
     }
+    if (limit < 1) {
+      throw new ApiProblem('bad_request', 'request does not match the API contract', {
+        details: [
+          { loc: ['query', 'limit'], msg: 'Input should be greater than or equal to 1', type: 'greater_than_equal' },
+        ],
+      });
+    }
+    if (limit > MAX_AUDIT_LIMIT) {
+      throw new ApiProblem('bad_request', 'request does not match the API contract', {
+        details: [
+          { loc: ['query', 'limit'], msg: `Input should be less than or equal to ${MAX_AUDIT_LIMIT}`, type: 'less_than_equal' },
+        ],
+      });
+    }
+    const volumeKey = query['volume_key'];
+    let volumeId: number | null = null;
+    if (volumeKey !== undefined) {
+      // Live-probed: `volume_key=''` (present-but-empty) is NOT None — the
+      // registry lookup runs and answers 404 unknown_volume. The typed
+      // client omits empty filters, so this path is drift-proofing only.
+      volumeId = this.findVolume(volumeKey).id;
+    }
+    const category = query['category'];
 
     let merged: Array<ReturnType<typeof parseAuditEvent>> = [
       ...this.volumeAuditEvents,
@@ -195,7 +208,9 @@ export class MockAdapter implements AdminTransport {
           (event.source === 'dependency_registry' && event.volume_key === volumeKey),
       );
     }
-    if (category !== undefined && category !== '') {
+    if (category !== undefined) {
+      // Live-probed: `category=''` is an equality filter matching NOTHING
+      // (honest empty feed, count 0) — NOT a "no filter" sentinel.
       merged = merged.filter((event) => event.category === category);
     }
     // Both registries stamp ISO-8601 UTC at second precision, so
