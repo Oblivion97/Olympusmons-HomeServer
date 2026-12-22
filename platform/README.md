@@ -178,9 +178,10 @@ service claim must check this table before taking a port):**
   validate_platform.py` (stdlib; rules: pin+digest, loopback binds, no
   host-gateway, ADR-0004 unix-socket contract (Caddyfile upstream + compose
   socket-dir mount), TLS-lane markers, no active basic_auth, Seerr
-  standalone-port pattern, no wildcard site, hardening blocks). The 3 test
-  modules in `tests/platform/` (70 tests, incl. `_helpers.py` + `__init__.py`
-  among the 5 Python files) include mutation probes — every mutated violation
+  standalone-port pattern, no wildcard site, hardening blocks). The test
+  modules live in `tests/platform_suite/` (renamed from `tests/platform/` in
+  SPR2-A0-08 — the stdlib-`platform` shadowing fix) and include mutation
+  probes — every mutated violation
   must FAIL with its named rule id: 0.0.0.0 bind, missing/tampered digest,
   wildcard host, `auto_https on`, active basic_auth, active Seerr subpath,
   docker-socket mount, host networking, TCP/host-gateway controlplane upstream
@@ -236,3 +237,59 @@ no secrets, no media-group or backup-group changes, no firewall rules (R3 at
 deployment), no CI, no changes to `controlplane/` (its README TCP annotation
 is A0-owned — ADR-0004 governs deployment). Structural validation only on the
 dev host; everything runtime-shaped is Pi-gated.
+
+## 8. Control-plane systemd unit (SPR2-A0-08 — authored, never installed)
+
+ADR-0001 mandates the control plane as a **host systemd service** (not
+containerized — mount/udev authority); ADR-0004 fixes the deployment run form
+(`uvicorn … --factory --uds <socket>`). `platform/controlplane.service` is the
+AUTHORED unit; **installation is Pi-gated (R2)** — nothing here has ever been
+installed or started. Its structure is machine-checked by
+`platform/validate_service.py` (stdlib, mutation-probed in
+`tests/platform_suite/test_validate_service.py`).
+
+### 8.1 Unit contract (what the unit promises)
+
+| Aspect | Authored value | Source |
+|---|---|---|
+| Run form | `uvicorn controlplane.app:create_app --factory --uds /run/olympus/controlplane/controlplane.sock` | ADR-0004 (factory import form is the app's real form — controlplane/README §1) |
+| Configuration | `EnvironmentFile=/etc/olympus/controlplane.env` — holds `OLYMPUS_VOLUME_DB`, `OLYMPUS_DEPENDENCY_DB`, `OLYMPUS_NOTIFICATION_DB`, notification gate/actors (controlplane/README §Configuration; template below) | ADR-0004 §1 (env-file reference required by the checker) |
+| Socket directory | `RuntimeDirectory=olympus/controlplane` (mode `0770`) creates `/run/olympus/controlplane` under the unit's runtime root and cleans it up on stop; Caddy reaches the socket via the compose `CONTROLPLANE_SOCKET_DIR` bind mount (platform/compose.yaml — the two paths MUST point at the same directory at deployment) | ADR-0004 §1 permission model |
+| Hardening | `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectSystem=strict`, `ProtectHome=true`, `ProtectKernelTunables=true`, `ProtectKernelModules=true`, `ProtectControlGroups=true`, `RestrictSUIDSGID=true`, `CapabilityBoundingSet=` (empty), `PrivateNetwork=false` (Caddy must reach the socket; the socket itself is the boundary) | ARCHITECTURE §14 least privilege |
+| Identity | Dedicated system user `olympus-controlplane` (`User=`/`Group=`, created by the Pi provisioning step); **DynamicUser documented but rejected for v1** — the socket directory and the SQLite DB files must have stable ownership across restarts, and the DBs' group access (deployer-managed) is simpler with a static identity; the ownership decision is recorded at deployment | ADR-0001 (host service, real host authority) |
+| Restarts | `Restart=on-failure` + `RestartSec=5` (NOT `always`: a configuration error should stay down and page the operator instead of crash-looping; `on-failure` covers crashes while `RestartPreventExitStatus` keeps deliberate `ExitType` stops stable) — final policy is a deployment record | ARCHITECTURE §14 |
+| Privilege escalation | none — `User=root` is forbidden (checker rule `service.no-root`); the service needs no capabilities (empty bounding set) and no device writes itself (all destructive paths stay owner-gated inside the code) | ADR-0001 §1, ARCHITECTURE §14 |
+
+### 8.2 Environment-file template (`/etc/olympus/controlplane.env`, Pi-gated)
+
+```
+# /etc/olympus/controlplane.env — deployment-provisioned (Pi-gated, R2).
+# NEVER committed (AGENT_SYSTEM §11); root:olympus-controlplane 0640.
+OLYMPUS_VOLUME_DB=/srv/olympus/state/volume-registry.sqlite3
+OLYMPUS_DEPENDENCY_DB=/srv/olympus/state/dependency-registry.sqlite3
+OLYMPUS_NOTIFICATION_DB=/srv/olympus/state/notification-registry.sqlite3
+# Notification mutations stay OFF until the ADR-0005 conditions are met:
+#OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED=1
+#OLYMPUS_NOTIFICATION_ACTORS=admin
+```
+
+(DB paths are placeholders — the real paths are deployment decisions; the
+service fail-closes 503 if a configured DB is missing/unreadable.)
+
+### 8.3 Install checklist (Pi-gated, R2 — NOT executed here)
+
+1. Provision the dedicated user/group + ownership of the state directory.
+2. Install `controlplane.service` into `/etc/systemd/system/` and the env file
+   at `/etc/olympus/controlplane.env` (mode 0640, ownership per §8.1).
+3. Ensure the Python environment provides uvicorn + the pinned web stack
+   (controlplane/requirements.txt) for the SYSTEM Python on the Pi.
+4. `systemctl daemon-reload && systemctl enable --now olympus-controlplane` —
+   wait for the socket, then verify the socket FILE permission model
+   (§8.1/ADR-0004: connecting requires write permission on the socket file).
+5. Point the platform compose `CONTROLPLANE_SOCKET_DIR` at the directory
+   systemd created (`/run/olympus/controlplane` — verify on target; a
+   `RuntimeDirectory=` path may be namespaced differently under hardening
+   options, which must be verified live) and re-run the Pi-gated Caddy checks
+   (`caddy validate`, live routing of `/api/v1/*` and `/openapi.json`).
+6. Record everything as deployment evidence (rule zero).
+

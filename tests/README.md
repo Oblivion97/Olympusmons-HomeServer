@@ -150,8 +150,35 @@ it resolves to the Microsoft Store alias stub and is (correctly) unverified.
 | Tree | Owner | Notes |
 |---|---|---|
 | `tests/storage/` | A2 (SPR1-A2-01+) | 302 unit tests as of SPR2-A2-01; fixtures only, no real devices — see the Tests section of `storage/README.md` (§ number may shift as the doc grows) |
-| `tests/README.md`, `scripts/capture_env.py` | A9 (SPR1-A9-01) | this convention |
+| `tests/platform_suite/` | delegated integration engineer (SPR2-A0-02/04/08) | **renamed from `tests/platform/` in SPR2-A0-08** — the package name `tests.platform` shadowed the stdlib `platform` module for `scripts/capture_env.py` under full-tree discovery (gap-analysis §7 finding 3, verified); Caddy/compose + controlplane.service structural checkers' tests |
+| `tests/README.md`, `scripts/capture_env.py`, `scripts/run_all_tests.py` | A9 (SPR1-A9-01); runner added SPR2-A0-08 | this convention |
 
 Later suites (`tests/identity`, `tests/monitoring`, …) follow the same pattern:
 run with `python -m unittest discover -s tests/<tree> -v` under **both** dev
 runtimes, each execution paired with one env record in `docs/evidence/`.
+
+## 6. Full-suite invocation (SPR2-A0-08)
+
+```bash
+python scripts/run_all_tests.py            # all 7 Python suites, per-suite summary
+python scripts/run_all_tests.py storage    # only matching suites
+python scripts/run_all_tests.py -v         # verbose unittest output
+```
+
+* Runs each suite SEPARATELY in its documented runtime and prints a per-suite
+  summary (name, test count, result, exit code); exit 1 if anything fails.
+  Per-suite discovery (`-s tests/<tree>`) remains the canonical evidence form;
+  the runner automates it — it does NOT replace paired `capture_env --out`
+  records for evidence citations.
+* `tests/controlplane` needs the pinned web stack (controlplane/
+  requirements.txt; ADR-0003 §4 — system Python only). The runner prepends
+  `tmp/py314-deps` to PYTHONPATH when that dev-host arrangement exists and
+  SKIPS the suite with a documented reason when the imports are unavailable
+  (never reports a skip as a pass).
+* `admin-ui` is pnpm-based (SPR1-A6-01) and is noted with a documented skip —
+  its canonical commands (and the bundled-runtime PATH prepend) live in
+  `admin-ui/README.md`.
+* The pre-SPR2-A0-08 trap is fixed but worth remembering: a package directly
+  under `tests/` whose name collides with a stdlib module shadows that module
+  for sibling tooling under full-tree discovery. Do not introduce new ones
+  (the rename note lives here for that reason).

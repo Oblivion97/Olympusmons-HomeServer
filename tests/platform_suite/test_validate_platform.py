@@ -343,7 +343,7 @@ class Adr0004ProbeTests(unittest.TestCase):
 
 
 class FlowStyleCapTests(unittest.TestCase):
-    """L-1 regression (SPR2-A8-07): flow-style cap lists (`cap_add: [â€¦]`,
+    """L-1 regression (SPR2-A8-07): flow-style cap lists (`cap_add: […]`,
     `cap_drop: [ALL]`) must be parsed and checked exactly like block style —
     the whitelist catches an extra capability, and a compliant flow-style
     cap_drop is accepted instead of false-failing."""
