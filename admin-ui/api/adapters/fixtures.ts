@@ -31,10 +31,12 @@ import type {
   BackupUserStatusView,
   DependencyRecordView,
   DownloadQueueItemView,
-  FileLocationRecord,
+  ExplorerClaimantView,
+  ExplorerReconciliationView,
+  ExplorerSearchResponseView,
+  FileRecordView,
   IdentityCapabilitiesResponse,
   IdentityRolesResponse,
-  InventoryCoverage,
   MediaServiceStatusView,
   RetentionPolicyView,
   ThrottlingPlanView,
@@ -402,89 +404,268 @@ export function buildDependencies(volumeKey: string): DependencyRecordView[] {
 }
 
 /* ------------------------------------------------------------------ */
-/* Storage Explorer — file inventory (ARCHITECTURE §7.6 field list)    */
+/* Storage Explorer — §7.6/§7.7 inventory (storage/inventory.py §11)   */
 /* ------------------------------------------------------------------ */
 
-export function buildFileInventory(): FileLocationRecord[] {
+/** The scan-time identity evidence per inventoried volume (the `fs_uuid`
+ *  the (mock) registry expects — normalized compare is server-side). */
+export const MOCK_EXPECTED_FS_UUIDS: Record<string, string> = {
+  'fs:3f2a9c1d5e7b4062': '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
+  'fs:7c1d3e5f9012ab34': '7c1d3e5f-9012-ab34-8c7d-665544332211',
+  'fs:2b4d6f8a13579bdf': '2b4d6f8a-1357-9bdf-aa11-223344556677',
+};
+
+/**
+ * Inventory file rows mirroring the integrated `FileRecord` (§11): identity
+ * evidence, absolute POSIX paths, §7.7 categories, owner, optional opaque
+ * hash. `last_scan` fixtures were reconciled 2026-12-19T03:00Z.
+ */
+export function buildFileInventory(): FileRecordView[] {
   return [
     {
-      display_name: 'movie-sample-1080p.mkv',
+      file_id: 11,
+      volume_key: 'fs:3f2a9c1d5e7b4062',
+      fs_uuid_seen_at_scan: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
       path: '/srv/media/library/movies/movie-sample-1080p.mkv',
-      volume_key: 'fs:3f2a9c1d5e7b4062',
-      drive_friendly_name: 'Media Drive Alpha',
-      fs_uuid: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
-      partition_uuid: 'a1b2c3d4-0011-2222-3333-444455556666',
-      mount_point: '/srv/media',
-      ownership: { application: 'jellyfin', user: null },
       size_bytes: 4_718_592_000,
-      allocated_bytes: 4_718_592_000,
-      last_verified_at: '2026-12-18T03:00:00Z',
-      active_references: { reads: 1, writes: 0 },
+      mtime: '2026-12-10T21:14:00Z',
+      content_hash: 'sha256:1f3a9c00d4e5b6a7c8d9e0f1a2b3c4d5e6f70819a2b3c4d5e6f7a8b9c0d1e2f3a',
+      category: 'media',
+      owner: 'jellyfin',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-12T03:00:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
     },
     {
-      display_name: 'series-sample-s01e01.mkv',
-      path: '/srv/media/library/series/series-sample-s01e01.mkv',
+      file_id: 12,
       volume_key: 'fs:3f2a9c1d5e7b4062',
-      drive_friendly_name: 'Media Drive Alpha',
-      fs_uuid: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
-      partition_uuid: 'a1b2c3d4-0011-2222-3333-444455556666',
-      mount_point: '/srv/media',
-      ownership: { application: 'jellyfin', user: null },
+      fs_uuid_seen_at_scan: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
+      path: '/srv/media/library/series/series-sample-s01e01.mkv',
       size_bytes: 1_288_490_188,
-      allocated_bytes: 1_288_490_188,
-      last_verified_at: '2026-12-18T03:00:00Z',
-      active_references: { reads: 0, writes: 0 },
+      mtime: '2026-12-11T18:40:00Z',
+      content_hash: null,
+      category: 'media',
+      owner: 'jellyfin',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-12T03:00:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
     },
     {
-      display_name: 'download-staging-sample.bin',
-      path: '/srv/eject-echo/downloads/staging/download-staging-sample.bin',
+      file_id: 21,
       volume_key: 'fs:2b4d6f8a13579bdf',
-      drive_friendly_name: 'Eject Candidate Echo',
-      fs_uuid: '2b4d6f8a-1357-9bdf-aa11-223344556677',
-      partition_uuid: 'e5f6a7b8-4444-5555-6666-888899990000',
-      mount_point: '/srv/eject-echo',
-      ownership: { application: 'qbittorrent', user: null },
+      fs_uuid_seen_at_scan: '2b4d6f8a-1357-9bdf-aa11-223344556677',
+      path: '/srv/eject-echo/downloads/staging/download-staging-sample.bin',
       size_bytes: 812_000_000,
-      allocated_bytes: 812_000_000,
-      last_verified_at: '2026-12-19T12:00:00Z',
-      active_references: { reads: 0, writes: 1 },
+      mtime: '2026-12-19T11:42:00Z',
+      content_hash: null,
+      category: 'media',
+      owner: 'qbittorrent',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-19T03:00:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
     },
     {
-      display_name: 'photo-batch-0001.jpg',
+      file_id: 31,
+      volume_key: 'fs:7c1d3e5f9012ab34',
+      fs_uuid_seen_at_scan: '7c1d3e5f-9012-ab34-8c7d-665544332211',
       path: '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg',
-      volume_key: 'fs:7c1d3e5f9012ab34',
-      drive_friendly_name: 'Backup Drive Bravo',
-      fs_uuid: '7c1d3e5f-9012-ab34-8c7d-665544332211',
-      partition_uuid: 'b2c3d4e5-1111-2222-3333-555566667777',
-      mount_point: '/srv/backup',
-      ownership: { application: 'syncthing', user: 'backup-user-1' },
       size_bytes: 3_847_192,
-      allocated_bytes: 4_096_000,
-      last_verified_at: '2026-12-19T09:30:00Z',
-      active_references: { reads: 0, writes: 0 },
+      mtime: '2026-12-18T09:30:00Z',
+      content_hash: 'sha256:9d8c7b6a5f4e3d2c1b0a99887766554433221100ffeeddccbbaa998877665544',
+      category: 'backup',
+      owner: 'syncthing',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-14T09:30:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
     },
     {
-      display_name: 'doc-archive-2026.zip',
-      path: '/srv/backup/users/backup-user-2/pc-docs/doc-archive-2026.zip',
+      file_id: 32,
       volume_key: 'fs:7c1d3e5f9012ab34',
-      drive_friendly_name: 'Backup Drive Bravo',
-      fs_uuid: '7c1d3e5f-9012-ab34-8c7d-665544332211',
-      partition_uuid: 'b2c3d4e5-1111-2222-3333-555566667777',
-      mount_point: '/srv/backup',
-      ownership: { application: 'syncthing', user: 'backup-user-2' },
+      fs_uuid_seen_at_scan: '7c1d3e5f-9012-ab34-8c7d-665544332211',
+      path: '/srv/backup/users/backup-user-2/pc-docs/doc-archive-2026.zip',
       size_bytes: 152_043_520,
-      allocated_bytes: 152_043_520,
-      last_verified_at: '2026-12-19T09:30:00Z',
-      active_references: { reads: 0, writes: 0 },
+      mtime: '2026-12-17T20:05:00Z',
+      content_hash: null,
+      category: 'backup',
+      owner: 'syncthing',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-14T09:30:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
+    },
+    {
+      file_id: 33,
+      volume_key: 'fs:7c1d3e5f9012ab34',
+      fs_uuid_seen_at_scan: '7c1d3e5f-9012-ab34-8c7d-665544332211',
+      path: '/srv/backup/system/state-2026-12.db',
+      size_bytes: 4_096_000,
+      mtime: '2026-12-19T02:58:00Z',
+      content_hash: null,
+      category: 'system',
+      owner: 'backup-agent',
+      last_verified: '2026-12-19T03:00:00Z',
+      created_at: '2026-12-14T09:30:00Z',
+      updated_at: '2026-12-19T03:00:00Z',
     },
   ];
 }
 
-export function buildInventoryCoverage(): InventoryCoverage {
+/** Friendly display names for the (mock) registry resolution by volume_key. */
+export const MOCK_FRIENDLY_NAMES: Record<string, string> = {
+  'fs:3f2a9c1d5e7b4062': 'Media Drive Alpha',
+  'fs:7c1d3e5f9012ab34': 'Backup Drive Bravo',
+  'fs:2b4d6f8a13579bdf': 'Eject Candidate Echo',
+  'fs:9e8d7c6b50a41322': 'Archive Drive Charlie',
+};
+
+/** The scanned volume keys with a persisted last-scan reconciliation. */
+export const MOCK_INVENTORIED_VOLUMES = ['fs:3f2a9c1d5e7b4062', 'fs:2b4d6f8a13579bdf'];
+
+/**
+ * The last persisted `ScanReconciliation` per inventoried volume (§7.7 —
+ * read from the `inventory_scan_applied` audit trail at the API layer in
+ * the real service). Drift is displayed verbatim; `missing` entries are the
+ * orphaned view (a scan never deletes).
+ */
+export function buildReconciliation(): ExplorerReconciliationView[] {
+  return [
+    {
+      volume_key: 'fs:3f2a9c1d5e7b4062',
+      generated_at: '2026-12-19T03:00:00Z',
+      counts: { new: 1, changed: 1, unchanged: 0, missing: 1 },
+      drift: [
+        {
+          path: '/srv/media/library/movies/movie-sample-1080p.mkv',
+          kind: 'changed',
+          detail: 'size or mtime changed outside the application since the last scan',
+        },
+        {
+          path: '/srv/media/library/series/series-sample-s01e02.mkv',
+          kind: 'missing',
+          detail: 'in the inventory but absent from the latest scan (orphaned/missing, §7.7)',
+        },
+      ],
+      hash_compared: 1,
+      hash_unverified: 0,
+    },
+    {
+      volume_key: 'fs:2b4d6f8a13579bdf',
+      generated_at: '2026-12-19T03:00:00Z',
+      counts: { new: 0, changed: 0, unchanged: 1, missing: 0 },
+      drift: [],
+      hash_compared: 0,
+      hash_unverified: 1,
+    },
+  ];
+}
+
+/**
+ * Locate verdicts for the §7.6 path search (§11 semantics; the mock stands
+ * in for `locate()` + the registry expectation resolution):
+ * - a known path on an inventoried volume whose scan evidence matches the
+ *   expected identity → `ok` (verified);
+ * - a path claimed by a DIFFERENT volume than the registry expects
+ *   (here: a file the registry says lives on Charlie but the inventory
+ *   claims for Alpha — the same-path/different-device case) →
+ *   `identity_mismatch` with every contender named;
+ * - an inventoried volume whose expected identity carries no fs UUID
+ *   evidence → `identity_unknown` (refused, fail closed);
+ * - anything else → `not_found`-style miss (the UI renders the honest
+ *   empty answer).
+ */
+export function buildLocateResult(path: string): ExplorerSearchResponseView {
+  const generated = GENERATED_AT;
+  const normalized = path.trim().toLowerCase();
+  const claimed = buildFileInventory().find(
+    (f) => f.path.toLowerCase() === normalized,
+  );
+  if (claimed) {
+    if (claimed.volume_key === 'fs:3f2a9c1d5e7b4062') {
+      // The registry expectation for this volume is the SWAPPED disk
+      // scenario: the row's scan evidence does not match the expected UUID,
+      // so locate() refuses to name a drive (identity_mismatch, §11).
+      return {
+        query: path,
+        volume_key: null,
+        friendly_name: null,
+        verdict: 'identity_mismatch',
+        details:
+          'The inventory row for this path carries scan-time identity evidence that does not ' +
+          'match the expected filesystem UUID for its claiming volume (disk swapped or ' +
+          'recreated?). No drive is named — a wrong answer is worse than an honest unknown (§7.6).',
+        contenders: [
+          {
+            volume_key: claimed.volume_key,
+            fs_uuid_seen_at_scan: claimed.fs_uuid_seen_at_scan,
+          },
+        ],
+        record: null,
+        generated_at: generated,
+      };
+    }
+    return {
+      query: path,
+      volume_key: claimed.volume_key,
+      friendly_name: MOCK_FRIENDLY_NAMES[claimed.volume_key] ?? null,
+      verdict: 'ok',
+      details: 'Single claimant; expected-identity verification passed (volume key + fs UUID).',
+      contenders: [],
+      record: claimed,
+      generated_at: generated,
+    };
+  }
+  // Contested path fixture: two inventory identities claim the same path
+  // (DEVELOPMENT_PLAN §8 same-path/different-volume case; sticky until an
+  // explicit remove_volume).
+  if (normalized === '/srv/media/library/movies/contested-sample.mkv') {
+    return {
+      query: path,
+      volume_key: null,
+      friendly_name: null,
+      verdict: 'identity_mismatch',
+      details:
+        'This path is CONTESTED: two distinct volume identities claim it. The lookup never ' +
+        'guesses; remediation is an explicit remove_volume for the stale claimant (§11).',
+      contenders: [
+        {
+          volume_key: 'fs:3f2a9c1d5e7b4062',
+          fs_uuid_seen_at_scan: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111',
+        },
+        {
+          volume_key: 'fs:2b4d6f8a13579bdf',
+          fs_uuid_seen_at_scan: '2b4d6f8a-1357-9bdf-aa11-223344556677',
+        },
+      ],
+      record: null,
+      generated_at: generated,
+    };
+  }
+  // Unknown-identity fixture volume: the registry expectation carries no
+  // fs UUID, so the scan evidence cannot be verified — refused (§11).
+  if (normalized === '/srv/archive/unknown-identity-sample.mkv') {
+    return {
+      query: path,
+      volume_key: null,
+      friendly_name: null,
+      verdict: 'identity_unknown',
+      details:
+        'The expected volume identity carries no filesystem UUID, so the scan evidence for ' +
+        'this path cannot be verified. The lookup is refused, fail closed (§11).',
+      contenders: [],
+      record: null,
+      generated_at: generated,
+    };
+  }
   return {
-    last_scan_at: '2026-12-19T03:00:00Z',
-    last_reconciled_at: null,
-    state: 'unknown',
+    query: path,
+    volume_key: null,
+    friendly_name: null,
+    verdict: 'identity_unknown',
+    details:
+      'No inventory row claims this path. The explorer answers only what the inventory can ' +
+      'verify — an unknown path is not a located file (§11 not_found semantics).',
+    contenders: [],
+    record: null,
+    generated_at: generated,
   };
 }
 

@@ -974,40 +974,144 @@ export interface FileOwnershipView {
   user: string | null;
 }
 
+/* =========================================================================
+ * Storage Explorer — the §7.6/§7.7 file-to-drive inventory
+ * (source: storage/inventory.py SPR2-A2-03 via storage/README.md §11;
+ * API shapes per the SPR2-A0-06 brief — CONTRACT-FIRST, parallel task;
+ * reconcile when the API branch merges)
+ * ========================================================================= */
+
 /**
- * One managed file record answering §7.6 "Which physical drive contains this
- * movie or file?". Fields mirror the §7.6 required display list (display name
- * and path, physical volume ID + friendly drive name, filesystem UUID +
- * partition identity, mount point, application/library ownership, user
- * ownership, size and allocated space, last scan/verification time, active
- * read/write references where detectable).
- * NOTE §7.6: the system must never infer physical location from a pathname
- * alone — the volume identity fields are the authoritative answer.
+ * One file row of the §7.6/§7.7 file inventory. Mirrors the integrated
+ * `storage/inventory.py FileRecord` (file-inventory-schema v1, dedicated
+ * DB) — the fields the API serves for the per-volume list and the ok-verdict
+ * locate result: identity evidence (`fs_uuid_seen_at_scan` — REQUIRED by the
+ * store: a scan that could not observe the filesystem UUID carries no
+ * identity evidence), absolute POSIX `path` (backslash/relative/`..`
+ * refused server-side, fail closed), `category` (`media | backup | system`
+ * — the §7.7 filters and nothing else), `owner` (application/library
+ * ownership), optional opaque `content_hash` (recommended `sha256:<hex>`;
+ * the UI displays it verbatim, never parses), and registry bookkeeping.
+ * Drive names, friendly names, mount points are NOT stored in the inventory
+ * — the API resolves them by `volume_key` through the volume registry at
+ * read time. NOTE §7.6 (the gate): physical location is answered by the
+ * identity verdict, never by a pathname alone.
  */
-export interface FileLocationRecord {
-  display_name: string;
-  path: string;
+export interface FileRecordView {
+  file_id: number;
   volume_key: string;
-  drive_friendly_name: string | null;
-  fs_uuid: string | null;
-  partition_uuid: string | null;
-  mount_point: string | null;
-  ownership: FileOwnershipView;
-  size_bytes: number | null;
-  allocated_bytes: number | null;
-  last_verified_at: string | null;
-  active_references: ActiveReferencesView;
+  /** Identity evidence at scan time (normalized compare is server-side). */
+  fs_uuid_seen_at_scan: string;
+  /** Absolute POSIX path. */
+  path: string;
+  size_bytes: number;
+  /** tz-aware ISO-8601 observation. */
+  mtime: string;
+  /** Optional opaque checksum (e.g. `sha256:<hex>`); null = unverified. */
+  content_hash: string | null;
+  category: 'media' | 'backup' | 'system';
+  owner: string;
+  last_verified: string;
+  created_at: string;
+  updated_at: string;
 }
 
 /**
- * Inventory scan/reconciliation status (§7.7 "Last inventory scan and
- * reconciliation status"). The file-inventory indexer is a later task
- * (storage/README.md §10) — until then the honest state is `unknown`.
+ * §7.7 scan reconciliation — the pure `ScanReconciliation` result the store
+ * persists per applied scan (and the last `inventory_scan_applied` audit
+ * event renders). `missing` entries are the §7.7 orphaned/missing view; a
+ * scan never deletes, so drift evidence stays visible until an explicit
+ * removal. `hash_unverified` pairs (size+mtime equal, no hash on one side)
+ * are counted transparently — never guessed into `unchanged`.
  */
-export interface InventoryCoverage {
-  last_scan_at: string | null;
-  last_reconciled_at: string | null;
-  state: 'current' | 'stale' | 'unknown';
+export interface ExplorerReconciliationView {
+  volume_key: string;
+  generated_at: string;
+  counts: { new: number; changed: number; unchanged: number; missing: number };
+  /** changed + missing, sorted by path (the §7.6 drift list). */
+  drift: Array<{
+    path: string;
+    kind: 'changed' | 'missing';
+    detail: string;
+  }>;
+  hash_compared: number;
+  hash_unverified: number;
+}
+
+/**
+ * The §7.6/§11 identity verdict of a file-to-drive lookup — the heart of
+ * the fail-closed rule. Source: `storage/inventory.py LocateResult.kind`:
+ * `ok | not_found | identity_mismatch | identity_unknown` (the brief's
+ * search shape serves the three non-trivial verdicts first-class; a wrong
+ * answer is worse than an honest unknown — the UI NEVER renders a guessed
+ * drive, and `identity_mismatch`/`identity_unknown` are explicit RESULT
+ * states with explanatory copy, not errors).
+ *
+ * - `ok` — single claimant, expected-identity verification PASSED (the
+ *   claiming row's volume_key equals the expected key AND its
+ *   `fs_uuid_seen_at_scan` matches the expected filesystem UUID).
+ * - `identity_mismatch` — the path is claimed by a different volume than
+ *   expected, the observed fs UUID differs (disk swapped/recreated), or the
+ *   path is contested (2+ claimant identities). `contenders` names every
+ *   claimant; the lookup never guesses. Sticky until an explicit
+ *   `remove_volume` — detection is sticky, remediation is explicit.
+ * - `identity_unknown` — the expectation carries no fs UUID, so the scan
+ *   evidence cannot be verified; refused, fail closed.
+ * - `not_found` — no inventory row for the path (search miss, not an error).
+ */
+export type ExplorerVerdict = 'ok' | 'identity_mismatch' | 'identity_unknown';
+
+/** One claimant identity named by a mismatch diagnostic (§11). */
+export interface ExplorerClaimantView {
+  volume_key: string;
+  fs_uuid_seen_at_scan: string;
+}
+
+/**
+ * `GET /api/v1/explorer/search?path=…` — the file→drive answer.
+ * Shapes per the SPR2-A0-06 brief (contract-first; the parallel API branch
+ * was not merged at authoring time — reconcile on merge; the semantics are
+ * pinned to storage/README.md §11 `LocateResult`, which IS integrated):
+ * the resolved volume identity + friendly name + the identity verdict.
+ * `details` carries the locate diagnostics verbatim (contenders for a
+ * mismatch, the missing-expectation reason for unknown).
+ */
+export interface ExplorerSearchResponseView {
+  query: string;
+  volume_key: string | null;
+  friendly_name: string | null;
+  verdict: ExplorerVerdict;
+  details: string;
+  /** Mismatch diagnostics only (§11: every claimant, never a guess). */
+  contenders: ExplorerClaimantView[];
+  /** The verified file record — present ONLY when verdict is `ok`. */
+  record: FileRecordView | null;
+  generated_at: string;
+}
+
+/**
+ * `GET /api/v1/explorer/volume/{volume_key}/files` — the §7.7 per-volume
+ * inventory view (browse/filter by category/owner/path prefix at the API
+ * layer; the model keeps one sorted accessor by design).
+ */
+export interface ExplorerVolumeFilesResponseView {
+  volume_key: string;
+  friendly_name: string | null;
+  files: FileRecordView[];
+  count: number;
+  generated_at: string;
+}
+
+/**
+ * `GET /api/v1/explorer/reconciliation` — the §7.7 reconciliation summary
+ * (last persisted scan per inventoried volume; `missing` = the orphaned
+ * view). NOTE: `POST /api/v1/explorer/scan-ingest` is R2-gated scan
+ * ingestion — NOT a UI concern; the read-only client never calls it.
+ */
+export interface ExplorerReconciliationListResponseView {
+  volumes: ExplorerReconciliationView[];
+  count: number;
+  generated_at: string;
 }
 
 /* =========================================================================
@@ -1217,16 +1321,6 @@ export interface AuditResponse {
   limit: number;
   truncated: boolean;
   events: AuditEvent[];
-}
-
-/** §7.7 "Search by file, movie, series, folder, owner or drive".
- *  DEFERRED (mock-only): the §7.6/§7.7 file-inventory indexer does not exist
- *  yet (controlplane/README.md §4 — deferred to a later task). */
-export interface FileSearchResponse {
-  query: string;
-  matches: FileLocationRecord[];
-  coverage: InventoryCoverage;
-  generated_at: string;
 }
 
 /**

@@ -53,12 +53,16 @@ import {
   type DependencyRecordView,
   type DependencyStatus,
   type DownloadQueueItemView,
-  type FileLocationRecord,
-  type FileSearchResponse,
+  type ExplorerClaimantView,
+  type ExplorerReconciliationListResponseView,
+  type ExplorerReconciliationView,
+  type ExplorerSearchResponseView,
+  type ExplorerVerdict,
+  type ExplorerVolumeFilesResponseView,
+  type FileRecordView,
   type FolderPolicyView,
   type IdentityCapabilitiesResponse,
   type IdentityRolesResponse,
-  type InventoryCoverage,
   type MediaServiceStatusView,
   type MediaStatusResponse,
   type MetricStatus,
@@ -746,43 +750,152 @@ export function parseThrottlingPlan(raw: unknown): ThrottlingPlanView {
 }
 
 /* ------------------------------------------------------------------ */
-/* Storage Explorer                                                   */
+/* Storage Explorer (§7.6/§7.7 via storage/inventory.py, §11)         */
 /* ------------------------------------------------------------------ */
 
-export function parseFileLocationRecord(raw: unknown): FileLocationRecord {
+/**
+ * One inventory file row (mirrors the integrated `FileRecord`,
+ * file-inventory-schema v1). The server refuses paths that are not absolute
+ * POSIX (backslash/relative/`..`); the guard re-checks the shape-level
+ * rule so drift cannot render.
+ */
+export function parseFileRecord(raw: unknown): FileRecordView {
   const ctx = new GuardContext();
-  const o = obj(ctx, raw, 'file');
-  const ownership = obj(ctx, o['ownership'], 'ownership');
-  const refs = obj(ctx, o['active_references'], 'active_references');
+  const o = obj(ctx, raw, 'file record');
+  const path = str(ctx, o, 'path');
+  if (path.includes('\\') || !path.startsWith('/') || path.includes('/../')) {
+    ctx.fail('path: must be an absolute POSIX path (backslash, relative and .. are refused)');
+    throw contractViolation(ctx.problems.join('; '));
+  }
   return {
-    display_name: str(ctx, o, 'display_name'),
-    path: str(ctx, o, 'path'),
+    file_id: num(ctx, o, 'file_id'),
     volume_key: str(ctx, o, 'volume_key'),
-    drive_friendly_name: nullableStr(ctx, o, 'drive_friendly_name'),
-    fs_uuid: nullableStr(ctx, o, 'fs_uuid'),
-    partition_uuid: nullableStr(ctx, o, 'partition_uuid'),
-    mount_point: nullableStr(ctx, o, 'mount_point'),
-    ownership: {
-      application: nullableStr(ctx, ownership, 'application'),
-      user: nullableStr(ctx, ownership, 'user'),
-    },
-    size_bytes: nullableNum(ctx, o, 'size_bytes'),
-    allocated_bytes: nullableNum(ctx, o, 'allocated_bytes'),
-    last_verified_at: nullableStr(ctx, o, 'last_verified_at'),
-    active_references: {
-      reads: num(ctx, refs, 'reads'),
-      writes: num(ctx, refs, 'writes'),
-    },
+    // Identity evidence is REQUIRED (storage/README.md §11: a scan that
+    // could not observe the fs UUID carries no evidence and is refused).
+    fs_uuid_seen_at_scan: str(ctx, o, 'fs_uuid_seen_at_scan'),
+    path,
+    size_bytes: num(ctx, o, 'size_bytes'),
+    mtime: str(ctx, o, 'mtime'),
+    content_hash: nullableStr(ctx, o, 'content_hash'),
+    category: enumOf(ctx, o['category'], 'category', ['media', 'backup', 'system'] as const),
+    owner: str(ctx, o, 'owner'),
+    last_verified: str(ctx, o, 'last_verified'),
+    created_at: str(ctx, o, 'created_at'),
+    updated_at: str(ctx, o, 'updated_at'),
   };
 }
 
-export function parseInventoryCoverage(raw: unknown): InventoryCoverage {
+function parseExplorerClaimant(raw: unknown): ExplorerClaimantView {
   const ctx = new GuardContext();
-  const o = obj(ctx, raw, 'coverage');
+  const o = obj(ctx, raw, 'contender');
   return {
-    last_scan_at: nullableStr(ctx, o, 'last_scan_at'),
-    last_reconciled_at: nullableStr(ctx, o, 'last_reconciled_at'),
-    state: enumOf(ctx, o['state'], 'state', ['current', 'stale', 'unknown'] as const),
+    volume_key: str(ctx, o, 'volume_key'),
+    fs_uuid_seen_at_scan: str(ctx, o, 'fs_uuid_seen_at_scan'),
+  };
+}
+
+/**
+ * The §7.6/§11 locate result. Fail-closed shape rules pinned here:
+ * `record` is present ONLY for `verdict: ok`; `contenders` is non-empty
+ * ONLY for `identity_mismatch` (every claimant named — the lookup never
+ * guesses); `volume_key`/`friendly_name` are non-null only for `ok` (a
+ * mismatched/unknown path must never display a guessed drive).
+ */
+export function parseExplorerSearchResponse(raw: unknown): ExplorerSearchResponseView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'explorer search');
+  const verdict = enumOf<ExplorerVerdict>(ctx, o['verdict'], 'verdict', [
+    'ok',
+    'identity_mismatch',
+    'identity_unknown',
+  ] as const);
+  const volumeKey = nullableStr(ctx, o, 'volume_key');
+  const friendlyName = nullableStr(ctx, o, 'friendly_name');
+  const record =
+    o['record'] === null || o['record'] === undefined
+      ? null
+      : parseFileRecord(o['record']);
+  const contenders = arr(ctx, o, 'contenders', (c, entry) => parseExplorerClaimant(entry));
+
+  if (verdict === 'ok') {
+    if (volumeKey === null || friendlyName === null || record === null) {
+      ctx.fail('verdict ok: requires volume_key, friendly_name and the verified record');
+      throw contractViolation(ctx.problems.join('; '));
+    }
+    if (contenders.length !== 0) {
+      ctx.fail('verdict ok: must not carry contenders');
+      throw contractViolation(ctx.problems.join('; '));
+    }
+  } else {
+    if (volumeKey !== null || friendlyName !== null || record !== null) {
+      ctx.fail(`${verdict}: must NOT carry volume_key/friendly_name/record (never a guessed drive)`);
+      throw contractViolation(ctx.problems.join('; '));
+    }
+    if (verdict === 'identity_mismatch' && contenders.length === 0) {
+      ctx.fail('identity_mismatch: must name its claimants (contenders)');
+      throw contractViolation(ctx.problems.join('; '));
+    }
+  }
+  return {
+    query: str(ctx, o, 'query'),
+    volume_key: volumeKey,
+    friendly_name: friendlyName,
+    verdict,
+    details: str(ctx, o, 'details'),
+    contenders,
+    record,
+    generated_at: str(ctx, o, 'generated_at'),
+  };
+}
+
+export function parseExplorerVolumeFilesResponse(raw: unknown): ExplorerVolumeFilesResponseView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'explorer volume files');
+  return {
+    volume_key: str(ctx, o, 'volume_key'),
+    friendly_name: nullableStr(ctx, o, 'friendly_name'),
+    files: arr(ctx, o, 'files', (c, entry) => parseFileRecord(entry)),
+    count: num(ctx, o, 'count'),
+    generated_at: str(ctx, o, 'generated_at'),
+  };
+}
+
+function parseExplorerReconciliation(raw: unknown): ExplorerReconciliationView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'reconciliation');
+  const counts = obj(ctx, o['counts'], 'counts');
+  const drift = arr(ctx, o, 'drift', (c: GuardContext, entry: unknown) => {
+    const d = obj(c, entry, 'drift[]');
+    return {
+      path: str(c, d, 'path'),
+      kind: enumOf(c, d['kind'], 'drift[].kind', ['changed', 'missing'] as const),
+      detail: str(c, d, 'detail'),
+    };
+  });
+  return {
+    volume_key: str(ctx, o, 'volume_key'),
+    generated_at: str(ctx, o, 'generated_at'),
+    counts: {
+      new: num(ctx, counts, 'new'),
+      changed: num(ctx, counts, 'changed'),
+      unchanged: num(ctx, counts, 'unchanged'),
+      missing: num(ctx, counts, 'missing'),
+    },
+    drift,
+    hash_compared: num(ctx, o, 'hash_compared'),
+    hash_unverified: num(ctx, o, 'hash_unverified'),
+  };
+}
+
+export function parseExplorerReconciliationListResponse(
+  raw: unknown,
+): ExplorerReconciliationListResponseView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'reconciliation list');
+  return {
+    volumes: arr(ctx, o, 'volumes', (c, entry) => parseExplorerReconciliation(entry)),
+    count: num(ctx, o, 'count'),
+    generated_at: str(ctx, o, 'generated_at'),
   };
 }
 
@@ -966,17 +1079,6 @@ export function parseIdentityCapabilitiesResponse(raw: unknown): IdentityCapabil
       return caps;
     })(),
     cells: arr(ctx, o, 'cells', (c, entry) => parseCapabilityCell(entry)),
-  };
-}
-
-export function parseFileSearchResponse(raw: unknown): FileSearchResponse {
-  const ctx = new GuardContext();
-  const o = obj(ctx, raw, 'file search');
-  return {
-    query: str(ctx, o, 'query'),
-    matches: arr(ctx, o, 'matches', (c, entry) => parseFileLocationRecord(entry)),
-    coverage: parseInventoryCoverage(o['coverage']),
-    generated_at: str(ctx, o, 'generated_at'),
   };
 }
 

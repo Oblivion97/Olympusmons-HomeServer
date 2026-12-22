@@ -28,8 +28,7 @@ import {
   parseAllocationSummary,
   parseBackupUserStatus,
   parseDownloadQueueItem,
-  parseFileLocationRecord,
-  parseInventoryCoverage,
+  parseFileRecord,
   parseMediaServiceStatus,
   parseAdmissionDecisionItem,
   parseAdmissionPolicy,
@@ -52,6 +51,7 @@ import {
 } from '../types';
 import {
   GENERATED_AT,
+  MOCK_FRIENDLY_NAMES,
   buildAdmissionDecisions,
   buildAdmissionPolicy,
   buildNotifications,
@@ -63,9 +63,10 @@ import {
   buildFileInventory,
   buildIdentityCapabilities,
   buildIdentityRoles,
-  buildInventoryCoverage,
   buildLastThrottlingPlan,
+  buildLocateResult,
   buildMediaServices,
+  buildReconciliation,
   buildRetentionPolicy,
   buildVolumeAuditEvents,
   buildVolumes,
@@ -89,8 +90,7 @@ export class MockAdapter implements AdminTransport {
   };
 
   private readonly volumes: VolumeRecord[];
-  private readonly files: ReturnType<typeof parseFileLocationRecord>[];
-  private readonly coverage: ReturnType<typeof parseInventoryCoverage>;
+  private readonly files: ReturnType<typeof parseFileRecord>[];
   private readonly decisions: ReturnType<typeof parseAdmissionDecisionItem>[];
   private readonly policy: ReturnType<typeof parseAdmissionPolicy>;
   private readonly notifications: ReturnType<typeof parseNotificationRecord>[];
@@ -109,8 +109,7 @@ export class MockAdapter implements AdminTransport {
   constructor(options?: { delayMs?: number }) {
     this.delayMs = options?.delayMs ?? 0;
     this.volumes = buildVolumes().map(parseVolumeRecord);
-    this.files = buildFileInventory().map(parseFileLocationRecord);
-    this.coverage = parseInventoryCoverage(buildInventoryCoverage());
+    this.files = buildFileInventory().map(parseFileRecord);
     this.decisions = buildAdmissionDecisions().map(parseAdmissionDecisionItem);
     this.policy = parseAdmissionPolicy(buildAdmissionPolicy());
     this.notifications = buildNotifications().map(parseNotificationRecord);
@@ -307,6 +306,25 @@ export class MockAdapter implements AdminTransport {
   }
 
   private route(path: string, query: Record<string, string>): unknown {
+    const explorerFiles = /^\/api\/v1\/explorer\/volume\/([^/]+)\/files$/.exec(path);
+    if (explorerFiles) {
+      // §7.7 per-volume inventory view (sorted by path; the API layer does
+      // the category/owner/prefix filtering; the friendly name is resolved
+      // from the volume registry — the inventory stores no drive names).
+      const key = decodeURIComponent(explorerFiles[1] as string);
+      this.findVolume(key); // cross-reference integrity (mirrors the API)
+      const files = this.files
+        .filter((f) => f.volume_key === key)
+        .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      return {
+        volume_key: key,
+        friendly_name: MOCK_FRIENDLY_NAMES[key] ?? null,
+        files,
+        count: files.length,
+        generated_at: GENERATED_AT,
+      };
+    }
+
     const volumeDetail = /^\/api\/v1\/volumes\/([^/]+)$/.exec(path);
     if (volumeDetail) {
       const key = decodeURIComponent(volumeDetail[1] as string);
@@ -357,24 +375,20 @@ export class MockAdapter implements AdminTransport {
         return this.identityRoles;
       case '/api/v1/identity/capabilities':
         return this.identityCapabilities;
-      // ---- DEFERRED server-side (mock-only fixtures, CONTRACT.md §1) ----
+      // ---- Storage Explorer (SPR2-A0-06 contract-first; §11 semantics) ----
       case '/api/v1/explorer/search': {
-        const q = (query['q'] ?? '').trim().toLowerCase();
-        const matches = q
-          ? this.files.filter((f) =>
-              [
-                f.display_name,
-                f.path,
-                f.drive_friendly_name ?? '',
-                f.ownership.user ?? '',
-                f.ownership.application ?? '',
-              ]
-                .join(' ')
-                .toLowerCase()
-                .includes(q),
-            )
-          : [];
-        return { query: q, matches, coverage: this.coverage, generated_at: GENERATED_AT };
+        const path = query['path'];
+        if (path === undefined || path.trim() === '') {
+          throw new ApiProblem(
+            'validation_error',
+            'path query parameter is required (the explorer answers per path, §7.6)',
+          );
+        }
+        return buildLocateResult(path);
+      }
+      case '/api/v1/explorer/reconciliation': {
+        const volumes = buildReconciliation();
+        return { volumes, count: volumes.length, generated_at: GENERATED_AT };
       }
       case '/api/v1/admission/decisions':
         return { decisions: this.decisions, generated_at: GENERATED_AT };

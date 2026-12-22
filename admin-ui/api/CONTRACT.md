@@ -55,7 +55,7 @@ banner):
 
 | Draft endpoint | Status | Why |
 |---|---|---|
-| `GET /api/v1/explorer/search` | **deferred** (later task) | the §7.6/§7.7 file-inventory indexer does not exist yet (storage/README §13) |
+| `GET /api/v1/explorer/search` | **contract-first wired (SPR2-A6-05)** | the SPR2-A0-06 explorer contract (parallel task): `?path=` search with §11 identity verdicts + `/explorer/volume/{key}/files` + `/explorer/reconciliation`. Until the API branch merges, a live search answers `not_found` (typed degraded banner); the mock serves contract-shaped fixtures incl. all verdicts. `POST /explorer/scan-ingest` is R2-gated — not a UI concern. See §2.8 for the provenance/reconcile note. |
 | `GET /api/v1/admission/decisions` | **amended/deferred** | decisions are not persisted (the monitoring engine is a pure function with no store); evaluation is served by `POST /admission/evaluate`; a decision *store* would need its own task |
 | `GET /api/v1/admission/policy` | **deferred** | no policy store; the active policy is always `DEFAULT_ADMISSION_POLICY` (§9.4 conservative), documented in every evaluate response (`policy_profile` + `policy_note`) |
 | `GET /api/v1/backup/users` | **deferred** | needs Syncthing telemetry (backup/README §8 plan, Pi-gated) + a policy store |
@@ -321,19 +321,58 @@ with §9.3 ranks; never executed (executor is a later task, media/README.md
 **`DownloadQueueItemView`** — ASSUMPTION stub (`id`, `title`, `volume_key`,
 `state`, `size_bytes`); no published queue contract exists yet (Q10).
 
-### 2.8 Storage Explorer (§7.6/§7.7) — DEFERRED endpoint
+### 2.8 Storage Explorer (§7.6/§7.7) — CONTRACT-FIRST (SPR2-A0-06, parallel)
 
-**`FileLocationRecord`** — maps the §7.6 required display list:
-`display_name`, `path`, `volume_key` (physical volume identity),
-`drive_friendly_name`, `fs_uuid`, `partition_uuid`, `mount_point`,
-`ownership` (`application`, `user` where applicable), `size_bytes`,
-`allocated_bytes`, `last_verified_at`, `active_references`
-(`reads`/`writes`). Source: ARCHITECTURE §7.6. Normative carry-over:
-physical location is answered by volume identity, never by pathname alone.
-**`InventoryCoverage`** — §7.7: `last_scan_at`, `last_reconciled_at`,
-`state` (`current | stale | unknown`). `/api/v1/explorer/search` is
-DEFERRED (the indexer does not exist — §4/Q12); the mock inventory keeps
-development honest and the live API answers `not_found`.
+> **Provenance note:** SPR2-A0-06 runs in parallel; at authoring time its
+> branch README was NOT yet merged, so these shapes follow the SPR2-A6-05
+> brief's specified routes plus the INTEGRATED `storage/inventory.py`
+> semantics (storage/README.md §11 — `LocateResult`, `FileRecord`,
+> `ScanReconciliation`, all crosscheck-enforced server-side). **Reconcile
+> these pins against the API branch README when it merges; the §11
+> semantics are the stable part.**
+
+**`FileRecordView`** — mirrors the integrated `storage/inventory.py
+FileRecord` (file-inventory-schema v1, dedicated DB): `file_id`,
+`volume_key` (registry cross-ref), **`fs_uuid_seen_at_scan`** (REQUIRED
+identity evidence — a scan that could not observe the fs UUID is refused
+server-side; the guard re-checks it), `path` (absolute POSIX;
+backslash/relative/`..` refused — shape-level rule mirrored in the guard),
+`size_bytes` (int ≥ 0), `mtime` (tz-aware ISO-8601), `content_hash`
+(optional opaque checksum, `sha256:<hex>` recommended — displayed verbatim,
+never parsed), `category` (`media | backup | system` — the §7.7 filters and
+nothing else), `owner`, `last_verified`, `created_at`, `updated_at`.
+Drive names, friendly names and mount points are NOT in the inventory — the
+API resolves them by `volume_key` through the volume registry (single
+source of truth, §11).
+
+**Identity verdicts (`ExplorerVerdict`)** — the §7.6 GATE, first-class:
+`ok | identity_mismatch | identity_unknown` (the §11 `LocateResult.kind`;
+the store's `not_found` maps to the UI's honest non-answer — no drive
+named, no fabricated record). Only `ok` (single claimant AND
+`fs_uuid_seen_at_scan` matches the expected UUID, normalized) names a
+physical volume. `identity_mismatch` (different claiming volume / differing
+fs UUID / CONTESTED path) names NO drive but lists EVERY claimant
+(`contenders`); detection is sticky until an explicit `remove_volume`.
+`identity_unknown` (expectation without fs UUID) is refused, fail closed.
+**A wrong answer is worse than an honest unknown — the UI renders these as
+explicit result states with explanatory copy, never as errors and never as
+a guessed drive.**
+
+**Endpoints consumed by the view:**
+`GET /api/v1/explorer/search?path=…` → `ExplorerSearchResponseView` (`query`,
+`volume_key`/`friendly_name` non-null ONLY for ok, `verdict`, `details`,
+`contenders`, `record` non-null ONLY for ok, `generated_at`);
+`GET /api/v1/explorer/volume/{volume_key}/files` →
+`ExplorerVolumeFilesResponseView` (§7.7 browse, sorted by path);
+`GET /api/v1/explorer/reconciliation` →
+`ExplorerReconciliationListResponseView` (per-volume last-scan counts +
+the §7.6 drift list, `missing` = the §7.7 orphaned view;
+`hash_unverified` counted transparently, never guessed).
+`POST /api/v1/explorer/scan-ingest` is R2-gated scan ingestion — NOT a UI
+concern; the read-only client never calls it. Guard shape rules: a non-ok
+verdict carrying `volume_key`/`friendly_name`/`record` fails closed
+(`never a guessed drive`); `identity_mismatch` without claimants fails
+closed; an `ok` verdict without record/friendly name fails closed.
 
 **`DependencyCategory` / `DependencyStatus` / `DependencyRecordView`** —
 RECONCILED (Q6 ANSWERED: the §7.9 registry shipped in SPR2-A2-01, so the
@@ -469,5 +508,5 @@ decisions).
 | Q9 | Media status envelope (compose vs runtime) | **deferred** — media group untouched (authoring only; runtime Pi-gated) |
 | Q10 | Download-queue contract | **deferred** — no qBittorrent executor exists |
 | Q11 | Byte-count JSON encoding | **answered: JSON numbers** — C3 adopted (all values far below 2^53) |
-| Q12 | Explorer search dimensions + privacy | **deferred** — depends on the future §7.7 indexer; privacy requirement restated there: private backup filenames only visible to authorized viewers (§6/§12) |
+| Q12 | Explorer search dimensions + privacy | **wiring in progress (SPR2-A6-05/06, contract-first)** — the search is now per-PATH (the §7.6/§11 locate contract), not multi-dimension substring matching; the old draft's multi-dimension matching is retired with the §11 contract. Privacy restated for the API task: private backup filenames must only be visible to authorized viewers (§6/§12); reconcile remaining dimensions with the SPR2-A0-06 README on merge |
 | Q13 | Per-surface capability checks (no subsumption) | **answered (data served)** — `/identity/capabilities` serves the full 38-cell transcription incl. grant-gated cells; the open identity Q1/Q2 role-scope questions remain architecture decisions (see Q1) |
