@@ -76,25 +76,61 @@ describe('typed client over the mock adapter (reconciled shapes)', () => {
     expect([...times].sort().reverse()).toEqual(times);
   });
 
-  it('matches files by name, owner and drive (§7.7 search dimensions)', async () => {
-    const byFile = await client.searchFiles('movie-sample');
-    expect(byFile.matches).toHaveLength(1);
-    expect(byFile.matches[0]?.drive_friendly_name).toBe('Media Drive Alpha');
-
-    const byOwner = await client.searchFiles('backup-user-2');
-    expect(byOwner.matches.length).toBeGreaterThanOrEqual(1);
-
-    const byDrive = await client.searchFiles('Eject Candidate Echo');
-    expect(byDrive.matches.length).toBeGreaterThanOrEqual(1);
-
-    const none = await client.searchFiles('zzz-not-anywhere');
-    expect(none.matches).toEqual([]);
+  it('locates a file by path with a verified identity verdict (§7.6/§11)', async () => {
+    const ok = await client.locateFile(
+      '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg',
+    );
+    expect(ok.verdict).toBe('ok');
+    expect(ok.volume_key).toBe('fs:7c1d3e5f9012ab34');
+    expect(ok.friendly_name).toBe('Backup Drive Bravo');
+    expect(ok.record?.fs_uuid_seen_at_scan).toBe('7c1d3e5f-9012-ab34-8c7d-665544332211');
   });
 
-  it('keeps inventory coverage honest (unknown until the real indexer exists)', async () => {
-    const { coverage } = await client.searchFiles('movie-sample');
-    expect(coverage.state).toBe('unknown');
-    expect(coverage.last_reconciled_at).toBeNull();
+  it('answers identity_mismatch and identity_unknown as first-class results (never a guessed drive)', async () => {
+    // Swapped-disk scenario: evidence contradicts the expectation → NO drive named.
+    const mismatch = await client.locateFile('/srv/media/library/movies/movie-sample-1080p.mkv');
+    expect(mismatch.verdict).toBe('identity_mismatch');
+    expect(mismatch.volume_key).toBeNull();
+    expect(mismatch.friendly_name).toBeNull();
+    expect(mismatch.contenders.length).toBe(1);
+
+    // Contested path: two claimants named (§8 same-path/different-volume).
+    const contested = await client.locateFile('/srv/media/library/movies/contested-sample.mkv');
+    expect(contested.verdict).toBe('identity_mismatch');
+    expect(contested.contenders).toHaveLength(2);
+
+    // Expectation without fs UUID → refused, fail closed.
+    const unknown = await client.locateFile('/srv/archive/unknown-identity-sample.mkv');
+    expect(unknown.verdict).toBe('identity_unknown');
+    expect(unknown.volume_key).toBeNull();
+
+    // A miss is an honest non-answer.
+    const miss = await client.locateFile('/srv/media/nowhere-sample.bin');
+    expect(miss.volume_key).toBeNull();
+    expect(miss.record).toBeNull();
+  });
+
+  it('serves the per-volume file list and the reconciliation summary (§7.7)', async () => {
+    const reconciliation = await client.listReconciliation();
+    expect(reconciliation.count).toBe(2);
+    expect(reconciliation.volumes.map((v) => v.volume_key)).toEqual([
+      'fs:3f2a9c1d5e7b4062',
+      'fs:2b4d6f8a13579bdf',
+    ]);
+
+    const alpha = await client.listVolumeFiles('fs:3f2a9c1d5e7b4062');
+    expect(alpha.friendly_name).toBe('Media Drive Alpha');
+    expect(alpha.count).toBe(alpha.files.length);
+    // Sorted by path (the model keeps one sorted accessor).
+    const paths = alpha.files.map((f) => f.path);
+    expect([...paths].sort()).toEqual(paths);
+
+    const empty = await client.listVolumeFiles('fs:9e8d7c6b50a41322');
+    expect(empty.count).toBe(0);
+
+    await expect(client.listVolumeFiles('fs:missing')).rejects.toMatchObject({
+      code: 'unknown_volume',
+    });
   });
 
   it('serves admission, notifications, backup and media fixtures (notifications INTEGRATED)', async () => {

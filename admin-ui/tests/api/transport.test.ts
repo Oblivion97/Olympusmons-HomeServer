@@ -269,13 +269,13 @@ describe('validating transport over the http adapter (fetch-mock, reconciled sha
     await expect(failing.request('/api/v1/volumes/fs%3Anope')).rejects.toMatchObject({
       code: 'unknown_volume',
     });
-    // Deferred surfaces (explorer, admission stores, backup users, …) answer
-    // not_found on the live API. (Alerts are no longer deferred: the
-    // notifications list is served — SPR2-A0-05.)
-    await expect(failing.request(ENDPOINTS.explorerSearch)).rejects.toMatchObject({
-      code: 'not_found',
-      status: 404,
-    });
+    // Deferred surfaces (admission stores, backup users, …) answer not_found
+    // on the live API. (Alerts/notifications are served since SPR2-A0-05; the
+    // explorer contract lands with SPR2-A0-06 — until that branch merges, a
+    // live search answers not_found and this documents the typed problem.)
+    await expect(failing.request(ENDPOINTS.explorerSearch, { query: { path: '/srv/x' } })).rejects.toMatchObject(
+      { code: 'not_found', status: 404 },
+    );
   });
 
   it('maps a 405 read-only rejection to bad_request with the explicit message', async () => {
@@ -540,6 +540,202 @@ describe('notifications endpoint over the http adapter (fetch-mock, SPR2-A0-05)'
       code: 'contract_violation',
       message: expect.stringContaining('message'),
     });
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Storage Explorer (SPR2-A0-06 contract-first; §11 LocateResult)     */
+/* ------------------------------------------------------------------ */
+
+const FILE_RECORD = {
+  file_id: 31,
+  volume_key: 'fs:7c1d3e5f9012ab34',
+  fs_uuid_seen_at_scan: '7c1d3e5f-9012-ab34-8c7d-665544332211',
+  path: '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg',
+  size_bytes: 3_847_192,
+  mtime: '2026-12-18T09:30:00Z',
+  content_hash: 'sha256:9d8c7b6a5f4e3d2c1b0a99887766554433221100ffeeddccbbaa998877665544',
+  category: 'backup',
+  owner: 'syncthing',
+  last_verified: '2026-12-19T03:00:00Z',
+  created_at: '2026-12-14T09:30:00Z',
+  updated_at: '2026-12-19T03:00:00Z',
+};
+
+const LOCATE_OK = {
+  query: '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg',
+  volume_key: 'fs:7c1d3e5f9012ab34',
+  friendly_name: 'Backup Drive Bravo',
+  verdict: 'ok',
+  details: 'Single claimant; expected-identity verification passed.',
+  contenders: [],
+  record: FILE_RECORD,
+  generated_at: '2026-12-19T18:30:00Z',
+};
+
+const LOCATE_MISMATCH = {
+  query: '/srv/media/library/movies/movie-sample-1080p.mkv',
+  volume_key: null,
+  friendly_name: null,
+  verdict: 'identity_mismatch',
+  details: 'The scan-time identity evidence does not match the expected filesystem UUID.',
+  contenders: [
+    { volume_key: 'fs:3f2a9c1d5e7b4062', fs_uuid_seen_at_scan: '3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111' },
+  ],
+  record: null,
+  generated_at: '2026-12-19T18:30:00Z',
+};
+
+const LOCATE_UNKNOWN = {
+  query: '/srv/archive/unknown-identity-sample.mkv',
+  volume_key: null,
+  friendly_name: null,
+  verdict: 'identity_unknown',
+  details: 'The expected volume identity carries no filesystem UUID; verification refused.',
+  contenders: [],
+  record: null,
+  generated_at: '2026-12-19T18:30:00Z',
+};
+
+describe('explorer endpoints over the http adapter (fetch-mock, SPR2-A0-06 contract-first)', () => {
+  it('passes all three identity verdicts through the guards, path query included', async () => {
+    const calls: string[] = [];
+    const transport = createValidatingTransport(
+      httpFixture((url) => {
+        calls.push(String(url));
+        if (url.includes('mismatch')) return jsonResponse(LOCATE_MISMATCH);
+        if (url.includes('unknown')) return jsonResponse(LOCATE_UNKNOWN);
+        return jsonResponse(LOCATE_OK);
+      }),
+    );
+    const client = createClient(transport);
+
+    const ok = await client.locateFile(
+      '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg',
+    );
+    expect(ok.verdict).toBe('ok');
+    expect(ok.friendly_name).toBe('Backup Drive Bravo');
+    expect(calls[0]).toBe(
+      'http://127.0.0.1:8080/api/v1/explorer/search?path=%2Fsrv%2Fbackup%2Fusers%2Fbackup-user-1%2Fphone-photos%2Fphoto-batch-0001.jpg',
+    );
+
+    const mismatch = await client.locateFile('/srv/mismatch.mkv');
+    expect(mismatch.verdict).toBe('identity_mismatch');
+    expect(mismatch.volume_key).toBeNull();
+    expect(mismatch.contenders[0]?.volume_key).toBe('fs:3f2a9c1d5e7b4062');
+
+    const refused = await client.locateFile('/srv/unknown.mkv');
+    expect(refused.verdict).toBe('identity_unknown');
+    expect(refused.friendly_name).toBeNull();
+  });
+
+  it('maps explorer error envelopes (validation, store unavailability) to typed problems', async () => {
+    const validator = createValidatingTransport(
+      httpFixture(() =>
+        errorEnvelope('validation_error', 'path query parameter is required (§7.6)', 400),
+      ),
+    );
+    await expect(validator.request(ENDPOINTS.explorerSearch)).rejects.toMatchObject({
+      code: 'validation_error',
+      status: 400,
+    });
+
+    const unavailable = createValidatingTransport(
+      httpFixture(() =>
+        errorEnvelope(
+          'unavailable',
+          'File inventory database is not configured (set OLYMPUS_INVENTORY_DB)',
+          503,
+        ),
+      ),
+    );
+    await expect(unavailable.request(ENDPOINTS.explorerSearch, { query: { path: '/x' } })).rejects.toMatchObject(
+      { code: 'unavailable', status: 503 },
+    );
+  });
+
+  it('fails closed on explorer contract drift (a guessed drive can never render)', async () => {
+    // A mismatch that names a volume → contract_violation (the §7.6 gate).
+    const guessed = { ...LOCATE_MISMATCH, volume_key: 'fs:3f2a9c1d5e7b4062' };
+    const guessedTransport = createValidatingTransport(httpFixture(() => jsonResponse(guessed)));
+    await expect(
+      guessedTransport.request(ENDPOINTS.explorerSearch, { query: { path: '/x' } }),
+    ).rejects.toMatchObject({ code: 'contract_violation', message: expect.stringContaining('never a guessed drive') });
+
+    // A mismatch without claimants → contract_violation.
+    const unnamed = { ...LOCATE_MISMATCH, contenders: [] };
+    const unnamedTransport = createValidatingTransport(httpFixture(() => jsonResponse(unnamed)));
+    await expect(
+      unnamedTransport.request(ENDPOINTS.explorerSearch, { query: { path: '/x' } }),
+    ).rejects.toMatchObject({ code: 'contract_violation', message: expect.stringContaining('contenders') });
+
+    // An ok verdict without the verified record → contract_violation.
+    const incomplete = { ...LOCATE_OK, record: null };
+    const incompleteTransport = createValidatingTransport(
+      httpFixture(() => jsonResponse(incomplete)),
+    );
+    await expect(
+      incompleteTransport.request(ENDPOINTS.explorerSearch, { query: { path: '/x' } }),
+    ).rejects.toMatchObject({ code: 'contract_violation', message: expect.stringContaining('verdict ok') });
+
+    // An unknown verdict outside the §11 vocabulary → contract_violation.
+    const badVerdict = { ...LOCATE_UNKNOWN, verdict: 'maybe' };
+    const badTransport = createValidatingTransport(httpFixture(() => jsonResponse(badVerdict)));
+    await expect(
+      badTransport.request(ENDPOINTS.explorerSearch, { query: { path: '/x' } }),
+    ).rejects.toMatchObject({ code: 'contract_violation', message: expect.stringContaining('verdict') });
+
+    // A file record without identity evidence → contract_violation (§11).
+    const noEvidence = {
+      ...LOCATE_OK,
+      record: { ...FILE_RECORD, fs_uuid_seen_at_scan: null },
+    };
+    const noEvidenceTransport = createValidatingTransport(
+      httpFixture(() => jsonResponse(noEvidence)),
+    );
+    await expect(
+      noEvidenceTransport.request(ENDPOINTS.explorerSearch, { query: { path: '/x' } }),
+    ).rejects.toMatchObject({ code: 'contract_violation', message: expect.stringContaining('fs_uuid_seen_at_scan') });
+  });
+
+  it('passes the per-volume files and reconciliation envelopes through the guards', async () => {
+    const transport = createValidatingTransport(
+      httpFixture((url) => {
+        if (url.includes('/explorer/reconciliation')) {
+          return jsonResponse({
+            volumes: [
+              {
+                volume_key: 'fs:3f2a9c1d5e7b4062',
+                generated_at: '2026-12-19T03:00:00Z',
+                counts: { new: 1, changed: 1, unchanged: 0, missing: 1 },
+                drift: [
+                  { path: '/srv/media/a.mkv', kind: 'changed', detail: 'size changed' },
+                  { path: '/srv/media/b.mkv', kind: 'missing', detail: 'orphaned (§7.7)' },
+                ],
+                hash_compared: 1,
+                hash_unverified: 0,
+              },
+            ],
+            count: 1,
+            generated_at: '2026-12-19T18:30:00Z',
+          });
+        }
+        return jsonResponse({
+          volume_key: 'fs:3f2a9c1d5e7b4062',
+          friendly_name: 'Media Drive Alpha',
+          files: [FILE_RECORD],
+          count: 1,
+          generated_at: '2026-12-19T18:30:00Z',
+        });
+      }),
+    );
+    const client = createClient(transport);
+    const files = await client.listVolumeFiles('fs:3f2a9c1d5e7b4062');
+    expect(files.count).toBe(1);
+    expect(files.friendly_name).toBe('Media Drive Alpha');
+    const reconciliation = await client.listReconciliation();
+    expect(reconciliation.count).toBe(1);
+    expect(reconciliation.volumes[0]?.drift).toHaveLength(2);
   });
 });
 

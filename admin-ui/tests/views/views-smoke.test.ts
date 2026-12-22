@@ -273,13 +273,12 @@ describe('http-mode rendering (fetch-mocked, reconciled shapes)', () => {
   });
 
   it('renders the deferred surfaces as visible degraded banners (not_found)', async () => {
-    const explorerTarget = render(ExplorerView, { client: httpModeClient });
-    expect(explorerTarget.textContent).toContain('deferred server-side');
-    explorerTarget
-      .querySelector('form[role="search"]')!
-      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    // Explorer is now contract-first wired (SPR2-A0-06); the remaining
+    // deferred read surface with a view is backup/users.
+    const backupTarget = render(BackupView, { client: httpModeClient });
+    expect(backupTarget.textContent).toContain('deferred server-side');
     await vi.waitFor(() => {
-      expect(explorerTarget.querySelector('[data-testid="problem-banner"]')?.textContent).toContain(
+      expect(backupTarget.querySelector('[data-testid="problem-banner"]')?.textContent).toContain(
         'not_found',
       );
     });
@@ -301,38 +300,111 @@ describe('http-mode rendering (fetch-mocked, reconciled shapes)', () => {
   });
 });
 
-describe('ExplorerView (mock fixtures)', () => {
-  it('answers the §7.6 question file → physical drive after a search', async () => {
-    const target = render(ExplorerView, { client: mockClient });
-    const input = target.querySelector<HTMLInputElement>('#explorer-query');
-    expect(input).not.toBeNull();
-    input!.value = 'movie-sample';
-    input!.dispatchEvent(new Event('input', { bubbles: true }));
-    const form = target.querySelector('form[role="search"]')!;
-    form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
-    await vi.waitFor(() => {
-      expect(target.querySelector('[data-testid="explorer-results"]')).not.toBeNull();
-    });
-    const table = target.querySelector('[data-testid="explorer-results"]');
-    expect(table?.textContent).toContain('movie-sample-1080p.mkv');
-    expect(table?.textContent).toContain('Media Drive Alpha');
-    expect(table?.textContent).toContain('3f2a9c1d-5e7b-4062-9d1e-7a55c0de1111');
-    // §7.6 honesty note present.
-    expect(target.textContent).toContain('never proves location');
-  });
-
-  it('shows the unknown inventory coverage state, not a fake current state', async () => {
-    const target = render(ExplorerView, { client: mockClient });
-    const input = target.querySelector<HTMLInputElement>('#explorer-query')!;
-    input.value = 'photo-batch';
+describe('ExplorerView (SPR2-A0-06 contract-first, §11 verdicts)', () => {
+  function search(target: HTMLElement, value: string): void {
+    const input = target.querySelector<HTMLInputElement>('#explorer-path')!;
+    input.value = value;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     target
       .querySelector('form[role="search"]')!
       .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+  }
+
+  it('answers the §7.6 question file → drive ONLY after identity verification', async () => {
+    const target = render(ExplorerView, { client: mockClient });
+    search(
+      target,
+      '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg',
+    );
     await vi.waitFor(() => {
-      expect(target.querySelector('.coverage')).not.toBeNull();
+      expect(target.querySelector('[data-testid="locate-result-ok"]')).not.toBeNull();
     });
-    expect(target.querySelector('.coverage')?.textContent).toContain('unknown');
+    const result = target.querySelector('[data-testid="locate-result-ok"]')?.textContent ?? '';
+    expect(result).toContain('Located — identity verified');
+    expect(result).toContain('Backup Drive Bravo');
+    expect(result).toContain('fs:7c1d3e5f9012ab34');
+    expect(result).toContain('7c1d3e5f-9012-ab34-8c7d-665544332211');
+    expect(result).toContain('never proves location');
+  });
+
+  it('renders identity_mismatch as a FIRST-CLASS result — no drive named, claimants listed', async () => {
+    const target = render(ExplorerView, { client: mockClient });
+    // Swapped-disk scenario.
+    search(target, '/srv/media/library/movies/movie-sample-1080p.mkv');
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="locate-result-mismatch"]')).not.toBeNull();
+    });
+    let banner = target.querySelector('[data-testid="locate-result-mismatch"]')?.textContent ?? '';
+    expect(banner).toContain('Identity mismatch — no drive named');
+    expect(banner).toContain('a wrong answer is worse than an honest unknown');
+    expect(banner).toContain('fs:3f2a9c1d5e7b4062');
+    expect(banner).not.toContain('Media Drive Alpha');
+
+    // Contested path: BOTH claimants named.
+    search(target, '/srv/media/library/movies/contested-sample.mkv');
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="contender-row"]').length).toBe(2);
+    });
+    banner = target.querySelector('[data-testid="locate-result-mismatch"]')?.textContent ?? '';
+    expect(banner).toContain('CONTESTED');
+    expect(banner).toContain('fs:2b4d6f8a13579bdf');
+    expect(banner).toContain('remediation is an explicit remove_volume');
+  });
+
+  it('renders identity_unknown as a refused, fail-closed result', async () => {
+    const target = render(ExplorerView, { client: mockClient });
+    search(target, '/srv/archive/unknown-identity-sample.mkv');
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="locate-result-unknown"]')).not.toBeNull();
+    });
+    const banner = target.querySelector('[data-testid="locate-result-unknown"]')?.textContent ?? '';
+    expect(banner).toContain('Identity unknown — lookup refused, fail closed');
+    expect(banner).not.toContain('Archive Drive Charlie');
+    expect(banner).not.toContain('fs:9e8d7c6b50a41322');
+  });
+
+  it('renders the per-volume inventory and the §7.7 reconciliation with drift', async () => {
+    const target = render(ExplorerView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="volume-files"]')).not.toBeNull();
+    });
+    // Default browse volume = the first inventoried volume (Alpha).
+    const files = target.querySelector('[data-testid="volume-files"]')?.textContent ?? '';
+    expect(files).toContain('/srv/media/library/movies/movie-sample-1080p.mkv');
+    expect(files).toContain('jellyfin');
+
+    const recs = [...target.querySelectorAll('[data-testid="reconciliation-card"]')];
+    expect(recs.length).toBe(2);
+    const driftRows = [...target.querySelectorAll('[data-testid="drift-row"]')];
+    expect(driftRows.length).toBe(2);
+    const counts = [...target.querySelectorAll('[data-testid="reconciliation-counts"]')]
+      .map((el) => el.textContent)
+      .join(' ');
+    expect(counts).toContain('missing: 1');
+    expect(target.textContent).toContain('hash-unverified');
+    // §7.7 honesty: a scan never deletes — the orphan stays visible.
+    expect(target.textContent).toContain('orphaned/missing');
+  });
+
+  it('shows the degraded banner when the explorer call fails (never fabricated data)', async () => {
+    const failingTransport: AdminTransport = {
+      source: { mode: 'http', note: 'live control-plane API at http://127.0.0.1:8080' },
+      request: () =>
+        Promise.reject(
+          new ApiProblem(
+            'unavailable',
+            'File inventory database is not configured (set OLYMPUS_INVENTORY_DB)',
+            { status: 503 },
+          ),
+        ),
+    };
+    const target = render(ExplorerView, { client: createClient(failingTransport) });
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="problem-banner"]')).not.toBeNull();
+    });
+    const banner = target.querySelector('[data-testid="problem-banner"]')?.textContent ?? '';
+    expect(banner).toContain('OLYMPUS_INVENTORY_DB');
+    expect(banner).toContain('never fabricates data');
   });
 });
 
