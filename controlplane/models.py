@@ -1,4 +1,5 @@
-"""Pydantic v2 mirrors of the PUBLISHED Olympus Mons contracts (SPR2-A0-01).
+"""Pydantic v2 mirrors of the PUBLISHED Olympus Mons contracts (SPR2-A0-01,
+extended by SPR2-A0-05 and SPR2-A0-06).
 
 Server-side version of the admin-UI drift-pinning philosophy (ADR-0003 §5):
 every shape here mirrors a published contract, and
@@ -193,7 +194,23 @@ API_ERROR_CODES: tuple = (
     # mirrors the notification store's NotificationNotFound refusal.
     "mutations_disabled",
     "unknown_notification",
+    # SPR2-A0-06 (storage/README.md §11): the R2-for-runtime scan-ingest gate
+    # (default-off switch, checked BEFORE any inventory access) — the
+    # file-inventory analogue of ``mutations_disabled``.
+    "ingest_disabled",
+    "unknown_file",
 )
+
+#: storage.inventory FILE_CATEGORIES (§7.7 filters, exactly these three).
+FILE_CATEGORIES: tuple = ("media", "backup", "system")
+
+#: storage.inventory.LocateKind values — the §7.6 verdicts. Only ``ok`` names
+#: a physical volume; the other three are explicit, honest refusals (never a
+#: guessed answer) and are served as first-class results.
+LOCATE_KINDS: tuple = ("ok", "not_found", "identity_mismatch", "identity_unknown")
+
+#: storage.inventory.ScanVerdictKind values (the reconciliation matrix).
+SCAN_VERDICT_KINDS: tuple = ("new", "changed", "unchanged", "missing")
 
 # ---------------------------------------------------------------------------
 # Base model
@@ -657,6 +674,194 @@ class NotificationMutationResponse(_ApiModel):
     generated_at: str
     action: Literal["ack", "resolve"]
     notification: NotificationModel
+
+
+# ---------------------------------------------------------------------------
+# Storage — file-to-drive inventory / Storage Explorer (SPR2-A0-06; §7.6/§7.7)
+# ---------------------------------------------------------------------------
+# Mirrors of storage.inventory (SPR2-A2-03): FileRecord, LocateResult,
+# ScanReconciliation, ScanVerdict. The crosscheck test pins the field sets
+# against the live dataclasses / to_dict() implementations.
+
+
+class FileRecordModel(_ApiModel):
+    """Mirror of ``storage.inventory.FileRecord.to_dict()`` (§7.6 fields +
+    identity evidence)."""
+
+    file_id: Optional[int] = None
+    volume_key: str
+    fs_uuid_seen_at_scan: str
+    path: str
+    size_bytes: int
+    mtime: str
+    content_hash: Optional[str] = None
+    category: Literal["media", "backup", "system"]
+    owner: str
+    last_verified: str
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class VolumeClaimModel(_ApiModel):
+    """Mirror of ``storage.inventory.VolumeClaim.to_dict()`` — one volume
+    identity claiming a path (identity_mismatch diagnostics)."""
+
+    volume_key: str
+    fs_uuid_seen_at_scan: str
+
+
+class VolumeInfoModel(_ApiModel):
+    """The §7.6 physical-drive display fields, resolved from the volume
+    registry by ``volume_key`` (single source of truth — the inventory stores
+    no names). Every field is ``null`` when the registry does not know it; an
+    unknown volume key serves ``volume: null`` honestly (C5)."""
+
+    volume_key: str
+    friendly_name: Optional[str] = None
+    mount_point: Optional[str] = None
+    fs_uuid: Optional[str] = None
+    state: Optional[str] = None
+
+
+class LocateResultModel(_ApiModel):
+    """Mirror of ``storage.inventory.LocateResult.to_dict()`` (§7.6).
+
+    ``kind`` is served VERBATIM — including ``identity_mismatch`` (the
+    DEVELOPMENT_PLAN §8 same-path/different-volume detection, ``contenders``
+    names every claimant) and ``identity_unknown`` (expectation without an
+    fs UUID — refused, never guessed). ``volume`` is the registry-resolved
+    display info for the verified ``volume_key`` (``ok``) or for the
+    expected key; ``null`` when nothing can be named without guessing.
+    """
+
+    kind: Literal["ok", "not_found", "identity_mismatch", "identity_unknown"]
+    path: str
+    reason: Optional[str] = None
+    record: Optional[FileRecordModel] = None
+    volume_key: Optional[str] = None
+    expected_volume_key: Optional[str] = None
+    contenders: List[VolumeClaimModel] = Field(default_factory=list)
+    volume: Optional[VolumeInfoModel] = None
+
+
+class ExplorerSearchResponse(_ApiModel):
+    """The file-to-drive answer envelope (§7.6): one locate result +
+    generated_at (C8 convention)."""
+
+    generated_at: str
+    query_path: str
+    result: LocateResultModel
+
+
+class ExplorerFileListResponse(_ApiModel):
+    """All inventory rows for one volume (§7.7 per-volume view), with the
+    registry-resolved display fields of that volume. ``volume`` is ``null``
+    when the key is unknown to the registry (honest C5 null, never a
+    fabricated identity)."""
+
+    generated_at: str
+    volume: Optional[VolumeInfoModel] = None
+    files: List[FileRecordModel]
+    count: int
+
+
+class ScanVerdictModel(_ApiModel):
+    """Mirror of ``storage.inventory.ScanVerdict.to_dict()``."""
+
+    path: str
+    kind: Literal["new", "changed", "unchanged", "missing"]
+    reason: Optional[str] = None
+
+
+class ReconciliationReportModel(_ApiModel):
+    """Mirror of ``storage.inventory.ScanReconciliation.to_dict()`` — the
+    full classification (counts + per-file verdicts + drift) an applied scan
+    produced."""
+
+    volume_key: str
+    counts: Dict[str, int]
+    scan_entry_count: int
+    inventory_row_count: int
+    hash_compared: int
+    hash_unverified: int
+    verdicts: List[ScanVerdictModel]
+    drift: List[ScanVerdictModel]
+
+
+class ReconciliationSummaryModel(_ApiModel):
+    """The LATEST persisted reconciliation summary (§7.7 reconciliation
+    view), read from the inventory's own ``inventory_scan_applied`` audit
+    event (storage/README.md §11: persist the report or read the last audit
+    event). The verdict list is not persisted — ``drift`` (changed+missing)
+    is, capped at the package's ``DRIFT_AUDIT_CAP`` with an explicit
+    ``drift_truncated`` flag and the true ``drift_total`` (event-size
+    hygiene, never a silent omission)."""
+
+    volume_key: str
+    occurred_at: str
+    scanned_at: str
+    counts: Dict[str, int]
+    scan_entry_count: int
+    inventory_row_count: int
+    hash_compared: int
+    hash_unverified: int
+    drift: List[ScanVerdictModel]
+    drift_truncated: bool
+    drift_total: int
+    note: str
+
+
+class ExplorerReconciliationResponse(_ApiModel):
+    """The latest reconciliation summary across the inventory.
+
+    ``report`` is ``null`` (honest unknown, C5) when no scan has ever been
+    applied; ``source`` names where the summary came from."""
+
+    generated_at: str
+    report: Optional[ReconciliationSummaryModel] = None
+    source: Optional[str] = None
+
+
+class ScanEntryModel(_ApiModel):
+    """One file observation in a posted scan batch — mirror of the fields
+    ``storage.inventory.ScanEntry`` validates."""
+
+    path: str
+    size_bytes: int
+    mtime: str
+    category: Literal["media", "backup", "system"]
+    owner: str
+    content_hash: Optional[str] = None
+
+
+class ScanBatchRequest(_ApiModel):
+    """Body of the R2-gated ``POST /explorer/scan-ingest`` — one scan listing
+    batch for ONE volume (the Pi-gated walker's interface; consumed as DATA,
+    never a filesystem walk). ``entries`` may be empty (an empty volume is a
+    valid listing that marks every known row ``missing``). ``actor`` is
+    OPTIONAL IN THE SCHEMA deliberately (ADR-0005 layering, mirroring
+    ``NotificationActionRequest``): the R2 gate must answer BEFORE actor
+    validation, so the API validates the actor after the gate (a missing
+    actor with the gate off is the uniform 503, never a 400)."""
+
+    volume_key: Optional[str] = None
+    fs_uuid_seen_at_scan: Optional[str] = None
+    scanned_at: Optional[str] = None
+    actor: Optional[str] = None
+    note: Optional[str] = None
+    entries: List[ScanEntryModel] = Field(default_factory=list)
+
+
+class ScanIngestResponse(_ApiModel):
+    """Result of an accepted scan ingest: the reconciliation report the
+    inventory computed and applied (upsert semantics per storage/README.md
+    §11 — ``missing`` rows are left in place, never deleted by a scan)."""
+
+    generated_at: str
+    ingested: Literal[True] = True
+    volume_key: str
+    scanned_at: str
+    reconciliation: ReconciliationReportModel
 
 
 # ---------------------------------------------------------------------------
