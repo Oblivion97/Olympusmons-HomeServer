@@ -10,20 +10,30 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 |---|---|
 | Agent system installed (A0–A9 roles, templates, workflow, briefs) | baseline commit `445c5fa`; `agents/` tree |
 | Sprint 0 discovery (A1) — pass | `docs/sprint-0-discovery.md`; commit `e1bc819` |
-| Storage foundation M2 (A2; 3 tasks, 3 A8 review gates) | merged + tagged `v0.1-m2-storage`; reviews in `docs/reviews/`; 183/183 tests, both runtimes |
-| Governance decisions | ADR-0001 (stack), ADR-0002 (branch model: `main` primary; push only on owner request) |
+| Storage foundation M2 (A2; incl. dependency/eject/migration/inventory follow-ons) | tagged `v0.1-m2-storage` → `v0.8-authoring-complete`; 33 review reports in `docs/reviews/`; monitoring 300, storage 377 tests |
+| Governance decisions | ADR-0001 (stack), ADR-0002 (branch model), ADR-0003 (controlplane API), ADR-0004 (unix-socket exposure), ADR-0005 (notification mutations, ACCEPTED), ADR-0006 (auth architecture, ACCEPTED), ADR-0007 (owner: restic / USB UPS+fsd drill / MIT license) |
 | Operating mode (owner) | DEVELOP FIRST, DEPLOY LATER — hardware phases deferred to deployment, never assumed |
 
 **In flight at time of writing (specialist subagents were running; their worktrees persist):**
 
 | Agent | Task | Worktree | Branch | Status |
 |---|---|---|---|---|
-| gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | Auth gateway wired into controlplane (zero-regression gating, login/logout, 19-route inventory) — **running** |
-| a7-emit-2 | SPR2-A7-05 | `.worktrees/emit` | `task/SPR2-A7-05` | Emission follow-ups: M1 dedup discriminator, M2 detail-as-param, M3 severity unify, L1/L2 — **running** |
-| a9-test | SPR2-A9-01/02 | `.worktrees/a9` | `task/SPR2-A9-02` | Phase-11 test plan — **INTEGRATED (`5f98e69`)**: full plan (40 cases) + A8-14 fixes on main; A0 re-verified every reviewer check independently (27/32/40, REC-12, stale-sweep zero); gate satisfied (originating review + verified fix-forward, per standing practice) |
-| a8-reviewer-26 | SPR2-A8-14 | `.worktrees/a9` | — | Test-plan docs review — **DONE: fix-forward** (F-1 Critical §17 orphan, F-2 citation, 4 Low); report collected (`2fd4ca8`) |
-| a9-test | SPR2-A9-02 | `.worktrees/a9` | `task/SPR2-A9-02` | Test-plan fixes: P11-REC-12 + totals 27/32/40 + citation corrections + extraction guarded by section markers |
-| a6-ux-3 | SPR2-A6-07 | `.worktrees/a6e` | `task/SPR2-A6-07` | AuditView wiring to integrated GET /api/v1/audit (§13.10; live-probe pinning method) — **running** |
+| gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | Auth gateway wired into controlplane (zero-regression gating, login/logout, 19-route inventory) — **running (extended)** |
+| a8-reviewer-28 | SPR2-A8-16 | main + `.worktrees/a6e` + `.worktrees/apid` | — | Batched review: AuditView × watchdog/NUT templates — **running** |
+| a5-restic | SPR2-A5-03 | `.worktrees/a5c` | `task/SPR2-A5-03` | restic integration (builders/templates/runbook; zero execution; commit-early rule) — **running**. *First instance died pre-write, zero loss; branch rebased, fresh worktree* |
+| a6-ux-3 | SPR2-A6-07 | `.worktrees/a6e` | `task/SPR2-A6-07` | AuditView — **complete** (149/149, live-probe pinned) — awaiting A8-16 verdict |
+| api-integration | SPR2-A0-09 | `.worktrees/apid` | `task/SPR2-A0-09` | Watchdog/NUT templates — **complete** (122/122, inert-by-construction) — awaiting A8-16 verdict |
+
+**Merged to `main` this turn:** emission follow-ups (`b11f067`; monitoring 300/300 + controlplane
+188/188 verified post-merge; A8-15 approve-with-changes → M-A/L-A/L-B doc tickets to backlog),
+test plan + fixes (`5f98e69`), explorer pair (verified), gateway core (`99136fc`), systemd/runner
+(`722b126`). ADR-0007 + LICENSE committed (`5c0f4de`). Total review reports: 33.
+
+**OWNER DECISIONS RECORDED (ADR-0007, 2026-12-23): restic ✅ · USB UPS + NUT/fsd drill ✅ · MIT ✅** — LICENSE
++ ADR committed `5c0f4de`. Governance incidents this turn: (1) task-ID collision — I briefly
+overwrote the historical SPR2-A5-02 brief; original was never committed (lost), reconstruction
+recorded; restic work renumbered SPR2-A5-03; (2) the a5b worktree is active again (idle list below
+stale until integration).
 | a1-research-2 | SPR2-A1-04 | main (report-only) | — | Decision briefs: versioned-PC-backup tool + Pi 5 watchdog/UPS (§10.2/§11.4 research). *Incident: first instance (a1-scout) failed pre-write with no output — re-dispatched fresh with incremental-write rule; partial work now always survives* |
 
 **Idle worktrees (all their work INTEGRATED to `main`; active writers: apie, emit, a9, a6e):** a2,
@@ -62,14 +72,14 @@ development waves per owner direction.
 |---|---|---|---|
 | M0 | Discovery (host + drive inventory) | **Deferred — deployment phase** | Hardware facts are screenshot-derived [D] only; verified when deployment starts (DEVELOPMENT_PLAN §3). Development does not depend on it. |
 | M1 | Safe platform (OS, network, container baseline) | **Deferred — deployment phase** | Executed on the Pi at deployment; Compose artifacts are authored in-repo meanwhile. |
-| M2 | Storage foundation | **Software milestone complete — tagged `v0.1-m2-storage`** | Registry v1, stable identity, discovery, allocation, thresholds, mount/write guard; 183/183 both runtimes; 3 A8 review gates passed. The target-validation gate itself is deferred to deployment. |
-| M3 | Admin foundation | pending | Starts after storage + identity contracts stabilize. |
-| M4 | Safe storage operations | pending | — |
-| M5 | Media beta | pending | Sequenced after M2–M4 (plan §16). |
-| M6 | Backup beta | pending | — |
-| M7 | Resource-aware beta | pending | — |
-| M8 | Reliability candidate | pending | — |
-| M9 | Production | pending | — |
+| M2 | Storage foundation | **Software complete — tagged `v0.1-m2-storage`** | Registry v1, identity, discovery, allocation, thresholds, mount/write guard + remediations; 377 tests both runtimes; 9 A8 gates total on storage. Target-validation gate deferred to deployment |
+| M3 | Admin foundation | **Software groundwork done — pair/UI verified; gateway wiring in flight** | UI scaffold+views (`0cc0e67`, `06e61f8`, `7a5ba9a`, branch `task/SPR2-A6-07`), controlplane API (`76a95e1`, `6a306cd`, `55766c6`), auth core (`99136fc`); ADR-0003/0005/0006 accepted. Final gate = gateway wiring merge + its A8 |
+| M4 | Safe storage operations | **Software complete** | Dependency registry, eject coordinator, migration preflight + emission (`e4901cb`, `dcc2602`, `680889d`, `b11f067`); executors Pi-gated by design |
+| M5 | Media beta | **Authoring complete; validation Pi-gated** | Compose + validator + throttling planner (`e56d052`, `bb5a60c`); runtime acceptance deferred |
+| M6 | Backup beta | **Authoring complete; restic integration in flight** | Syncthing/Samba/policy/recovery model (`5fc56ac`, `f9278a8`, `6850d15`); ADR-0007 restic → `task/SPR2-A5-03` running |
+| M7 | Resource-aware beta | **Policy-model complete; telemetry adapters Pi-gated** | Admission 138→300 monitoring suite; benchmark replacement = deployment gate |
+| M8 | Reliability candidate | **Groundwork in progress** | Notification center + emission integrated; watchdog/UPS templates under review (`task/SPR2-A0-09`); failure-test plan authored (`5f98e69`, 40 cases) |
+| M9 | Production | **pending — deployment phase** | Owner-initiated |
 
 **Operating mode (owner direction, 2026-12-20): DEVELOP FIRST, DEPLOY LATER.** All development —
 code, unit tests, Compose authoring, documentation — proceeds in this workspace without the
