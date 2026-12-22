@@ -18,11 +18,15 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 
 | Agent | Task | Worktree | Branch | Status |
 |---|---|---|---|---|
-| gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | Auth gateway wired into controlplane (zero-regression gating, login/logout, 19-route inventory) — **running (extended)** |
-| a8-reviewer-28 | SPR2-A8-16 | main + `.worktrees/a6e` + `.worktrees/apid` | — | Batched review: AuditView × watchdog/NUT templates — **running** |
-| a5-restic | SPR2-A5-03 | `.worktrees/a5c` | `task/SPR2-A5-03` | restic integration (builders/templates/runbook; zero execution; commit-early rule) — **running**. *First instance died pre-write, zero loss; branch rebased, fresh worktree* |
-| a6-ux-3 | SPR2-A6-07 | `.worktrees/a6e` | `task/SPR2-A6-07` | AuditView — **complete** (149/149, live-probe pinned) — awaiting A8-16 verdict |
-| api-integration | SPR2-A0-09 | `.worktrees/apid` | `task/SPR2-A0-09` | Watchdog/NUT templates — **complete** (122/122, inert-by-construction) — awaiting A8-16 verdict |
+| gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | Auth gateway wired into controlplane (zero-regression gating, login/logout, 19-route inventory) — **running (extended session)** |
+| a5-restic | SPR2-A5-03 | `.worktrees/a5c` | `task/SPR2-A5-03` | restic integration (builders/templates/runbook; commit-early rule) — **running**. *First instance died pre-write, zero loss; branch rebased, fresh worktree* |
+
+**Merged to `main` this turn (A8-16 approve-both, `c03e02d`):** AuditView (`879bba4` — reviewer
+re-probed the live envelope, 32 assertions; guards strengthened count≤limit/newest-first/2-source
+enum; 149/149 verified) × watchdog/NUT templates (`68b06a7` — inert-by-construction mutation-
+proven, sd_notify spec honest, fsd-drill runbook §13-ordered; 122/122 verified). Non-blocking
+notes carried: A-L1 (mock limit='' detail), B-L1 (host/username token scan hardening →
+deployment-template task). Reports: 34 total (`docs/reviews/SPR2-A8-16.md`).
 
 **Merged to `main` this turn:** emission follow-ups (`b11f067`; monitoring 300/300 + controlplane
 188/188 verified post-merge; A8-15 approve-with-changes → M-A/L-A/L-B doc tickets to backlog),
