@@ -28,7 +28,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a5-backup-2 | SPR2-A5-01 | `.worktrees/a5b` | `task/SPR2-A5-01` | Recovery manifest model — **implementation complete; awaiting batched A8 review** |
 | api-notifications | SPR2-A0-05 | `.worktrees/apib` | `task/SPR2-A0-05` | Notifications API — **implementation complete; awaiting batched A8 review** |
 | a6-ux-2 | SPR2-A6-02/03 → SPR2-A6-04 | `.worktrees/a6b` → `.worktrees/a6d` | `task/SPR2-A6-03` → `task/SPR2-A6-04` | AlertsView wiring — **implementation complete; awaiting batched A8 review** |
-| api-integration | SPR2-A0-01..04 | `.worktrees/api` → `.worktrees/plat` → `.worktrees/plat2` | `task/SPR2-A0-01` → `task/SPR2-A0-04` | API + platform integrated; **validator hardening complete — awaiting batched A8 review** |
+| api-integration | SPR2-A0-01..04, 08 | `.worktrees/api` → `.worktrees/plat2` → `.worktrees/apid` | `task/SPR2-A0-01` → `task/SPR2-A0-08` | API + platform integrated; **systemd/rename/runner complete — awaiting batched A8 review** |
 | a6-ux | SPR1-A6-01 | `.worktrees/a6` | `task/SPR1-A6-01` | Admin-UI scaffold — **INTEGRATED (`0cc0e67`); worktree idle** |
 
 **Sprint 2 — COMPLETE including wave 3, tagged `v0.6-sprint2-wave3`.** Platform spans 8 modules —
