@@ -6,7 +6,9 @@ case is not a claim: statuses follow the legend in
 **ALREADY-VERIFIED always means "on the dev host, with cited evidence" — it
 never satisfies a target criterion by itself.**
 
-Statuses at authoring time (branch `task/SPR2-A9-01`, HEAD `f88b1fa`):
+Statuses at authoring time (branch `task/SPR2-A9-02`): 27 §17 acceptance
+items → 40 cases; 32 §14 scenarios → 39 of those cases (P11-REC-12 closes the
+R5 §17 item; §14 has no alert-delivery scenario — see §3 below).
 ALREADY-VERIFIED (evidence-cited) / PI-GATED / TBD-BENCHMARK / OWNER-DECISION.
 Combination rule: a case may be PI-GATED + TBD-BENCHMARK (+ OWNER-DECISION for
 its destructive step).
@@ -14,19 +16,26 @@ its destructive step).
 ## Method (how citations were verified)
 
 1. Every §17 bullet and §14 scenario below was extracted from the committed
-   docs on this branch (ARCHITECTURE lines 811–851; DEVELOPMENT_PLAN lines
-   345–387) — nothing paraphrased into existence.
+   docs on this branch **by section boundaries, not fixed line numbers**:
+   §17 = ARCHITECTURE heading line 807 up to the next `## ` heading (§18 at
+   line 854) — 27 bullets (Storage 8, Users 4, Streaming 5, Backup 5,
+   Reliability & security 5); §14 = DEVELOPMENT_PLAN heading line 341 up to
+   the next `## ` heading (§15 at line 392) — 32 bullets. Both counts were
+   then cross-checked against the review count (SPR2-A8-14 §"What was run"
+   item 1) and the bullet list re-read line by line; nothing paraphrased into
+   existence.
 2. Every case ID referenced below exists in one of the three plan files with
    steps, expected results traced to module contracts, and a status.
 3. Every evidence path cited in this directory was resolved on this branch
-   (`git ls-files` / file read) at authoring time: 23 review reports under
+   (`git ls-files` / file read) at authoring time: 24 review reports under
    docs/reviews/, 136 evidence files under docs/evidence/, storage/README.md
    §§2–13, backup/README.md §§5–17, monitoring/README.md (policy shape,
    Pi-measurement path, rule matrix), media/README.md §§3–13,
    tests/README.md §§1–5.
-4. Orphan check: the two tables below enumerate the SOURCES completely; every
-   source row names ≥ 1 case ID or an explicit OWNER-DECISION/untestable
-   reason. No scenario is silently dropped.
+4. Orphan check: the two tables below enumerate the SOURCES completely (27
+   §17 rows in §1, 32 §14 rows in §2); every source row names ≥ 1 case ID or
+   an explicit OWNER-DECISION/untestable reason. No scenario is silently
+   dropped.
 
 ## 1. ARCHITECTURE §17 acceptance criteria → cases
 
@@ -72,14 +81,15 @@ its destructive step).
 | B4 | A restore test is performed and recorded | P11-REC-08 (§16 row 10) | PI-GATED (recurs monthly per §18) |
 | B5 | Missing drive produces a clear degraded state | P11-REC-09, P11-STOR-03/04 | PI-GATED (degradation contracts ALREADY-VERIFIED: tests/storage §7; alert matrix: tests/monitoring) |
 
-### Reliability and security (§17, 4 items)
+### Reliability and security (§17, 5 items)
 
 | # | §17 criterion | Case ID(s) | Status at authoring |
 |---|---|---|---|
 | R1 | Application failure does not stop the other server | P11-REC-01 | PI-GATED (isolation authoring ALREADY-VERIFIED: SPR1-A8-08/09) |
 | R2 | Reboot recovery checks storage identity | P11-REC-03, P11-STOR-01 | PI-GATED (identity + boot-order contracts ALREADY-VERIFIED: tests/storage §2/§4/§9; §11.4 skeleton) |
 | R3 | No public administrative endpoint | P11-REC-10 | PI-GATED (authoring posture ALREADY-VERIFIED: SPR1-A8-08/09, admin-UI gates) |
-| R4 | Secrets not committed to source control | P11-REC-11 | ALREADY-VERIFIED (SPR1-A8-08 §1, SPR1-A8-09 §1, SecretHygieneTests) — re-run at Phase 11 as checklist |
+| R4 | Secrets not committed to source control | P11-REC-11 | **ALREADY-VERIFIED + re-confirmation gate at Phase 12** (per README §1 combination rule: the dev-host scan is the criterion's whole content for a repo-hygiene check — evidence: SPR1-A8-08 §1, SPR1-A8-09 §1, SecretHygieneTests — and the case mandates a pre-go-live re-run per DEVELOPMENT_PLAN §15 "Remove temporary credentials") |
+| R5 | Health alerts are delivered and visible | P11-REC-12 | PI-GATED (emitters/store/redaction ALREADY-VERIFIED: tests/monitoring; delivery + visibility on the admin surface is the Pi run) |
 
 ## 2. DEVELOPMENT_PLAN §14 scenarios → cases
 
@@ -172,6 +182,11 @@ post-go-live cadence (weekly/monthly) is PI-GATED with the platform.
 * ARCHITECTURE §9.5's benchmark list is captured as the PROCEDURE in
   phase11-streaming.md §2 rather than as a separate case — it is the shared
   measurement method of STREAM-01..14.
+* §17 Reliability/security R5 ("Health alerts are delivered and visible") HAS
+  a dedicated case — P11-REC-12 (phase11-backup-recovery.md) — added in the
+  SPR2-A9-02 fix-forward; it is not in §14's scenario list (no §14 scenario
+  asks for alert delivery), which is why §2 below counts 32 scenarios mapping
+  to 39 cases while §17 counts 27 items mapping to 40.
 
 No §17 item and no §14 scenario is left unmapped. Every mapped item's current
 status is one of the four legend values; none is claimed executed.

@@ -4,7 +4,7 @@
 most cases is ALREADY-VERIFIED by the dev-host suite (tests/storage — see
 storage/README.md "Tests" section; 377 tests as of SPR2-A2-02, count drifts),
 but the PHYSICAL event (pulling a cable, a real unmount, real inodes) is
-Pi-gated. Legend: [../README.md §1](README.md#1-status-legend-used-by-every-case-and-the-traceability-matrix).
+Pi-gated. Legend: [test-plan README.md §1](README.md#1-status-legend-used-by-every-case-and-the-traceability-matrix).
 
 Sources: DEVELOPMENT_PLAN §14 "Storage tests"; ARCHITECTURE §7.2 (discovery),
 §7.4 (thresholds), §7.8 (safe eject), §11.2 (missing drive), §11.4 (boot

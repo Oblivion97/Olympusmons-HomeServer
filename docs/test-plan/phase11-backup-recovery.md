@@ -3,7 +3,7 @@
 **Status: PLAN.** The recovery MODEL is ALREADY-VERIFIED on the dev host
 (backup/README.md §§14–17, tests/backup; review SPR2-A8-09); every EXECUTION —
 restore, replacement-host rehearsal, reboot test — is PI-GATED. Legend:
-[../README.md §1](README.md#1-status-legend-used-by-every-case-and-the-traceability-matrix).
+[test-plan README.md §1](README.md#1-status-legend-used-by-every-case-and-the-traceability-matrix).
 
 Sources: DEVELOPMENT_PLAN §14 "Recovery tests"; §13 (Phase 10 recovery gate);
 §18 checklists; ARCHITECTURE §11.3 (recovery manager), §11.4 (watchdog/power),
@@ -29,7 +29,8 @@ Standing rules:
 
 * Steps: kill a service container (media stack and backup stack, separately);
   observe restart policy bring it back (`restart: unless-stopped` —
-  backup/README.md §3 compose contract); verify data integrity after restart.
+  backup/compose.yaml restart block, with its ARCHITECTURE §11.1 rationale
+  comment); verify data integrity after restart.
 * Expected: service returns; a repeated crash LOOP alerts
   (`container_restart_loop` — disabled until `AlertPolicy.container_restart_loop_threshold`
   is configured ≥ 2; monitoring/README.md rule matrix — configuring it is part
@@ -154,7 +155,33 @@ Standing rules:
   Re-running it at Phase 11 is a cheap re-confirmation gate.
 * Status: ALREADY-VERIFIED (evidence: docs/reviews/SPR1-A8-08.md §1,
   docs/reviews/SPR1-A8-09.md §1 + SecretHygieneTests) — re-run before go-live
-  as a checklist item (DEVELOPMENT_PLAN §15 "Remove temporary credentials").
+  as a checklist item (DEVELOPMENT_PLAN §15 "Remove temporary credentials");
+  see traceability.md row R4 for the combined status wording.
+
+### P11-REC-12 — Health alerts are delivered and visible (§17 Reliability/security item 5)
+
+* Steps: fire a representative alert from each §12 class via the normal
+  pipeline (a storage threshold warning, a failed backup job, an admission
+  refusal — the emitters are ALREADY-VERIFIED in tests/monitoring); then
+  verify on the administrator's surface: the notification feed shows the
+  fired alert, it is visible without SSH/console access, and it can be
+  acknowledged (monitoring/README.md "Notification contract" + store
+  contract; ARCHITECTURE §12 Notifications, §13 admin command center).
+* Expected: the alert appears in the feed with its non-sensitive params
+  (redaction rules per monitoring/README.md "Sensitive-parameter policy");
+  acknowledgement is recorded in the notification DB; persistence: an alert
+  fired before a service restart is still visible after (store-backed, not
+  in-memory only).
+* Honest channel note (§12 channels): Telegram/email adapters are
+  interface-only in the codebase — the §17 criterion requires DELIVERY AND
+  VISIBILITY, which the in-dashboard center satisfies; out-of-band channels
+  are an owner-configuration choice, not a plan gate.
+* Evidence so far: rule matrix + store + emitters + redaction
+  ALREADY-VERIFIED (tests/monitoring; SPR2-A8 reviews of the monitoring
+  tasks). The live delivery/visibility run is PI-GATED. The §16 replacement
+  host's row-5 gate (notification store reopens, recorded rules evaluate) is
+  the natural anchor for the persistence check.
+* Status: PI-GATED.
 
 ## 2. §16 checklist execution recording
 

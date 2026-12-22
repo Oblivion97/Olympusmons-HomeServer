@@ -3,7 +3,7 @@
 **Status: PLAN — every case here is PI-GATED (the §14 preamble requires the
 actual Pi 5, drive, enclosure and network); the gate VALUES of the admission
 cases are additionally TBD-BENCHMARK until measured.** Nothing in this file has
-been executed. Legend: [../README.md §1](README.md#1-status-legend-used-by-every-case-and-the-traceability-matrix).
+been executed. Legend: [test-plan README.md §1](README.md#1-status-legend-used-by-every-case-and-the-traceability-matrix).
 
 Sources: DEVELOPMENT_PLAN §14 "Streaming tests" + "Mixed-workload tests";
 ARCHITECTURE §9.1–§9.5; monitoring/README.md ("Pi-measurement path",
@@ -17,7 +17,8 @@ wired to live telemetry (monitoring/README.md "Pi-measurement path" step 1–4).
 Fixture media (prepared on the Pi before the runs; sizes are files to CREATE,
 not expected results): a library of local 1080p and 4K files in codec/containers
 known Direct-Play-compatible for the chosen clients (exact set is a
-deployment-time choice — TBD-BENCHMARK input, see STREAM-09), plus a second
+deployment-time choice — TBD-BENCHMARK input, chosen alongside the
+P11-STREAM-01/07 media and captured per §2 below), plus a second
 library for distinct-file tests.
 
 ## 1. Streaming scenarios (DEVELOPMENT_PLAN §14 "Streaming tests")
@@ -107,8 +108,8 @@ library for distinct-file tests.
   `playback_admission_rejected`); no uncontrolled transcode starts; host
   metrics stay in envelope. Dev-host analogue ALREADY-VERIFIED: the decision
   logic and its fail-closed rules are unit-tested (tests/monitoring — see
-  traceability.md row Stream-5) — the RUNTIME behavior on the Pi is the gate
-  here.
+  traceability.md §1 "Streaming and downloads" row F1) — the RUNTIME behavior
+  on the Pi is the gate here.
 * Status: PI-GATED.
 
 ### P11-STREAM-09 — Stream while downloading (mixed #1)

@@ -10,12 +10,12 @@ Owned by A9 Test & Release Engineer (task SPR2-A9-01). Authoring conventions
 (evidence records, env records via `scripts/capture_env.py --out`, the
 dev-host-never-Pi rule) live in [../../tests/README.md](../../tests/README.md).
 
-Sources traced (verified to exist on the branch this plan was authored on):
-docs/OLYMPUS_MONs_DEVELOPMENT_PLAN.md §14 (test scenarios), §17 (milestones),
-§18 (operational checklists), §19 (definition of done);
-docs/OLYMPUS_MONs_ARCHITECTURE.md §17 (acceptance criteria), §9.5 (benchmark
+sources: docs/OLYMPUS_MONs_DEVELOPMENT_PLAN.md §14 (test scenarios), §17
+(milestones), §18 (operational checklists), §19 (definition of done);
+docs/OLYMPUS_MONs_ARCHITECTURE.md §17 (acceptance criteria, 27 items —
+extracted to the next `## ` heading, not a fixed line range), §9.5 (benchmark
 capture list), §9.1–§9.4, §11.2–§11.4, §12; the module READMEs
-(storage/backup/monitoring/media); docs/reviews/ (23 review-gate reports);
+(storage/backup/monitoring/media); docs/reviews/ (24 review-gate reports);
 docs/evidence/ (dev-host test evidence, all ALREADY-VERIFIED items).
 
 ---
@@ -65,7 +65,7 @@ Rules:
 | [phase11-streaming.md](phase11-streaming.md) | §14 streaming + mixed-workload scenarios; §9.5 capture; admission-policy update loop |
 | [phase11-storage.md](phase11-storage.md) | §14 storage scenarios: attach/absent/disconnect/eject/near-full/inode/RO/identity-swap |
 | [phase11-backup-recovery.md](phase11-backup-recovery.md) | §14 recovery scenarios; DEVELOPMENT_PLAN §13 recovery gate; §16 checklist execution; §17 restore-test recording |
-| [traceability.md](traceability.md) | EVERY ARCHITECTURE §17 criterion + EVERY §14 scenario → case IDs → status; orphan-free |
+| [traceability.md](traceability.md) | EVERY ARCHITECTURE §17 criterion (27) + EVERY §14 scenario (32) → case IDs (40) → status; orphan-free |
 
 ## 4. What this plan deliberately does NOT do
 
