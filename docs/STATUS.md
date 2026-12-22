@@ -20,13 +20,12 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 |---|---|---|---|---|
 | gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | Auth gateway wired into controlplane (zero-regression gating, login/logout, 19-route inventory) — **running** |
 | a7-emit-2 | SPR2-A7-05 | `.worktrees/emit` | `task/SPR2-A7-05` | Emission follow-ups: M1 dedup discriminator, M2 detail-as-param, M3 severity unify, L1/L2 — **running** |
-| a8-reviewer-25 | SPR2-A8-13 | main (read-only) | — | Pair verification — **DONE: PASS, no C/H/M; L-1/L-2/L-3 fix-forward dispatched** |
-| a6-ux-3 | SPR2-A6-06 | `.worktrees/a6e` | `task/SPR2-A6-06` | Fix-forward — **INTEGRATED (`8aba0ee`); verified 137/137 + svelte-check 0 on main** |
 | a9-test | SPR2-A9-01 | `.worktrees/a9` | `task/SPR2-A9-01` | Phase-11 test plan — **complete** (`36fea4c`, 39 cases, orphan-free traceability, zero invented numbers, ALREADY-VERIFIED anchors evidence-linked) — **A8 spot-review running** |
 | a8-reviewer-26 | SPR2-A8-14 | `.worktrees/a9` | — | Docs spot-review of the test plan (traceability extraction, ALREADY-VERIFIED honesty, no-invented-numbers grep) — **running** |
+| a6-ux-3 | SPR2-A6-07 | `.worktrees/a6e` | `task/SPR2-A6-07` | AuditView wiring to integrated GET /api/v1/audit (§13.10; live-probe pinning method) — **running** |
 
-**Idle worktrees — all their work INTEGRATED to `main` (retained for history):** a2, a2b, a3, a3b,
-a3c, a4, a5, a5b, a6, a6b, a6c, a6d, a6e, a7, a7b, api, apib, apic, apid, a9, plat, plat2, emit.
+**Idle worktrees (all their work INTEGRATED to `main`; active writers: apie, emit, a9, a6e):** a2,
+a2b, a3, a3b, a3c, a4, a5, a5b, a6, a6b, a6c, a6d, a7, a7b, api, apib, apic, apid, plat, plat2.
 
 **DEPLOYMENT STATUS (owner directive, 2026-12-22): Pi work STARTS ONLY AFTER remaining authoring
 development is finished.** Pi connectivity ready (`olympusmons-1`, 100.111.216.108, port 22
