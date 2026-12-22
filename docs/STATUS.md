@@ -19,7 +19,8 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | Agent | Task | Worktree | Branch | Status |
 |---|---|---|---|---|
 | gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | Auth gateway wired into controlplane (zero-regression gating, login/logout, 19-route inventory) — **running (extended session)** |
-| a5-restic | SPR2-A5-03 | `.worktrees/a5c` | `task/SPR2-A5-03` | restic integration (builders/templates/runbook; commit-early rule) — **running**. *First instance died pre-write, zero loss; branch rebased, fresh worktree* |
+| a5-restic | SPR2-A5-03 | `.worktrees/a5c` | `task/SPR2-A5-03` | restic integration (builders/templates/runbook; commit-early rule) — **running** |
+| a7-reliability | SPR2-A7-06 | `.worktrees/emit` | `task/SPR2-A7-06` | Decision/policy store model + M-A/L-A/L-B fold-ins (`12794b8` brief) — **running** |
 
 **Merged to `main` this turn (A8-16 approve-both, `c03e02d`):** AuditView (`879bba4` — reviewer
 re-probed the live envelope, 32 assertions; guards strengthened count≤limit/newest-first/2-source
