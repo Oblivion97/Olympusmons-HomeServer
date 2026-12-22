@@ -20,7 +20,8 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 |---|---|---|---|---|
 | gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | Auth gateway wired into controlplane (zero-regression gating, login/logout, 19-route inventory) — **running** |
 | a7-emit-2 | SPR2-A7-05 | `.worktrees/emit` | `task/SPR2-A7-05` | Emission follow-ups: M1 dedup discriminator, M2 detail-as-param, M3 severity unify, L1/L2 — **running** |
-| a8-reviewer-25 | SPR2-A8-13 | main (read-only) | — | Post-integration verification of the reconciled explorer pair — **running** |
+| a8-reviewer-25 | SPR2-A8-13 | main (read-only) | — | Pair verification — **DONE: PASS, no C/H/M; L-1/L-2/L-3 fix-forward dispatched** |
+| a6-ux-3 | SPR2-A6-06 | `.worktrees/a6e` | `task/SPR2-A6-06` | Fix-forward: CONTRACT.md §1 route-table move (L-1), not_found+record guard rule (L-2), query_path/result.path doc note (L-3) — **dispatched** |
 
 **Idle worktrees — all their work INTEGRATED to `main` (retained for history):** a2, a2b, a3, a3b,
 a3c, a4, a5, a5b, a6, a6b, a6c, a6d, a6e, a7, a7b, api, apib, apic, apid, a9, plat, plat2, emit.
