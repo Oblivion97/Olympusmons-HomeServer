@@ -23,6 +23,7 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | a9-test | SPR2-A9-01 | `.worktrees/a9` | `task/SPR2-A9-01` | Phase-11 test plan — **complete** (`36fea4c`, 39 cases, orphan-free traceability, zero invented numbers, ALREADY-VERIFIED anchors evidence-linked) — **A8 spot-review running** |
 | a8-reviewer-26 | SPR2-A8-14 | `.worktrees/a9` | — | Docs spot-review of the test plan (traceability extraction, ALREADY-VERIFIED honesty, no-invented-numbers grep) — **running** |
 | a6-ux-3 | SPR2-A6-07 | `.worktrees/a6e` | `task/SPR2-A6-07` | AuditView wiring to integrated GET /api/v1/audit (§13.10; live-probe pinning method) — **running** |
+| a1-scout | SPR2-A1-04 | main (report-only) | — | Decision briefs: versioned-PC-backup tool + Pi 5 watchdog/UPS (§10.2/§11.4 research; primary sources; A0 collects) — **running** |
 
 **Idle worktrees (all their work INTEGRATED to `main`; active writers: apie, emit, a9, a6e):** a2,
 a2b, a3, a3b, a3c, a4, a5, a5b, a6, a6b, a6c, a6d, a7, a7b, api, apib, apic, apid, plat, plat2.
