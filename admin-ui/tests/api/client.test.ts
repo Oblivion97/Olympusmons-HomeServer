@@ -76,6 +76,36 @@ describe('typed client over the mock adapter (reconciled shapes)', () => {
     expect([...times].sort().reverse()).toEqual(times);
   });
 
+  it('queries the merged audit feed with the API filters (SPR2-A6-07)', async () => {
+    // Unfiltered: default limit 50, honest count/truncated pair.
+    const feed = await client.listAudit();
+    expect(feed.limit).toBe(50);
+    expect(feed.count).toBe(feed.events.length);
+    expect(feed.truncated).toBe(false);
+    // Category filter (free-form text on the wire; unknown → empty feed).
+    const lifecycle = await client.listAudit({ category: 'lifecycle' });
+    expect(lifecycle.events.every((e) => e.category === 'lifecycle')).toBe(true);
+    const nobody = await client.listAudit({ category: 'nonexistent_category' });
+    expect(nobody.count).toBe(0);
+    // Volume filter keeps the two-source union (echo of the route behavior).
+    const perVolume = await client.listAudit({ volume_key: 'fs:2b4d6f8a13579bdf' });
+    expect(perVolume.count).toBe(4);
+    // limit + truncation honesty: cap below the merged count.
+    const capped = await client.listAudit({ limit: 2 });
+    expect(capped.limit).toBe(2);
+    expect(capped.count).toBe(2);
+    expect(capped.truncated).toBe(true);
+    // Empty-string filters are OMITTED on the wire (typed client; the raw
+    // live API treats category='' as a match-nothing equality filter —
+    // pinned in contract-roundtrip against the raw route).
+    const asAll = await client.listAudit({ volume_key: '', category: '' });
+    expect(asAll.count).toBe(feed.count);
+    // Unknown volume → typed unknown_volume (404-shaped), never a guess.
+    await expect(client.listAudit({ volume_key: 'fs:ghost' })).rejects.toMatchObject({
+      code: 'unknown_volume',
+    });
+  });
+
   it('locates a file by path with a verified identity verdict (§7.6/§11, reconciled shapes)', async () => {
     const response = await client.locateFile(
       '/srv/backup/users/backup-user-1/phone-photos/photo-batch-0001.jpg',

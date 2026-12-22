@@ -3,6 +3,7 @@
   import { createDefaultClient } from '../api/config';
   import VolumesView from './views/VolumesView.svelte';
   import ExplorerView from './views/ExplorerView.svelte';
+  import AuditView from './views/AuditView.svelte';
   import AdmissionView from './views/AdmissionView.svelte';
   import AlertsView from './views/AlertsView.svelte';
   import BackupView from './views/BackupView.svelte';
@@ -12,6 +13,7 @@
   type ViewId =
     | 'volumes'
     | 'explorer'
+    | 'audit'
     | 'admission'
     | 'alerts'
     | 'backup'
@@ -21,6 +23,7 @@
   const NAV: ReadonlyArray<{ id: ViewId; label: string }> = [
     { id: 'volumes', label: 'Volumes & drives' },
     { id: 'explorer', label: 'Storage Explorer' },
+    { id: 'audit', label: 'Audit history' },
     { id: 'admission', label: 'Admission status' },
     { id: 'alerts', label: 'Alerts' },
     { id: 'backup', label: 'Backup status' },
@@ -38,6 +41,7 @@
   const views: Record<ViewId, typeof VolumesView> = {
     volumes: VolumesView,
     explorer: ExplorerView,
+    audit: AuditView,
     admission: AdmissionView,
     alerts: AlertsView,
     backup: BackupView,

@@ -13,6 +13,7 @@ import { flushSync, mount, unmount, type Component } from 'svelte';
 import App from '../../src/App.svelte';
 import VolumesView from '../../src/views/VolumesView.svelte';
 import ExplorerView from '../../src/views/ExplorerView.svelte';
+import AuditView from '../../src/views/AuditView.svelte';
 import AdmissionView from '../../src/views/AdmissionView.svelte';
 import AlertsView from '../../src/views/AlertsView.svelte';
 import BackupView from '../../src/views/BackupView.svelte';
@@ -90,7 +91,7 @@ describe('App shell', () => {
     expect(banner).toContain('mock fixture data');
     expect(banner).toContain('No mutation is offered');
     const navButtons = target.querySelectorAll('nav button');
-    expect(navButtons.length).toBe(7);
+    expect(navButtons.length).toBe(8); // SPR2-A6-07: Audit history added
     await vi.waitFor(() => {
       expect(target.querySelector('[data-testid="volume-card"]')).not.toBeNull();
     });
@@ -479,6 +480,149 @@ describe('ExplorerView (SPR2-A0-06 RECONCILED, §11 verdicts served verbatim)', 
     expect(target.querySelector('[data-testid="located-drive"]')?.textContent).toContain(
       'Backup Drive Bravo',
     );
+  });
+});
+
+describe('AuditView (SPR2-A6-07 — INTEGRATED GET /api/v1/audit)', () => {
+  it('renders the merged two-source feed with provenance, refs and parsed details', async () => {
+    const target = render(AuditView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="audit-row"]').length).toBe(7);
+    });
+    // Two sources only (live-probed) — chips render the discriminator.
+    const chips = [...target.querySelectorAll('[data-testid="audit-source"]')].map(
+      (el) => el.textContent,
+    );
+    expect(new Set(chips)).toEqual(new Set(['volume_registry', 'dependency_registry']));
+    expect(target.textContent).not.toContain('notification_store');
+    // The summary line carries the honest cap metadata (count/limit/merge).
+    const summary = (
+      target.querySelector('[data-testid="audit-summary"]')?.textContent ?? ''
+    ).replace(/\s+/g, ' ');
+    expect(summary).toContain('7 events');
+    expect(summary).toContain('limit 50');
+    // The source discriminator splits the volume reference (probed):
+    // volume_registry → volume_id N; dependency_registry → volume_key fs:…
+    expect(target.textContent).toContain('volume_id 1');
+    expect(target.textContent).toContain('volume_key fs:7c1d3e5f9012ab34');
+    // details renders the PARSED JSON object verbatim (Q7) — the
+    // allocation_set fixture event's parsed keys are visible.
+    const detailBlocks = [...target.querySelectorAll('[data-testid="audit-details-json"]')]
+      .map((el) => el.textContent)
+      .join(' ');
+    expect(detailBlocks).toContain('"domain": "media"');
+    expect(detailBlocks).toContain('"budget_bytes"');
+    // Free-form categories render as DATA (reconciliation amendment).
+    expect(target.textContent).toContain('eject');
+    // No truncation at limit 50 with 7 events — the note must be absent.
+    expect(target.querySelector('[data-testid="audit-truncated"]')).toBeNull();
+  });
+
+  it('honors the truncated flag when the cap cuts the merged feed', async () => {
+    const target = render(AuditView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="audit-row"]').length).toBe(7);
+    });
+    const limitSelect = target.querySelector<HTMLSelectElement>('[data-testid="audit-limit"]')!;
+    limitSelect.value = '25'; // still above 7 — no truncation yet
+    limitSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="audit-row"]').length).toBe(7);
+    });
+    expect(target.querySelector('[data-testid="audit-truncated"]')).toBeNull();
+    // The mock enforces the API default (50); a raw small limit truncates —
+    // exercise it through the raw transport so the honest note renders:
+    const cappedPayload = {
+      generated_at: '2026-12-19T18:30:00Z',
+      count: 2,
+      limit: 2,
+      truncated: true,
+      events: [
+        {
+          source: 'volume_registry',
+          id: 1,
+          occurred_at: '2026-12-15T10:00:00Z',
+          actor: 'admin',
+          category: 'lifecycle',
+          volume_id: 1,
+          event: 'approve',
+          details: {},
+        },
+        {
+          source: 'dependency_registry',
+          id: 2,
+          occurred_at: '2026-12-14T10:00:00Z',
+          actor: 'scanner',
+          category: 'dependency',
+          volume_key: null,
+          event: 'dependency_recorded',
+          details: {},
+        },
+      ],
+    };
+    const cappedTransport: AdminTransport = {
+      source: { mode: 'http', note: 'live control-plane API at http://127.0.0.1:8080' },
+      request: (<T>() => Promise.resolve(cappedPayload as unknown as T)) as AdminTransport['request'],
+    };
+    const cappedTarget = render(AuditView, { client: createClient(cappedTransport) });
+    await vi.waitFor(() => {
+      expect(cappedTarget.querySelector('[data-testid="audit-truncated"]')).not.toBeNull();
+    });
+    expect(cappedTarget.querySelector('[data-testid="audit-truncated"]')?.textContent).toContain(
+      'Truncated',
+    );
+    expect(
+      (cappedTarget.querySelector('[data-testid="audit-summary"]')?.textContent ?? '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    ).toContain('limit 2');
+    // Registry-level events: null volume reference renders honestly.
+    expect(cappedTarget.textContent).toContain('no volume reference (registry-level event)');
+  });
+
+  it('renders the honest empty feed for an unknown category filter', async () => {
+    const target = render(AuditView, { client: mockClient });
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="audit-row"]').length).toBe(7);
+    });
+    const category = target.querySelector<HTMLInputElement>('[data-testid="audit-category-filter"]')!;
+    category.value = 'nobody_writes_this_category';
+    category.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="audit-empty"]')).not.toBeNull();
+    });
+    expect(target.textContent).toContain('No audit events match the current filters');
+    expect(target.querySelector('[data-testid="audit-row"]')).toBeNull();
+    expect(target.querySelector('[data-testid="problem-banner"]')).toBeNull();
+  });
+
+  it('renders typed degraded banners for API refusals (never fabricated data)', async () => {
+    const ghostTransport: AdminTransport = {
+      source: { mode: 'http', note: 'live control-plane API at http://127.0.0.1:8080' },
+      request: () =>
+        Promise.reject(
+          new ApiProblem('unknown_volume', "no volume with key 'fs:ghost' in the volume registry", {
+            status: 404,
+          }),
+        ),
+    };
+    const target = render(AuditView, { client: createClient(ghostTransport) });
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-testid="problem-banner"]')?.textContent).toContain(
+        'unknown_volume',
+      );
+    });
+    expect(target.querySelector('[data-testid="audit-row"]')).toBeNull();
+  });
+
+  it('renders the same feed through the http path (fetch-mocked integrated API)', async () => {
+    const target = render(AuditView, { client: httpModeClient });
+    expect(target.textContent).toContain('Live audit feed');
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-testid="audit-row"]').length).toBe(7);
+    });
+    expect(target.textContent).toContain('volume_registry');
+    expect(target.textContent).toContain('dependency_registry');
   });
 });
 

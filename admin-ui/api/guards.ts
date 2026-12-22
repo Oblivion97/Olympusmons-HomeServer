@@ -1139,15 +1139,41 @@ export function parseDependencyListResponse(raw: unknown): DependencyListRespons
   };
 }
 
+/**
+ * The merged audit envelope (live-probed SPR2-A6-07, controlplane/app.py
+ * route 6): `count` ≤ `limit` (the API slices to the cap before counting),
+ * `truncated` true when events existed BEYOND the cap (never a silent
+ * omission), and the served newest-first order is preserved. A cap-
+ * exceeding `count` would mean the served list contradicts the limit —
+ * drift fails closed.
+ */
 export function parseAuditResponse(raw: unknown): import('./types').AuditResponse {
   const ctx = new GuardContext();
   const o = obj(ctx, raw, 'audit response');
+  const count = num(ctx, o, 'count');
+  const limit = num(ctx, o, 'limit');
+  const truncated = bool(ctx, o, 'truncated');
+  const events = arr(ctx, o, 'events', (c, entry) => parseAuditEvent(entry));
+  if (count !== events.length) {
+    ctx.fail('count: must equal the events array length');
+    throw contractViolation(ctx.problems.join('; '));
+  }
+  if (count > limit) {
+    ctx.fail(`count ${count} exceeds the served limit ${limit} — the API caps the merged feed at limit before counting`);
+    throw contractViolation(ctx.problems.join('; '));
+  }
+  for (let i = 1; i < events.length; i += 1) {
+    if (events[i - 1]!.occurred_at < events[i]!.occurred_at) {
+      ctx.fail('events: the API serves the merged feed newest-first (occurred_at descending)');
+      throw contractViolation(ctx.problems.join('; '));
+    }
+  }
   return {
     generated_at: str(ctx, o, 'generated_at'),
-    count: num(ctx, o, 'count'),
-    limit: num(ctx, o, 'limit'),
-    truncated: bool(ctx, o, 'truncated'),
-    events: arr(ctx, o, 'events', (c, entry) => parseAuditEvent(entry)),
+    count,
+    limit,
+    truncated,
+    events,
   };
 }
 
