@@ -69,6 +69,16 @@ from .decision import (
     protection_index,
     protection_sequence,
 )
+from .emitters import (
+    BACKUP_REFUSAL_KINDS,
+    EmittedNotification,
+    EmissionError,
+    emit_admission_decision,
+    emit_backup_refusal,
+    emit_eject_outcome,
+    emit_migration_outcome,
+    emit_storage_thresholds,
+)
 from .policy import (
     CONSERVATIVE_MAX_DIRECT_PLAY_STREAMS,
     CONSERVATIVE_MAX_TOTAL_STREAMS,
@@ -160,4 +170,13 @@ __all__ = [
     "NotConfiguredError",
     "NotificationChannel",
     "TelegramChannel",
+    # emitters (SPR2-A7-04 — emission wiring)
+    "BACKUP_REFUSAL_KINDS",
+    "EmittedNotification",
+    "EmissionError",
+    "emit_admission_decision",
+    "emit_backup_refusal",
+    "emit_eject_outcome",
+    "emit_migration_outcome",
+    "emit_storage_thresholds",
 ]
