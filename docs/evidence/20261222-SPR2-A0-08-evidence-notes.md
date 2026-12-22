@@ -50,10 +50,10 @@ under the documented namespace form (unchanged; it never was shadowed).
   PASS · backup 237 PASS · controlplane 136 PASS · platform_suite 100 PASS;
   admin-ui SKIPPED (documented: pnpm-based; node on PATH True, pnpm False;
   canonical commands in admin-ui/README.md).
-* Skip behavior was PROVEN before the override was set: the first run (no
-  deps dir in this fresh worktree) reported controlplane SKIP with the
-  documented reason — never a fake pass. (The interim hard failure that
-  motivated the skip path is preserved in git history on this branch.)
+* Skip behavior PROVEN (verbatim): `20261222-SPR2-A0-08-runner-skip-demo.log`
+  — `python scripts/run_all_tests.py controlplane` with `OLYMPUS_WEB_DEPS_DIR`
+  pointing at a nonexistent directory prints the documented skip reason and
+  summarizes `controlplane — SKIP 0` (never a fake pass).
 
 ## 3. Controlplane runtime arrangement (testing deviation, documented)
 
