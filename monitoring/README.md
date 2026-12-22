@@ -23,6 +23,7 @@ dataclass.
 | §9.4 conservative capacity | `policy.AdmissionPolicy` defaults + `requires_benchmark_evidence` cap lock |
 | §9.5 benchmark acceptance | "Pi-measurement path" below — how measured results replace the defaults |
 | §12 notification center (SPR2-A7-03) | `alerts.AlertRule` + `evaluate_alert_rules`, `NotificationStore` (dedicated DB), `render_message` redaction, `channels` interface-only adapters |
+| §12 emission wiring (SPR2-A7-04) | `emitters.emit_*` — pure outcome→rule transforms handing the store; host-service call sites documented under "Emission wiring" |
 | §11.2 "Notify administrators" | drive-removed/unexpected-disconnect rules below |
 
 ## Snapshot shape (`ResourceSnapshot`)
@@ -406,8 +407,72 @@ store.events(notification_id=..., category=..., limit=100)
   transaction with `notification_id=NULL` and the id in the details (F-4
   style).  Audit details never duplicate sensitive parameters.
 
-## Channels (interface-only)
+## Emission wiring (`monitoring/emitters.py`, SPR2-A7-04)
 
+This is the one documented, tested layer that converts integrated modules'
+outcome objects into stored notifications. Each emitter is a **pure
+transformation + one store hand**: it validates its input fail-closed
+(`EmissionError` — a rule code is never guessed), maps the outcome onto the
+published `DEFAULT_ALERT_RULES` code/severity/source, renders parameters with
+the §12 sensitivity flags, and calls the injected store's `emit` (dedup is the
+store's job). Emitters consume the sibling packages' published shapes by
+**duck typing** — monitoring source imports no storage/identity/backup/media
+module (hygiene-pinned by `test_source_hygiene`; the crosscheck test imports
+the live packages at test time so shape drift fails the build).
+
+```python
+from monitoring import NotificationStore, emit_storage_thresholds
+
+store = NotificationStore("path/to/notifications.sqlite3")
+emitted = emit_storage_thresholds(
+    store, volume_key="media-main",
+    threshold_report=decision,        # storage.thresholds.ThresholdDecision
+    actor="storage-monitor", now=None,
+)  # -> tuple[EmittedNotification]; ok/notice levels -> ()
+```
+
+| Emitter | Input (duck-typed, published shape) | Fires | Param sensitivity |
+| --- | --- | --- | --- |
+| `emit_storage_thresholds(store, *, volume_key, threshold_report, actor, now=None)` | storage `ThresholdDecision` (`level`, optional `note` — the read-only warning rides in the alert detail, never in params) | `storage_capacity_warning` at ≥ `warning`; additionally `storage_capacity_critical` at ≥ `critical`; `ok`/`notice` emit nothing | `volume`, `level` non-sensitive (stable keys, §7.4 level names) |
+| `emit_eject_outcome(store, *, volume_key, decision_shape, actor, now=None)` | storage `EjectDecision` (`authorized: bool`, `reasons` each with `code`); `EjectAuthorization` accepted via its `decision` attribute | `ejection_completed` (authorized) / `ejection_blocked` (refused, with reason codes joined in one non-sensitive param) | codes are machine-readable tokens, never paths |
+| `emit_migration_outcome(store, *, outcome, source_key, target_key, actor, now=None, detail="")` | plain contract: `"completed"`/`"failed"` + stable volume keys (the copy/verify executor is Pi-gated; no live result dataclass ships) | `migration_completed` / `migration_failed` | keys non-sensitive; `detail` **sensitive** (execution messages embed paths) |
+| `emit_admission_decision(store, *, decision_shape, actor, now=None, pressure_sustained=False)` | monitoring `Decision` (`outcome`, `reasons` each with `code`) | `playback_admission_rejected` / `playback_admission_warned`; clean `allow` returns `None` | outcome/reason codes non-sensitive machine tokens |
+| `emit_backup_refusal(store, *, kind, folder, actor, now=None, detail="")` | `kind` ∈ `BACKUP_REFUSAL_KINDS` (`pruning_not_allowed`, `retention_policy_invalid`, `stale_backup`); anything else is refused | `backup_job_failed` (critical) | `folder` and `detail` **sensitive** per §12 (folder names are private user data; messages embed paths) |
+
+`EmittedNotification(code, record, created)` exposes the store's post-commit
+record (F-6); `created=False` means the alert coalesced into an existing
+active record. Malformed inputs raise `EmissionError` **before** any store
+write (nothing partial is emitted).
+
+### Host-service call sites (Pi-gated orchestration — which service calls which emitter, when)
+
+The future host services (none ships in this repo — R1: this package executes
+nothing on a host) call these emitters at exactly these points:
+
+| Host service (Pi-gated) | Emitter | When |
+| --- | --- | --- |
+| storage monitor / capacity sampler | `emit_storage_thresholds` | after each `storage.thresholds.evaluate_thresholds` run per registered volume (§7.4; the scan scheduler feeding it is Pi-gated — storage/README.md) |
+| drive-event watcher (udev/`lsblk` poll) | the `storage_events` shapes arrive as context to `evaluate_alert_rules`, whose `FiredAlert`s go straight to `store.emit` | on attach / removal / unexpected disconnect (§11.2 "notify administrators") |
+| eject workflow service | `emit_eject_outcome` | after `EjectCoordinator.decide` (refusal) and after the host executor completes `REQUIRED_HOST_STEPS` (authorization consumed → completed) — storage/README.md §7.8 |
+| migration service (copy/verify executor) | `emit_migration_outcome` | when the executor finishes a plan: `"failed"` on any verify mismatch, `"completed"` after final verification |
+| admission engine (the service that calls `monitoring.evaluate_admission` for each new stream — media/README.md §6 executor) | `emit_admission_decision` | once per non-`allow` `Decision` it acts on; `pressure_sustained` passes the caller's §9.2 #6 knowledge |
+| backup monitor (Syncthing telemetry adapter + retention runner) | `emit_backup_refusal` | when `backup.policy.plan_pruning` refuses (`pruning_not_allowed` / `retention_policy_invalid`) and when the §8 staleness rule fires (`stale_backup`); the staleness *detection* itself may also arrive as `backup.stale_folders` context through `evaluate_alert_rules` → `store.emit` |
+
+Both paths — emitters and `evaluate_alert_rules` — converge on the same
+store hand, so dedup, audit, and redaction behave identically. Rule
+severity/source can only come from `DEFAULT_ALERT_RULES`; a service that
+wants a new event class adds a rule first (shared-surface serialization,
+AGENT_SYSTEM §6), never a parameter the emitters guess.
+
+### Serialization handoff (SPR2-A8-08 R7-1)
+
+`to_dict()` on `FiredAlert`/`NotificationRecord` carries RAW param values
+with their `sensitive` flags — redaction is a RENDER-time guarantee. A
+future non-admin API response must serve `record.render(Audience.GENERAL)`
+(or param values with sensitive entries replaced), never raw `to_dict()`
+params.
+
+## Channels (interface-only)
 `InDashboardChannel` is always available and network-free: it renders the
 record for the requested audience (the store is the dashboard backend).
 `TelegramChannel`/`EmailChannel` are interfaces: `send()` raises
