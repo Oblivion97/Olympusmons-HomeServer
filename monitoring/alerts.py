@@ -24,8 +24,11 @@ telemetry collection and no network I/O**:
   :class:`NotificationSchemaError` with zero writes (foreign tables,
   wrong version, foreign-named wrong-shape tables, unreadable files);
   recovery DDL runs atomically; mutations return the state just committed
-  (F-6).  Emission coalesces repeats (same code+source within the rule's
-  dedup window into the still-active record's count); acknowledgement
+  (F-6).  Emission coalesces repeats (same code+source **and identical
+  params identity** within the rule's
+  dedup window consolidate into the still-active record's count; a
+  same-rule emission for a different target is a distinct record — M1,
+  SPR2-A7-05).  Acknowledgement
   requires an authorized actor; every mutation is audited.
 
 Channel adapters live in :mod:`monitoring.channels` (interface-only; no
@@ -1335,6 +1338,35 @@ class NotificationStore:
 
     # ------------------------------------------------------------ emit
 
+    @staticmethod
+    def _params_identity(params) -> str:
+        """Order-insensitive identity of an alert's persisted params.
+
+        Accepts ``NotificationParam`` items (write side) and the decoded
+        JSON dicts (read side) — both normalize to the same canonical
+        string.  The params JSON IS the record's target identity (volume
+        keys, folder names, level values): two emissions of the same rule
+        against DIFFERENT targets carry different identities and must never
+        coalesce (SPR2-A7-05 M1 — one alert swallowing another was the
+        defect).
+        """
+        entries = []
+        for param in params:
+            if isinstance(param, NotificationParam):
+                entries.append(param.to_dict())
+            elif isinstance(param, dict):
+                entries.append({
+                    "name": param.get("name"),
+                    "value": param.get("value"),
+                    "sensitive": bool(param.get("sensitive", False)),
+                })
+            else:
+                raise ValueError(f"params entry is not a param: {param!r}")
+        return json.dumps(
+            sorted(entries, key=lambda entry: str(entry["name"])),
+            sort_keys=True, default=str,
+        )
+
     def emit(
         self,
         alert: FiredAlert,
@@ -1344,11 +1376,14 @@ class NotificationStore:
     ) -> Tuple[NotificationRecord, bool]:
         """Emit one fired alert; coalesce repeats into the active record.
 
-        Same ``(code, source)`` with an **active** record whose
-        ``created_at`` is within the alert's dedup window updates that
-        record's ``count`` (and takes the newest params) instead of creating
-        a duplicate.  Otherwise a new active record is created.  Returns
-        ``(record, created)`` built from the same write transaction (F-6).
+        Same ``(code, source, params-identity)`` with an **active** record
+        whose ``created_at`` is within the alert's dedup window updates that
+        record's ``count`` instead of creating a duplicate (identical params
+        by construction; M1: a same-rule emission for a DIFFERENT target —
+        e.g. two volumes at one sweep instant — is a distinct record and is
+        never swallowed).  Otherwise a new active record is created.
+        Returns ``(record, created)`` built from the same write transaction
+        (F-6).
         """
         if not isinstance(alert, FiredAlert):
             raise TypeError("emit requires a FiredAlert")
@@ -1356,43 +1391,56 @@ class NotificationStore:
         when = _parse_aware(now, "now") if now is not None else datetime.now(timezone.utc)
         stamp = _iso(when)
         window = timedelta(seconds=alert.dedup_window_seconds)
+        identity = self._params_identity(alert.params)
         with self._write_tx() as conn:
-            row = conn.execute(
+            # Newest ACTIVE records for this rule; the scan is bounded — if a
+            # legit coalesce partner sat deeper than the bound, the emission
+            # creates a NEW record (a duplicate, never a lost alert).
+            rows = conn.execute(
                 "SELECT * FROM notifications WHERE code = ? AND source = ? "
-                "AND state = 'active' ORDER BY id DESC LIMIT 1",
+                "AND state = 'active' ORDER BY id DESC LIMIT 100",
                 (alert.code, alert.source),
-            ).fetchone()
-            if row is not None:
+            ).fetchall()
+            for row in rows:
                 try:
                     created_at = _parse_aware(row["created_at"], "created_at")
                 except NotificationValidationError:
-                    created_at = None  # corrupt stamp: never coalesce (fail safe)
-                if created_at is not None and when - created_at <= window:
-                    new_count = int(row["count"]) + 1
-                    conn.execute(
-                        "UPDATE notifications SET params = ?, updated_at = ?, count = ? "
-                        "WHERE id = ?",
-                        (
-                            json.dumps(
-                                [param.to_dict() for param in alert.params],
-                                sort_keys=True, default=str,
-                            ),
-                            stamp,
-                            new_count,
-                            int(row["id"]),
+                    continue  # corrupt stamp: never coalesce (fail safe)
+                if when - created_at > window:
+                    continue  # outside the window (rows are id-DESC; window
+                              # checks are per-row, not a scan cutoff)
+                try:
+                    stored_identity = self._params_identity(
+                        json.loads(row["params"]))
+                except (ValueError, TypeError, KeyError):
+                    continue  # corrupt params JSON: never coalesce into it
+                if stored_identity != identity:
+                    continue  # different target: distinct record (M1)
+                new_count = int(row["count"]) + 1
+                conn.execute(
+                    "UPDATE notifications SET params = ?, updated_at = ?, count = ? "
+                    "WHERE id = ?",
+                    (
+                        json.dumps(
+                            [param.to_dict() for param in alert.params],
+                            sort_keys=True, default=str,
                         ),
-                    )
-                    self._record_event(
-                        conn, actor=actor, category="notifications",
-                        event="notification_coalesced", notification_id=int(row["id"]),
-                        details={
-                            "code": alert.code, "source": alert.source,
-                            "previous_count": int(row["count"]), "count": new_count,
-                            "window_seconds": alert.dedup_window_seconds,
-                        },
-                    )
-                    updated = self._fetch_in_tx(conn, int(row["id"]))
-                    return updated, False
+                        stamp,
+                        new_count,
+                        int(row["id"]),
+                    ),
+                )
+                self._record_event(
+                    conn, actor=actor, category="notifications",
+                    event="notification_coalesced", notification_id=int(row["id"]),
+                    details={
+                        "code": alert.code, "source": alert.source,
+                        "previous_count": int(row["count"]), "count": new_count,
+                        "window_seconds": alert.dedup_window_seconds,
+                    },
+                )
+                updated = self._fetch_in_tx(conn, int(row["id"]))
+                return updated, False
             cur = conn.execute(
                 "INSERT INTO notifications (severity, source, code, template, params,"
                 " created_at, updated_at, state, ack_by, ack_at, count)"

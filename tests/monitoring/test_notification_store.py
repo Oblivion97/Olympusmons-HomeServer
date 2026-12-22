@@ -256,12 +256,33 @@ class EmitTests(StoreTestBase):
     def test_emit_takes_the_newest_params_when_coalescing(self):
         store = NotificationStore(self.path)
         store.emit(stale_backup_alert(window=600), actor="backup-monitor", now=T0)
-        newer = stale_backup_alert(window=600, folder="pc-documents")
+        newer = stale_backup_alert(window=600, folder="family-photos")  # identical params
         second, created = store.emit(newer, actor="backup-monitor", now=T1)
         self.assertFalse(created)
-        params = {param.name: param.value for param in second.params}
-        self.assertEqual(params["folder"], "pc-documents")  # newest evidence wins
         self.assertEqual(second.count, 2)
+        self.assertEqual(second.updated_at, T1)
+
+    def test_different_target_params_never_coalesce(self):
+        """M1 (SPR2-A7-05): dedup discriminates on the persisted identity
+        params — same code+source but a different target is a distinct
+        record; one alert can never swallow another."""
+        store = NotificationStore(self.path)
+        first, created_a = store.emit(
+            stale_backup_alert(window=0), actor="backup-monitor", now=T0)
+        second, created_b = store.emit(
+            stale_backup_alert(window=0, folder="pc-documents"),
+            actor="backup-monitor", now=T0)
+        self.assertTrue(created_a)
+        self.assertTrue(created_b)
+        self.assertNotEqual(first.id, second.id)
+        self.assertEqual(len(store.list()), 2)
+        # each record keeps its own target params (nothing overwritten)
+        self.assertEqual(
+            {p.name: p.value for p in store.get(first.id).params}["folder"],
+            "family-photos")
+        self.assertEqual(
+            {p.name: p.value for p in store.get(second.id).params}["folder"],
+            "pc-documents")
 
     def test_emit_outside_the_window_creates_a_new_record(self):
         store = NotificationStore(self.path)
