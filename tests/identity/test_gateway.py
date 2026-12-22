@@ -924,6 +924,26 @@ class RateLimitWindowTests(unittest.TestCase):
         self.assertEqual(policy.check("bob", self.T0 + 5).reason,
                          RL_SUBJECT_WINDOW)
 
+    def test_reset_on_success_false_preserves_failure_state(self):
+        policy = self.make_policy(max_attempts=2, window_seconds=600,
+                                  lockout_seconds=0, reset_on_success=False)
+        policy.record_failure("alice", self.T0)
+        policy.record_failure("alice", self.T0 + 1)  # saturated
+        policy.record_success("alice", self.T0 + 2)
+        # The deployment opted out of reset-on-success: the window stays
+        # saturated even after a successful login.
+        decision = policy.check("alice", self.T0 + 3)
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason, RL_SUBJECT_WINDOW)
+
+    def test_reset_on_success_true_clears_saturated_window(self):
+        policy = self.make_policy(max_attempts=2, window_seconds=600,
+                                  lockout_seconds=0, reset_on_success=True)
+        policy.record_failure("alice", self.T0)
+        policy.record_failure("alice", self.T0 + 1)  # saturated
+        policy.record_success("alice", self.T0 + 2)
+        self.assertTrue(policy.check("alice", self.T0 + 3).allowed)
+
     def test_subjects_are_independent(self):
         policy = self.make_policy(max_attempts=1, window_seconds=60,
                                   lockout_seconds=0)

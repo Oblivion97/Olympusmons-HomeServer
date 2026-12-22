@@ -661,10 +661,16 @@ class RateLimitPolicy:
     def record_success(self, subject, now) -> None:
         """Clear the subject's failure window and lock (default policy).
 
-        The global window is deliberately untouched (it is a platform-wide
-        pressure gauge, not per-account state).
+        Honors ``reset_on_success``: with the flag set to ``False`` the
+        subject's failure state is deliberately preserved (a deployment
+        that counts cumulative failures regardless of eventual success).
+        The global window is in either case untouched (it is a
+        platform-wide pressure gauge, not per-account state).
         """
         when = _require_policy_time(now)
+        if not self._reset_on_success:
+            self._prune_global(when)
+            return
         key = _rate_key(subject)
         self._failures.pop(key, None)
         self._locks.pop(key, None)
