@@ -1,14 +1,15 @@
-# Olympus Mons — Identity & Permission Model (SPR1-A3-01, SPR1-A3-02, SPR2-A3-01)
+# Olympus Mons — Identity & Permission Model (SPR1-A3-01, SPR1-A3-02, SPR2-A3-01, SPR2-A3-02)
 
 Owner: **A3 Identity & Security Engineer** · Milestone: **M3 admin foundation (groundwork, software track)** ·
-Sessions: **M3/M5 auth-session groundwork** (`agents/briefs/SPR2-A3-01.md`)
+Sessions: **M3/M5 auth-session groundwork** (`agents/briefs/SPR2-A3-01.md`) · Gateway: **SPR2-A3-02** (`agents/briefs/SPR2-A3-02.md`, § 9)
 Brief: `agents/briefs/SPR1-A3-01.md` · Architecture: `docs/OLYMPUS_MONs_ARCHITECTURE.md` §6, §13.2, §14
 Stack: Python API surface ≤ 3.11, standard library only (ADR-0001), unittest, host-agnostic pure logic.
 
-> **Status:** the authorization model, its contracts and the session/revocation substrate are
-> implemented and unit-tested host-agnostically (138 tests, green under both dev runtimes 3.14.6
-> and 3.12.14).  No claim in this README depends on hardware; deployment-phase validation is a
-> separate gate.
+> **Status:** the authorization model, its contracts, the session/revocation substrate and the
+> fail-closed authentication-gateway CORE are implemented and unit-tested host-agnostically
+> (224 tests, green under both dev runtimes 3.14.6 and 3.12.14).  No claim in this README
+> depends on hardware; deployment-phase validation is a separate gate.  The gateway core is
+> **not wired into the controlplane** — that is a separate A0-delegated task (§ 9.7).
 
 ---
 
@@ -16,18 +17,18 @@ Stack: Python API surface ≤ 3.11, standard library only (ADR-0001), unittest, 
 
 This package is the platform's **authorization core**: the six roles of ARCHITECTURE §6, the
 per-domain capability matrices, the `is_allowed` evaluation contract, the explicit auditable
-grant concept for cross-user backup access, and — since SPR2-A3-01 — the §6 session/device
-lifecycle substrate (§ 8 below).
+grant concept for cross-user backup access, the §6 session/device lifecycle substrate (§ 8,
+SPR2-A3-01) and — since SPR2-A3-02 — the **fail-closed authentication-gateway core** (§ 9).
 
-It deliberately contains **no authentication logic** (no login flows, no credential
-verification), **no credential or secret handling, no password logic, no token or session-id
-generation, no hashing of anything, no rate limiting and no user database**.  Anything
-secret-shaped is out of scope (risk class R1).  The future gateway/auth service (R2, Pi-gated)
-owns identity resolution (which roles a real person currently holds), login flows, MFA, and the
-audit trail's ownership; it calls into this package for the actual "may X do Y?" decision and
-for session lifecycle bookkeeping.  The authorization *decisions* stay pure functions; the
-session store is the lifecycle substrate with a dedicated SQLite database (established store
-pattern, § 8).
+It still contains **no credential or secret handling, no password logic, no password hashing,
+no token or session-id generation, no user database and no clocks** — the gateway core inherits
+exactly the same boundary (§ 9.1).  The credential-verifier behind the login service is an
+**injected interface**; its real implementation is deployment-side (R2, Pi-gated).  The future
+auth service / controlplane wiring owns identity resolution (which roles a real person
+currently holds), the login route, MFA and the audit trail's persistence; it calls into this
+package for authentication (gateway + sessions) and the actual "may X do Y?" decision.  The
+authorization *decisions* and the gateway *decisions* stay pure functions; the session store
+is the lifecycle substrate with a dedicated SQLite database (§ 8).
 
 The shared authorization core is a **serialized surface** (AGENT_SYSTEM §6): one A3 task at a
 time.  Changes to the matrices, evaluation semantics or the session contract must go through A3.
@@ -40,6 +41,10 @@ time.  Changes to the matrices, evaluation semantics or the session contract mus
 | `identity.authorize` | `is_allowed`, `allowed_capabilities`, `split_roles`, `coerce_domain` | Deny-by-default evaluation + introspection |
 | `identity.grants` | `BackupAccessGrant`, `grant_allows`, `is_allowed_with_explicit_grants`, `is_well_formed_grant` | Explicit, auditable, revocable cross-user backup access |
 | `identity.sessions` | `SessionRecord`, `SessionStore`, `AuditEvent`, typed errors | §6 session/device inventory and revocation on a dedicated `session-schema` v1 DB (§ 8) |
+| `identity.gateway` | `GatewayPolicy`, `authenticate`, `LoginService`, `RateLimitPolicy`, typed decisions + deny-reason constants | Fail-closed authentication-gateway core: public-route allowlist, Bearer-of-opaque-id validation, login orchestration, login rate limiting (§ 9) |
+
+Consumed as a submodule import (`from identity.gateway import …`) — the gateway does not
+re-export through the package `__init__` (its surface is wiring-facing, not model-facing).
 
 The primary entry point is:
 
@@ -261,17 +266,197 @@ existence primitive the gateway will build on.  This task enables nothing by its
 mutation switch remains owner-gated (R2), and the gateway work that consumes this contract is
 a separately-briefed task.
 
-### 8.5 Open questions for the gateway task (R2)
+### 8.5 Open questions carried by the gateway (R2)
+
+The gateway CORE now exists (§ 9); these questions are consumed by its wiring/deployment
+(ADR-0006 §"Open questions" continues the list):
 
 * **Q6 — device identity:** `device_label` is display-only inventory text today; real device
   registration/identity (§13.2 "device registration and access revocation") is future work.
 * **Q7 — TTL policy:** the store accepts any positive TTL; a deployment TTL/renewal policy
-  belongs to gateway/deployer configuration, not this model.
+  belongs to gateway/deployer configuration, not this model (the gateway core already treats
+  the TTL as caller-supplied — § 9.4).
 * **Q8 — audit retention:** `events()` is bounded by `limit` (admin-scale by design, in the
   ADR-0005 decision-5 style); retention/pagination policy is future store work if volume ever
   demands it.
 
-## 9. Open questions / flagged ambiguities (for A6 and Phase 5)
+## 9. The authentication-gateway core (SPR2-A3-02)
+
+Brief: `agents/briefs/SPR2-A3-02.md` · Architecture: §6 (account security), §14 (secrets, MFA,
+rate limits) · ADR: `docs/adr/ADR-0006-authentication-architecture.md` (**PROPOSAL** — A0
+ratifies at review) · Substrate: § 8 (`SessionStore`, SPR2-A3-01).
+
+This section is **the contract for the A0-delegated controlplane wiring task**: what the wiring
+injects, what it must call, and what it must never do.
+
+### 9.1 The gateway boundary (hard constraints — inherited and extended)
+
+* **No password hashing, no credential storage, no token/session-id generation, no secret
+  material, no clocks** — grep-proven by test (`GatewayBoundaryTests`): the module contains
+  none of `hashlib` / `secrets` / `urandom` / `random` / clock imports, and no credential
+  value can appear in any decision, outcome or audit record it produces.
+* **The credential-verifier is an injected interface**: `verify(subject, credential) -> bool`.
+  The REAL verifier is deployment-side (R2, Pi-gated secret handling per §14/§15); development
+  and testing use a fixture verifier only.  The core fail-closes on verifier pathology: a
+  raise or a non-`bool` return → `verifier_error` deny, counted as a login failure.
+* **The opaque session id and the TTL are caller-supplied at login.**  The deployment
+  generates ids securely (§ 8.1 — e.g. a hash-derived surrogate of a random token) and
+  configures the TTL (§ 8.5 Q7); the core passes both to the store verbatim and never
+  generates, hashes, reformats or derives either.
+* **`now` is a required keyword-only, timezone-aware `datetime`** on every store-facing
+  entry point (`authenticate`, `LoginService.login`; the rate-limit policy also accepts
+  numbers).  The core never reads a clock and never relies on a store clock default —
+  `validate`/`create` are always called with `now=` explicitly.  (Deliberate deviation from
+  the brief's positional sketch, flagged for A8/A0: keyword-only enforcement turns an
+  accidental clock use into a `TypeError` instead of a silent fallback.)
+* **Deny decisions carry no attacker-controlled material** — the presented bearer value is
+  never echoed into any decision, outcome, audit record or representation (test-pinned).
+
+### 9.2 Route policy (`GatewayPolicy`) — deny by default
+
+```python
+GatewayPolicy(public_routes=None)     # None → ("/openapi.json", "/api/v1/health")
+policy.route_class(path) -> "public" | "protected"
+policy.is_public(path) -> bool
+policy.public_routes -> tuple         # verbatim, de-duplicated, in order
+```
+
+* Public routes are served only from the explicit allowlist; **everything else — including
+  unknown route classes, non-string paths, `None` — is protected**.
+* Matching is **exact and case-sensitive**: no normalization, no trailing-slash tolerance, no
+  prefix rules (every normalization rule is a silent allowlist-widening vector).
+* The default exemptions are exactly `GET /openapi.json` and `GET /api/v1/health` (the
+  machine-readable schema and the deployment probe).  An **empty allowlist is valid** and
+  denies every route (maintenance mode — the most fail-closed posture).
+* Malformed configuration (non-string, empty-string, or non-iterable entries) raises
+  `GatewayPolicyError` **at construction** — a typo must never become an accidental exemption.
+
+### 9.3 Authentication (`authenticate`) — Bearer of opaque id
+
+```python
+authenticate(request_headers, session_store, *, now) -> AuthDecision
+```
+
+* Accepts any headers object exposing `.items()` (dict included); the `Authorization` header
+  name is matched **case-insensitively** (HTTP), the value used verbatim.
+* Parses `Bearer <opaque session id>` — scheme case-insensitive (RFC 7235), exactly one
+  credential segment (RFC 6750); anything else is `malformed_authorization` or
+  `unknown_scheme`.
+* Validates **exclusively** through `session_store.validate(session_id, now=now)` — the store
+  is the single authentication authority (§ 8.2); the gateway never re-implements
+  expiry/revocation logic and never judges id content.
+* `AuthDecision` (frozen dataclass, `.to_dict()`): allow → `subject` + `session_id` +
+  `session` record; deny → machine-readable `reason` from:
+
+  | Reason | Case |
+  |---|---|
+  | `missing_authorization` | no usable Authorization header |
+  | `malformed_authorization` | present but not `scheme + single token` (incl. an oversized reference the store must refuse) |
+  | `unknown_scheme` | non-Bearer scheme |
+  | `unknown_session` | store: `SessionUnknownError` |
+  | `expired` | store: `SessionInvalidError("expired")` — the expiry instant itself is expired (fail closed, § 8.2) |
+  | `revoked` | store: `SessionInvalidError("revoked")` — revocation is immediate (§ 8.3) |
+  | `store_error` | unexpected store fault or a record without a usable subject — defensive, denies |
+
+* Total on hostile request data: **every failure denies, none raises**.  `GatewayPolicyError`
+  is reserved for caller contract violations (a naive/absent `now`).
+* `evaluate_route(policy, path, headers, store, *, now)` composes the two gates for the
+  wiring: public → `(public, None)`; everything else → `(protected, authenticate(...))`.
+
+### 9.4 Login (`LoginService`) — verifier in, session out
+
+```python
+service = LoginService(verifier, session_store, rate_limit_policy)
+service.login(subject, credential, session_id, ttl_seconds, *,
+              now, device_label=None) -> LoginOutcome
+```
+
+* Flow: rate-limit check → subject shape → credential shape (`str`) → **injected verifier**
+  → `store.create(subject, session_id, ttl_seconds, device_label, now=now)` → success clears
+  the subject's rate-limit state.
+* Allow: `LoginOutcome.allowed=True` with the created session's `session_id`/`session` and an
+  audit record `{"event": "login_succeeded", "subject", "session_id", "at"}`.
+* Deny (never raises): machine-readable `reason` — `rate_limited` (with
+  `retry_after_seconds`), `invalid_credentials` (verifier said no / bad subject or credential
+  shape; **counts against the rate limit**), `verifier_error` (verifier raised or returned a
+  non-`bool`; counts), `session_create_failed` (store refused: duplicate opaque id, invalid
+  TTL — caller-contract failure, **does not count**), `store_error` (unexpected store fault;
+  does not count).  Every deny carries a structured audit record
+  (`login_failed` / `login_rate_limited` + `reason` + optional `detail`).
+* The credential is **never** stored on the outcome, in `audit`, or in any derived
+  representation (test-pinned by rendering every deny outcome and asserting absence).
+
+### 9.5 Rate limiting (`RateLimitPolicy`) — pure sliding windows
+
+```python
+RateLimitPolicy(*, max_attempts=5, window_seconds=300.0,
+                global_max_attempts=100, global_window_seconds=300.0,
+                lockout_seconds=900.0, reset_on_success=True)
+policy.check(subject, now)          -> RateLimitDecision   # pure read
+policy.record_failure(subject, now) -> RateLimitDecision   # credential-stage failure
+policy.record_success(subject, now) -> None                 # clears subject window + lock
+```
+
+* **No clocks**: `now` is an aware `datetime` or a real number; window arithmetic happens on
+  caller-supplied instants only — deterministic given the call sequence (test-pinned).
+* **Per-subject sliding window**: `max_attempts` failures inside `window_seconds` → deny
+  (`subject_window`) until enough age out (an event at exactly `now - window_seconds` is
+  already expired — strict boundary).
+* **Lockout**: recording the failure that saturates the window locks the subject for
+  `lockout_seconds` (`subject_locked`; interval `[start, end)`; never extended by later
+  failures; `lockout_seconds=0` disables lockout).  Limiter-denied attempts never reach the
+  verifier and are **not recorded** (no budget self-extension).
+* **Global window**: every recorded failure also fills a platform-wide window;
+  `global_max_attempts` failures inside `global_window_seconds` → deny every subject
+  (`global_window`) until enough age out.  Successes never clear it.
+* Deny precedence: subject lock → subject window → global window; each deny carries a
+  `retry_after_seconds` hint.
+* **The documented defaults are POLICY, NOT GUARANTEES.**  ARCHITECTURE §6 mandates login
+  rate limiting but fixes no numbers; 5/300 s per subject, 100/300 s global, 900 s lockout is
+  a reviewed starting point that the deployment MUST deliberately configure (ADR-0006 §6).
+* State is in-memory and per-process (a restart clears counters); bucket keys are bounded
+  (`MAX_RATE_LIMIT_KEY_LENGTH = 256`; long/whitespace-padded subjects share buckets — hostile
+  shapes can neither crash nor bloat the policy).  Restart-persistent counters would be a
+  future store task (ADR-0006 Q11).
+
+### 9.6 What the wiring must never do (the §6/§14 invariants, restated for the wiring task)
+
+1. **Never pass credential material into the core** beyond the verifier call: no password
+   storage, no hashing, no secret material in headers parsed by `authenticate` (the bearer
+   value is consumed, never stored).
+2. **Never generate session ids in the core's place** — the wiring/deployment generates the
+   opaque id securely (§ 8.1) and the TTL; the store refuses duplicates.
+3. **Never read a clock into the gateway** — always pass `now` explicitly (aware `datetime`).
+4. **Never widen the allowlist implicitly** — public routes only by explicit, reviewed
+   configuration change; a new public route is an R2 decision with its own brief.
+5. **Never serve a protected route on a wiring fault** — a broken store, a missing policy or
+   any unexpected exception must deny (the core already does; the wiring must not catch-and-
+   allow anything).
+6. **Never decide capabilities from session validity** — after `authenticate` allows, the
+   wiring authorizes with `is_allowed` / `is_allowed_with_explicit_grants` (§ 8.3 boundary);
+   session validity authenticates, roles authorize.
+7. **Never persist the structured login audit records nowhere** — ARCHITECTURE §6 requires
+   "login rate limiting and audit events"; the wiring persists `LoginOutcome.audit` verbatim
+   (it contains no secret material by construction).
+8. **Never expose the login route unthrottled** — `LoginService` already applies the policy;
+   the wiring must not bypass it (e.g. by calling the store directly).
+
+### 9.7 Enablement status (nothing is switched on by this task)
+
+The gateway core is a library: **no controlplane route requires authentication yet** because
+the wiring does not exist.  Consequences, in order:
+
+1. The A0-delegated wiring task mounts `evaluate_route`/`authenticate` + `LoginService` in
+   the controlplane (per ADR-0006 §5/§7: `401 unauthorized` + reason on protected routes,
+   `429 rate_limited` + `retry_after` on login, `503 store_error` for store faults).
+2. Only after that wiring does ADR-0005 decision 3's condition ("authentication exists")
+   hold in a deployment — and even then `OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED=1` remains
+   R2 owner-gated (the flag alone is not approval).
+3. The real verifier, secure id generation, TTL policy, MFA-for-admins (§6/§14; ADR-0006
+   Q10/Q12) and audit persistence are deployment/wiring work, Pi-gated where they touch
+   secrets.
+
+## 10. Open questions / flagged ambiguities (for A6 and Phase 5)
 
 These are the spots where §6 does not fully determine the encoding.  Per the brief, the model
 encodes what §6 states and **flags rather than guesses**:
@@ -311,7 +496,7 @@ encodes what §6 states and **flags rather than guesses**:
   operations inside "Manage download queue"), extend the matrix by splitting a §6 cell —
   do not overload existing ids.
 
-## 10. Tests
+## 11. Tests
 
 ```bash
 # system runtime (3.14.6)
@@ -321,10 +506,13 @@ C:\Users\mahmudu.hasan\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python
 ```
 
 Run from the repository root (the `identity` package is resolved from the working directory).
-Fixture-only; no network, no filesystem access, no hardware.
+Fixture-only; no network, no hardware.  The session-store tests use temporary SQLite files
+under the gitignored `tmp/` tree; the gateway tests use fixture stores (real `SessionStore`
+instances on temp files, plus contract-shaped stand-ins) and fixture verifiers.
 
-## 11. Compatibility
+## 12. Compatibility
 
 Standard library only; the newest Python feature used is compatible with the ≤ 3.11 API-surface
 rule (ADR-0001 and STATUS risk 4); verified under Python 3.14.6 and 3.12.14.  The package is
-host-agnostic (no OS calls anywhere).
+host-agnostic (no OS calls anywhere — the gateway core performs no I/O beyond the injected
+`SessionStore` contract).
