@@ -15,6 +15,7 @@ from uuid import uuid4
 import secrets
 
 from monitoring import (
+    AlertSeverity,
     Audience,
     BACKUP_REFUSAL_KINDS,
     DEFAULT_ALERT_RULES,
@@ -97,6 +98,51 @@ class StorageThresholdEmitterTests(EmitterTestBase):
             (),
         )
 
+    def test_read_only_note_reaches_admins_at_ok_and_notice_levels(self):
+        """M2 (SPR2-A7-05): storage publishes the read-only note as
+        'surface to administrators independently of the threshold level'
+        (storage/thresholds.py).  A detail-only fold would never persist
+        (no detail column) — so the note must ride as a persisted MESSAGE
+        PARAM, and a read-only volume at ok/notice must produce a visible
+        record."""
+        for level in ("ok", "notice"):
+            with self.subTest(level=level):
+                class Report:
+                    pass
+                Report.level = level
+                Report.note = ("filesystem reports read-only state; writes "
+                               "are impossible — surface to administrators")
+                emitted = emit_storage_thresholds(
+                    self.store(), volume_key="vol-ro", threshold_report=Report(),
+                    actor="threshold-engine",
+                )
+                self.assertEqual(
+                    [item.code for item in emitted],
+                    ["storage_capacity_warning"],
+                )
+                record = emitted[0].record
+                params = {p.name: p for p in record.params}
+                self.assertIn("read-only", params["note"].value)
+                self.assertTrue(params["note"].sensitive)  # fail-closed
+                # persisted admin render carries the warning:
+                self.assertIn("read-only", record.render(Audience.ADMIN))
+                # ... and the general render redacts it, never fabricates:
+                self.assertNotIn("read-only", record.render(Audience.GENERAL))
+
+    def test_warning_level_with_note_carries_the_note_param(self):
+        class Report:
+            level = "warning"
+            note = "filesystem reports read-only state; writes are impossible"
+
+        emitted = emit_storage_thresholds(
+            self.store(), volume_key="vol-ro", threshold_report=Report(),
+            actor="threshold-engine",
+        )
+        self.assertEqual(
+            [item.code for item in emitted], ["storage_capacity_warning"])
+        params = {p.name: p for p in emitted[0].record.params}
+        self.assertIn("read-only", params["note"].value)
+
     def test_params_carry_volume_and_level_non_sensitive(self):
         class Report:
             level = "critical"
@@ -110,6 +156,35 @@ class StorageThresholdEmitterTests(EmitterTestBase):
         self.assertFalse(params["volume"].sensitive)
         self.assertEqual(params["level"].value, "critical")
         self.assertFalse(params["level"].sensitive)
+
+    def test_multi_volume_sweep_one_instant_nothing_swallowed(self):
+        """M1 regression (A8-12 probe P1): two DIFFERENT volumes emitting
+        storage_capacity_warning under ONE caller instant must produce two
+        distinct records — the old (code, source) key coalesced them and the
+        first volume's warning vanished."""
+        store = self.store()
+        class Report:
+            level = "warning"
+        instant = "2026-12-22T22:00:00+00:00"
+        first = emit_storage_thresholds(
+            store, volume_key="media-main", threshold_report=Report(),
+            actor="storage-monitor", now=instant,
+        )
+        second = emit_storage_thresholds(
+            store, volume_key="backup-nas", threshold_report=Report(),
+            actor="storage-monitor", now=instant,
+        )
+        self.assertTrue(first[0].created)
+        self.assertTrue(second[0].created)
+        self.assertNotEqual(first[0].record.id, second[0].record.id)
+        warnings = [r for r in store.list(source="storage")
+                    if r.code == "storage_capacity_warning"]
+        self.assertEqual(len(warnings), 2)
+        rendered_keys = {
+            next(p.value for p in r.params if p.name == "volume")
+            for r in warnings
+        }
+        self.assertEqual(rendered_keys, {"media-main", "backup-nas"})
 
     def test_dedup_within_the_window_through_a_real_store(self):
         # Published rules ship dedup_window_seconds=0 (README: "coalesce only
@@ -317,6 +392,44 @@ class MigrationEmitterTests(EmitterTestBase):
         self.assertIn("[redacted]", rendered)
         self.assertIn("src-vol", rendered)  # stable keys render as-is
 
+    def test_path_shaped_keys_are_flagged_sensitive(self):
+        """L2 (SPR2-A7-05): a path-shaped value passed as a key rides the
+        record flagged SENSITIVE (fail-closed) — it can never render to the
+        general audience.  Stable keys (no separators) stay non-sensitive."""
+        store = self.store()
+        for path_shape in ("/mnt/source-drive/data", r"D:\media\vol",
+                           "vol/../..", "fs:vol/../x"):
+            with self.subTest(key=path_shape):
+                emitted = emit_migration_outcome(
+                    store, outcome="completed", source_key="src-vol",
+                    target_key=path_shape, actor="migration-engine",
+                )
+                params = {p.name: p for p in emitted.record.params}
+                self.assertTrue(params["volume"].sensitive)
+                rendered = emitted.record.render(Audience.GENERAL)
+                self.assertNotIn(path_shape, rendered)
+                self.assertIn("[redacted]", rendered)
+        # published stable-key shapes (storage README fixtures) never flag:
+        emitted = emit_migration_outcome(
+            store, outcome="completed", source_key="fs:vol-a",
+            target_key="fs:vol-b", actor="migration-engine",
+        )
+        params = {p.name: p for p in emitted.record.params}
+        self.assertFalse(params["volume"].sensitive)
+        self.assertFalse(params["source"].sensitive)
+        # volume-keyed emitters apply the same rule (a path-shaped key that
+        # slips a caller is redacted for general viewers, never rendered):
+        class Report:
+            level = "warning"
+        leaked = emit_storage_thresholds(
+            store, volume_key="/mnt/media/vol", threshold_report=Report(),
+            actor="threshold-engine",
+        )
+        vol_param = {p.name: p for p in leaked[0].record.params}["volume"]
+        self.assertTrue(vol_param.sensitive)
+        self.assertNotIn("/mnt/media/vol",
+                         leaked[0].record.render(Audience.GENERAL))
+
     def test_unknown_outcome_is_never_mapped(self):
         for bad in ("success", "running", "", None, 7):
             with self.subTest(outcome=bad):
@@ -420,8 +533,8 @@ class AdmissionEmitterTests(EmitterTestBase):
 
 
 class BackupRefusalEmitterTests(EmitterTestBase):
-    def test_published_kinds_fire_the_failed_rule(self):
-        for kind in BACKUP_REFUSAL_KINDS:
+    def test_policy_kinds_fire_the_failed_rule(self):
+        for kind in ("pruning_not_allowed", "retention_policy_invalid"):
             with self.subTest(kind=kind):
                 emitted = emit_backup_refusal(
                     self.store(), kind=kind, folder="phone-photos",
@@ -432,10 +545,66 @@ class BackupRefusalEmitterTests(EmitterTestBase):
                 self.assertEqual(params["job"].value, kind)
                 self.assertEqual(params["folder"].value, "phone-photos")
 
+    def test_stale_kind_fires_backup_stale_at_warning_severity(self):
+        """M3 (SPR2-A7-05): staleness must fire the published backup_stale
+        rule (warning) — consistent with the evaluate_alert_rules matrix
+        path — never backup_job_failed (critical)."""
+        emitted = emit_backup_refusal(
+            self.store(), kind="stale_backup", folder="phone-photos",
+            actor="backup-service", age_hours=96.5, limit_hours=48.0,
+        )
+        self.assertEqual(emitted.code, "backup_stale")
+        self.assertIs(emitted.record.severity, AlertSeverity.WARNING)
+        params = {param.name: param for param in emitted.record.params}
+        self.assertEqual(params["age_hours"].value, "96.5")
+        self.assertEqual(params["limit_hours"].value, "48.0")
+        self.assertEqual(params["folder"].value, "phone-photos")
+
+    def test_stale_kind_requires_the_caller_numbers_fail_closed(self):
+        # Nothing is invented: age/limit come from the caller that detected
+        # staleness (backup/README §8); missing/invalid values are refused.
+        for missing in ({"age_hours": 10.0}, {"limit_hours": 5.0}, {}):
+            with self.subTest(missing=missing):
+                with self.assertRaises(EmissionError):
+                    emit_backup_refusal(
+                        self.store(), kind="stale_backup", folder="phone-photos",
+                        actor="backup-service", **missing,
+                    )
+        for bad in (-1, -0.1, "not-a-number", True, float("nan"), float("inf")):
+            with self.subTest(age=bad):
+                with self.assertRaises(EmissionError):
+                    emit_backup_refusal(
+                        self.store(), kind="stale_backup", folder="phone-photos",
+                        actor="backup-service", age_hours=bad, limit_hours=5.0,
+                    )
+
+    def test_staleness_severity_matches_the_matrix_path(self):
+        """M3 property pin: the same §8 event through BOTH documented paths
+        (evaluate_alert_rules context vs emit_backup_refusal) yields the
+        same rule code and severity — never critical vs warning."""
+        from monitoring import evaluate_alert_rules
+        fired = evaluate_alert_rules({
+            "backup": {"stale_folders": [{
+                "folder": "phone-photos",
+                "interval_seconds": 86_400,
+                "last_successful_sync": "2026-12-18T12:00:00+00:00",
+            }]},
+            "now": "2026-12-22T12:00:00+00:00",
+        })
+        matrix_alert = next(a for a in fired if a.code == "backup_stale")
+        emitted = emit_backup_refusal(
+            self.store(), kind="stale_backup", folder="phone-photos",
+            actor="backup-service", age_hours=96.0, limit_hours=48.0,
+        )
+        self.assertEqual(emitted.code, matrix_alert.code)
+        self.assertIs(emitted.record.severity, matrix_alert.severity)
+        self.assertIs(emitted.record.severity, AlertSeverity.WARNING)
+
     def test_folder_and_detail_are_sensitive_params(self):
         emitted = emit_backup_refusal(
             self.store(), kind="stale_backup", folder="/mnt/backup/alice-photos",
             actor="backup-service", detail="path /mnt/backup/… refused",
+            age_hours=96.5, limit_hours=48.0,
         )
         params = {param.name: param for param in emitted.record.params}
         self.assertTrue(params["folder"].sensitive)
@@ -458,7 +627,7 @@ class BackupRefusalEmitterTests(EmitterTestBase):
                 with self.assertRaises(EmissionError):
                     emit_backup_refusal(
                         self.store(), kind="stale_backup", folder=bad,
-                        actor="backup-service",
+                        actor="backup-service", age_hours=10.0, limit_hours=5.0,
                     )
         for bad in (None, 7):
             with self.subTest(detail=bad):
@@ -466,6 +635,7 @@ class BackupRefusalEmitterTests(EmitterTestBase):
                     emit_backup_refusal(
                         self.store(), kind="stale_backup", folder="phone-photos",
                         actor="backup-service", detail=bad,
+                        age_hours=10.0, limit_hours=5.0,
                     )
 
 
@@ -476,12 +646,12 @@ class DispatchContractTests(EmitterTestBase):
                 with self.assertRaises(EmissionError):
                     emit_backup_refusal(
                         bad_store, kind="stale_backup", folder="phone-photos",
-                        actor="backup-service",
+                        actor="backup-service", age_hours=10.0, limit_hours=5.0,
                     )
         # a duck-typed store with a working emit() is accepted
         emitted = emit_backup_refusal(
             self.store(), kind="stale_backup", folder="phone-photos",
-            actor="backup-service",
+            actor="backup-service", age_hours=10.0, limit_hours=5.0,
         )
         self.assertIsInstance(emitted, EmittedNotification)
         self.assertTrue(emitted.created)
@@ -500,6 +670,7 @@ class DispatchContractTests(EmitterTestBase):
         store = self.store()
         emit_backup_refusal(
             store, kind="stale_backup", folder="phone-photos", actor="backup-service",
+            age_hours=10.0, limit_hours=5.0,
         )
         events = store.events()
         self.assertEqual(events[0].actor, "backup-service")

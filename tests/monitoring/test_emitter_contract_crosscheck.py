@@ -248,9 +248,10 @@ class BackupShapeTests(unittest.TestCase):
             self.assertNotIn(kind, rule_codes)
 
     def test_prune_candidate_shape_is_not_an_emitter_input(self):
-        # emit_backup_refusal consumes (kind, folder, detail) — plain strings;
-        # the live PruneCandidate is a backup-internal shape the emitter
-        # deliberately does NOT consume (folder names arrive as strings).
+        # emit_backup_refusal consumes (kind, folder, detail, age_hours,
+        # limit_hours) — plain values; the live PruneCandidate is a
+        # backup-internal shape the emitter deliberately does NOT consume
+        # (folder names arrive as strings).
         candidate_fields = {
             field.name for field in dataclasses.fields(backup.policy.PruneCandidate)
         }
