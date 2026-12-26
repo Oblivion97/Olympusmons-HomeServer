@@ -32,6 +32,7 @@ from controlplane.auth import (
     GATE_PUBLIC_ROUTES,
     MAX_SESSION_TTL_SECONDS,
     resolve_session_ttl_seconds,
+    session_reference_for_bearer as ref,
 )
 
 from _fixtures import (
@@ -257,16 +258,16 @@ class ProtectedRouteDenyTests(_AuthWorldMixin, unittest.TestCase):
         past = datetime.now(timezone.utc) - timedelta(hours=2)
         expired = SessionStore(str(self.world.session_db))
         expired_record, _ = expired.create(
-            FIXTURE_SUBJECT, "opaque-expired-id", 60, now=past)
+            FIXTURE_SUBJECT, ref("opaque-expired-id"), 60, now=past)
         response = self.client.get(
             "/api/v1/volumes", headers=bearer("opaque-expired-id"))
         self.assertEqual(self._deny_reason(response), "expired")
         self.assertIsNotNone(expired_record)  # sanity: it WAS created
 
         # Revoked: a live session revoked out-of-band → revoked reason.
-        self.world.sessions.create(FIXTURE_SUBJECT, "opaque-revoked-id", 600,
-                                   now=datetime.now(timezone.utc))
-        self.world.sessions.revoke("opaque-revoked-id", actor="admin",
+        self.world.sessions.create(FIXTURE_SUBJECT, ref("opaque-revoked-id"),
+                                   600, now=datetime.now(timezone.utc))
+        self.world.sessions.revoke(ref("opaque-revoked-id"), actor="admin",
                                    reason="matrix")
         response = self.client.get(
             "/api/v1/volumes", headers=bearer("opaque-revoked-id"))
@@ -356,8 +357,8 @@ class GatedAcceptTests(_AuthWorldMixin, unittest.TestCase):
                              "subject": FIXTURE_SUBJECT,
                              "credential": FIXTURE_CREDENTIAL,
                          }).text)
-        # The response token validates through the real store.
-        record = self.world.sessions.get(payload["access_token"])
+        # The store holds the token's hash reference, never the token.
+        record = self.world.sessions.get(ref(payload["access_token"]))
         self.assertEqual(record.subject, FIXTURE_SUBJECT)
 
     def test_case_insensitive_scheme_and_header(self):
@@ -564,7 +565,7 @@ class VerifierNotConfiguredTests(unittest.TestCase):
         from datetime import datetime, timezone
 
         self.world.sessions.create(
-            FIXTURE_SUBJECT, "pre-issued-opaque-id", 600,
+            FIXTURE_SUBJECT, ref("pre-issued-opaque-id"), 600,
             now=datetime.now(timezone.utc))
         response = self.client.get(
             "/api/v1/volumes", headers=bearer("pre-issued-opaque-id"))
@@ -679,6 +680,7 @@ class AuditPersistenceTests(_AuthWorldMixin, unittest.TestCase):
         succeeded = self.records[1]
         self.assertEqual(succeeded["subject"], FIXTURE_SUBJECT)
         self.assertIn("session_id", succeeded)
+        self.assertEqual(len(succeeded["session_id"]), 64)  # hash reference
         # Invariant 1: the credential is nowhere in any persisted record.
         for record in self.records:
             self.assertNotIn(FIXTURE_CREDENTIAL, repr(record))
@@ -770,7 +772,7 @@ class EnvConfigurationTests(unittest.TestCase):
         os.environ[ENV_SESSION_TTL_SECONDS] = "120"
         try:
             token = login_token(world)
-            record = world.sessions.get(token)
+            record = world.sessions.get(ref(token))
             from datetime import datetime, timezone
             delta = (datetime.fromisoformat(record.expires_at)
                      - datetime.fromisoformat(record.created_at))
@@ -809,6 +811,128 @@ class PolicyInjectionTests(unittest.TestCase):
         self.assertFalse(runtime.enabled)
         self.assertEqual(set(runtime.policy.public_routes),
                          set(GATE_PUBLIC_ROUTES))
+
+
+class BearerTokenSeparationTests(_AuthWorldMixin, unittest.TestCase):
+    """Review SPR2-A8-17 F-1: the bearer handed to the client is never the
+    stored session id; only its SHA-256 reference is persisted or logged
+    (identity/README §8.1, §9.6 invariant 7)."""
+
+    def setUp(self):
+        clear_env()
+        self.records = []
+        self.world = self.make_gated_world(
+            login_audit_sink=self.records.append)
+        self.addCleanup(self.world.close)
+        self.client = self.world.client
+
+    def test_token_never_persisted_or_audited(self):
+        token = login_token(self.world)
+        self.assertNotEqual(token, ref(token))
+        # Login-audit record carries the reference only.
+        self.assertEqual(self.records[-1]["session_id"], ref(token))
+        self.assertNotIn(token, repr(self.records))
+        # The session DB (rows + store audit events) never holds the token.
+        db = self.world.session_db
+        raw = b"".join(
+            candidate.read_bytes()
+            for candidate in (db, db.with_name(db.name + "-wal"),
+                              db.with_name(db.name + "-journal"))
+            if candidate.exists())
+        self.assertNotIn(token.encode("ascii"), raw)
+        self.assertIn(ref(token).encode("ascii"), raw)
+
+    def test_default_sink_log_never_carries_the_token(self):
+        world = self.make_gated_world()  # default (logging) audit sink
+        self.addCleanup(world.close)
+        with self.assertLogs("olympus.controlplane.auth", level="INFO") as logs:
+            token = login_token(world)
+        self.assertNotIn(token, "\n".join(logs.output))
+
+    def test_stored_reference_is_not_a_bearer(self):
+        token = login_token(self.world)
+        response = self.client.get("/api/v1/volumes", headers=bearer(ref(token)))
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["error"]["details"]["reason"],
+                         "unknown_session")
+        ok = self.client.get("/api/v1/volumes", headers=bearer(token))
+        self.assertEqual(ok.status_code, 200, ok.text)
+
+
+class DuplicateAuthorizationHeaderTests(_AuthWorldMixin, unittest.TestCase):
+    """Review SPR2-A8-17 F-2: more than one Authorization header is
+    ambiguous (RFC 9110 singleton field) and is denied, whatever the order."""
+
+    def setUp(self):
+        clear_env()
+        self.world = self.make_gated_world()
+        self.addCleanup(self.world.close)
+        self.token = login_token(self.world)
+
+    def test_duplicates_deny_malformed_in_any_order(self):
+        valid = f"Bearer {self.token}"
+        for pair in ((valid, "Bearer bogus"), ("Bearer bogus", valid),
+                     ("Basic xyz", valid), (valid, valid)):
+            with self.subTest(pair=pair):
+                response = self.world.client.get(
+                    "/api/v1/volumes",
+                    headers=[("Authorization", pair[0]),
+                             ("Authorization", pair[1])])
+                self.assertEqual(response.status_code, 401, response.text)
+                self.assertEqual(
+                    response.json()["error"]["details"]["reason"],
+                    "malformed_authorization")
+
+
+class CrosscheckTests(unittest.TestCase):
+    """Review SPR2-A8-17 F-4: every mirrored constant is pinned against the
+    live identity modules (no silent drift)."""
+
+    def test_deny_and_audit_vocabularies_match_the_core(self):
+        import identity.gateway as gw
+        from controlplane.auth import LOGIN_AUDIT_EVENTS
+        from controlplane.models import AUTH_DENY_REASONS, LOGIN_DENY_REASONS
+
+        core_deny = {v for k, v in vars(gw).items() if k.startswith("DENY_")}
+        core_login = {v for k, v in vars(gw).items() if k.startswith("LOGIN_")
+                      and isinstance(v, str)}
+        core_audit = {v for k, v in vars(gw).items()
+                      if k.startswith("AUDIT_LOGIN_")}
+        self.assertEqual(set(AUTH_DENY_REASONS), core_deny)
+        self.assertEqual(set(LOGIN_DENY_REASONS), core_login)
+        self.assertEqual(set(LOGIN_AUDIT_EVENTS), core_audit)
+
+    def test_prechecked_bounds_match_the_store(self):
+        import tempfile
+        from datetime import datetime, timezone
+        from pathlib import Path
+
+        import identity.sessions as sessions
+        from controlplane.auth import MAX_DEVICE_LABEL_LENGTH, MAX_SUBJECT_LENGTH
+
+        self.assertEqual(MAX_DEVICE_LABEL_LENGTH, sessions.MAX_DEVICE_LABEL_LENGTH)
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SessionStore(str(Path(tmp) / "s.sqlite3"))
+            try:
+                store.create("a" * MAX_SUBJECT_LENGTH, "id-ok", 60, now=now)
+                with self.assertRaises(sessions.SessionValidationError):
+                    store.create("a" * (MAX_SUBJECT_LENGTH + 1), "id-long",
+                                 60, now=now)
+            finally:
+                del store
+
+    def test_gate_envelope_matches_the_app_envelope(self):
+        clear_env()
+        world = build_world(with_sessions=True,
+                            credential_verifier=fixture_verifier)
+        self.addCleanup(world.close)
+        gate = world.client.get("/api/v1/volumes").json()       # gate 401
+        app = world.client.post("/api/v1/auth/login",
+                                json={"subject": "x" * 300,
+                                      "credential": "c"}).json()  # app 400
+        self.assertEqual(set(gate), set(app))
+        self.assertEqual(set(gate["error"]), set(app["error"]))
 
 
 if __name__ == "__main__":  # pragma: no cover

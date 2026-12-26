@@ -72,17 +72,18 @@ middleware that runs **before routing**:
 
 | Configuration | Behavior |
 |---|---|
-| No session store (`OLYMPUS_SESSION_DB` unset, nothing injected) | **Legacy unauthenticated surface, byte-for-byte** (zero-regression; the pre-gateway 188 tests pin it). `GET /api/v1/health` carries `auth_enabled: false` + a loud `auth_posture_note`. Login/logout answer 503 `unavailable`. Safe ONLY on a trusted loopback/Unix-socket path (ADR-0004). |
-| Store configured, opens | **Gate active, deny by default.** Public allowlist — exact, case-sensitive, no normalization: `GET /openapi.json`, `GET /api/v1/health`, `POST /api/v1/auth/login`. Everything else — including unknown paths and wrong methods, which the gate sees before routing — needs `Authorization: Bearer <session id>` validated through `SessionStore.validate`. |
-| Store configured but missing / zero-byte / foreign schema | Protected routes → 503 `store_error`; the API never creates or initializes the session DB and **never falls back** to the legacy surface. |
+| No session store (`OLYMPUS_SESSION_DB` unset, nothing injected) | **Legacy unauthenticated surface, unchanged except the additive health posture fields and the two new auth routes** (zero-regression; the pre-gateway 188 tests pin it). `GET /api/v1/health` carries `auth_enabled: false` + a loud `auth_posture_note`. Login/logout answer 503 `unavailable`. Safe ONLY on a trusted loopback/Unix-socket path (ADR-0004). |
+| Store configured, opens | **Gate active, deny by default.** Public allowlist — path-based, exact, case-sensitive, no normalization: `/openapi.json`, `/api/v1/health`, `/api/v1/auth/login`. Any other method on those paths is not session-checked and gets the router's 405 (no data). Every other path — including unknown paths, which the gate sees before routing — needs `Authorization: Bearer <token>` (exactly one such header). |
+| Store configured but missing / zero-byte / foreign schema | Protected routes → 503 `store_error`; the API never creates or initializes the session DB and **never falls back** to the legacy surface. The open is attempted once per process: **restart the service after provisioning the session DB.** |
 | Store configured, no credential verifier | Login → 503 `verifier_not_configured` (fail closed); existing sessions still authenticate. |
 
 Deny mapping (envelope `details.reason` carries the core's machine-readable
 reason — never the presented bearer or credential):
 
 * gate deny → 401 `unauthorized` + `WWW-Authenticate: Bearer`; reasons
-  `missing_authorization`, `malformed_authorization`, `unknown_scheme`,
-  `unknown_session`, `expired`, `revoked`;
+  `missing_authorization`, `malformed_authorization` (also: more than one
+  `Authorization` header), `unknown_scheme`, `unknown_session`, `expired`,
+  `revoked`;
 * store fault at the gate, or any unexpected gate fault → 503 `store_error`;
 * login: verifier says no / verifier pathology / store refusal → 401
   `unauthorized` (`invalid_credentials` / `verifier_error` /
@@ -91,11 +92,14 @@ reason — never the presented bearer or credential):
   `store_error`; oversized subject/device label → 400 `validation_error`
   before the verifier runs (closes a credential-correctness oracle).
 
-Session ids (ADR-0006 decision 4 / Q9): generated **by this process** per
-login — SHA-256 of a 32-byte CSPRNG draw (identity/README §8.1
-hash-derived surrogate). The value is both the stored opaque reference and
-the bearer returned as `access_token`; the core never generates or
-transforms ids. Logout revokes the caller's own session immediately
+Tokens and session ids (ADR-0006 decision 4 / Q9; review SPR2-A8-17 F-1):
+at login **this process** draws a random bearer token (256 bits, CSPRNG)
+and returns it once as `access_token`. Only its SHA-256 hash is stored as
+the opaque session id (identity/README §8.1 hash-derived surrogate). The
+gate hashes each presented bearer before the core validates it, so the
+token itself is never stored, logged or audited, and a stored hash
+presented as a bearer does not authenticate. `identity/` is unchanged; the
+core never generates or transforms ids. Logout revokes the caller's own session immediately
 (store-audited); the next request with it denies `revoked`. The gate
 **authenticates only** — capability authorization (`is_allowed`), audience
 upgrades (ADR-0005) and admin revocation of other users' sessions are
@@ -104,7 +108,8 @@ scan-ingest) are unchanged and orthogonal to the session gate.
 
 Login-audit records (`login_succeeded` / `login_failed` /
 `login_rate_limited`) go to an injectable `login_audit_sink`; the default
-logs them (secret-free by core construction). Rate-limit counters are
+logs them. They are secret-free: no credential, and `session_id` is the
+hash reference, never the bearer. Rate-limit counters are
 in-memory, per-process (ADR-0006 Q11).
 
 **What deployment must configure (R2, Pi-gated — not done here):**
@@ -216,8 +221,8 @@ exist — see §4).
 Full decision record: [ADR-0005](../docs/adr/ADR-0005-notification-mutations-and-audience.md)
 (**proposal** — A0 ratifies at review). The enforced behavior:
 
-* **Audience rule (R7-1, review SPR2-A8-08).** Without authentication every
-  caller is unauthenticated, so EVERY notification-bearing response serves
+* **Audience rule (R7-1, review SPR2-A8-08).** No capability-based audience
+  exists yet (the SPR2-A0-07 gate authenticates only), so EVERY notification-bearing response serves
   the package's own `Audience.GENERAL` rendering
   (`record.render(Audience.GENERAL)`): sensitive parameters render as
   `[redacted]`. The API response models deliberately omit the record's raw
@@ -319,7 +324,7 @@ $env:PYTHONPATH = "<abs-path-to-dependencies>"
 python -m unittest discover -s tests/controlplane -v
 ```
 
-229 tests, eight modules:
+236 tests, eight modules:
 
 | Module | What it pins |
 |---|---|
@@ -329,7 +334,7 @@ python -m unittest discover -s tests/controlplane -v
 | `test_explorer_endpoints.py` | SPR2-A0-06: the file-to-drive search (registry-backed expectation proven by comparing against the model's own `locate()`; `ok` carries registry display fields; the mount-point prefix walk; honest `not_found`), `identity_mismatch` (different-volume claim; `volume_key` stays `null`; the EXPECTED drive's info attached, never the wrong one), `identity_unknown` (partition-UUID-only registry row), list-by-volume (sorted-by-path contract, unknown key → `volume: null`), the reconciliation summary (counts + drift from the persisted audit event; `report: null` when never applied) and the ingest flows with the gate enabled (apply + return report, empty batch marks all `missing`, duplicate/invalid-path/identity-contradiction 400s, zero-write refusals asserted) |
 | `test_explorer_fail_closed.py` | Explorer-specific fail-closed behavior: unconfigured/missing/directory/zero-byte/garbage/foreign inventory DBs (zero-write refusals asserted byte-identical, SHA-256), volume-registry DB refused as inventory (dedicated-DB rule), the ingest gate (default-off with inventory-untouched assertions, env flag variants, gate-before-body/store ordering), health check includes `file_inventory` when configured, and the honest verdict shapes (`identity_mismatch` never names a drive; the model-side `fs_uuid_mismatch_vs_expected` refusal) |
 | `test_notifications_fail_closed.py` | Notification-specific fail-closed behavior: unconfigured/missing/directory/zero-byte/garbage/foreign DBs (zero-write refusals asserted byte-identical), the default-off gate with body-state assertions, env flag parsing variants, actor validation (400) and store-side authorization (403 + refusal audit), unknown id → 404 `unknown_notification`, illegal state → 409, raw-params-never-leak (download-path fixture) across every surface, corrupt-row surfacing (500 envelope, no stack trace) |
-| `test_auth_wiring.py` | SPR2-A0-07 session gate: no-store legacy surface unchanged + loud health posture; exact allowlist (case-sensitive, unnormalized); every protected route 401 without/with bad bearer (full deny-reason matrix, expired/revoked, no echo); unmatched paths and wrong methods denied before routing; 200 with a valid session; R2 gates orthogonal; login → bearer works; logout revokes and the next request denies; login deny mapping (401/429 + Retry-After/503); verifier-not-configured 503 while existing sessions authenticate; unopenable/foreign store → 503 without initializing it; audit-sink persistence and sink failure never opening a route; env activation + TTL parsing; injected and empty allowlist policies |
+| `test_auth_wiring.py` | SPR2-A0-07 session gate: no-store legacy surface unchanged + loud health posture; exact allowlist (case-sensitive, unnormalized); every protected route 401 without/with bad bearer (full deny-reason matrix, expired/revoked, no echo); unmatched paths and wrong methods denied before routing; 200 with a valid session; R2 gates orthogonal; login → bearer works; logout revokes and the next request denies; login deny mapping (401/429 + Retry-After/503); verifier-not-configured 503 while existing sessions authenticate; unopenable/foreign store → 503 without initializing it; audit-sink persistence and sink failure never opening a route; env activation + TTL parsing; injected and empty allowlist policies; bearer/id separation (token never in the session DB, audit records or logs; a stored hash is not a bearer); duplicate `Authorization` headers denied in any order; mirrored constants pinned against the live identity modules |
 | `test_fail_closed.py` | Unconfigured env, missing file, directory path, zero-byte file (asserted byte-identical afterwards), garbage file, foreign-table DB, volume DB refused as dependency DB (dedicated-DB rule), unknown volume keys, envelope shape everywhere, 500 handler leaks no stack trace |
 
 Fixture DBs only (`tmp/spr2-a0-01-tests/`, gitignored); no real devices, no
@@ -375,7 +380,7 @@ and the §7.7 explorer companions `GET /explorer/volume/{volume_key}/files`,
 | Q9 | Media status envelope (compose vs runtime, `not_deployed` vs `unknown`) | **deferred** | Media group untouched by this task (authoring only; runtime is Pi-gated). |
 | Q10 | Download-queue contract | **deferred** | No qBittorrent executor exists (media/README §6 D). |
 | Q11 | Byte-count JSON encoding | **answered: JSON numbers** | C3 adopted: all byte counts are non-negative integers; the registries store SQLite INTEGERs (max 2^63) and every current fixture value is far below 2^53. Volumes beyond 9 PiB are outside the platform's target hardware; a string re-encoding would be a breaking contract change and is not introduced speculatively. |
-| Q12 | Explorer search dimensions + privacy | **answered (SPR2-A0-06, partially)** | The §7.6/§7.7 file-to-drive lookup is INTEGRATED: `search` (registry-backed expectation, honest verdicts), list-by-volume, reconciliation summary, R2-gated ingest. Served per-file: path, size, mtime, content hash (when present), §7.7 category (`media`/`backup`/`system`), owner, `last_verified`, volume identity + registry display fields. The §6 privacy requirement (private backup filenames only for authorized viewers; §6 CROSS_USER_GRANT_RULE: no blanket-admin consent to browse personal files) is NOT yet enforceable here: no authentication exists (Q1), so the API cannot distinguish viewers. Interim fail-closed posture (same philosophy as ADR-0005): the endpoints expose only registry/inventory metadata (no filesystem reads, no content); deployment is loopback/Unix-socket only (ADR-0004); the search surface is a READ surface — no mutation is possible through it. Full viewer-authorization filtering (e.g. redacting `backup`-category paths for unauthorized roles per the §6 capability `view_physical_drive_inventory`) requires the Phase 5 gateway task and is recorded as an OPEN dependency of the ExplorerView wiring, NOT silently dropped. Search dimensions limited to path-locate + volume listing + category (the §7.7 full-text/owner/path-prefix filters are model-side `list_by_volume` + client-side filtering; deeper SQL-side search is a later task). |
+| Q12 | Explorer search dimensions + privacy | **answered (SPR2-A0-06, partially)** | The §7.6/§7.7 file-to-drive lookup is INTEGRATED: `search` (registry-backed expectation, honest verdicts), list-by-volume, reconciliation summary, R2-gated ingest. Served per-file: path, size, mtime, content hash (when present), §7.7 category (`media`/`backup`/`system`), owner, `last_verified`, volume identity + registry display fields. The §6 privacy requirement (private backup filenames only for authorized viewers; §6 CROSS_USER_GRANT_RULE: no blanket-admin consent to browse personal files) is NOT yet enforceable here: since SPR2-A0-07 the API can authenticate a caller, but it makes no capability decisions yet (Q1 capability half), so it cannot distinguish viewers by role. Interim fail-closed posture (same philosophy as ADR-0005): the endpoints expose only registry/inventory metadata (no filesystem reads, no content); deployment is loopback/Unix-socket only (ADR-0004); the search surface is a READ surface — no mutation is possible through it. Full viewer-authorization filtering (e.g. redacting `backup`-category paths for unauthorized roles per the §6 capability `view_physical_drive_inventory`) requires the Phase 5 gateway task and is recorded as an OPEN dependency of the ExplorerView wiring, NOT silently dropped. Search dimensions limited to path-locate + volume listing + category (the §7.7 full-text/owner/path-prefix filters are model-side `list_by_volume` + client-side filtering; deeper SQL-side search is a later task). |
 | Q13 | Per-surface capability checks (no subsumption) | **answered (data served)** | `/identity/capabilities` serves the full cell-by-cell §6 transcription (including which roles hold each capability and the two grant-gated cells), so the UI can gate each surface against exact capability ids. The open identity Q1/Q2 role-scope questions remain architecture decisions (see Q1). |
 
 ### Convention status (CONTRACT.md §0)

@@ -213,7 +213,8 @@ API_ERROR_CODES: tuple = (
 )
 
 #: identity.gateway ``authenticate`` deny reasons (identity/README.md §9.3;
-#: ADR-0006 §2) — mirrored vocabulary, crosschecked against the live module.
+#: ADR-0006 §2) — mirrored vocabulary, pinned against the live module by
+#: ``test_auth_wiring.CrosscheckTests``.
 #: The gate serves these in ``details.reason`` of the 401/503 envelope.
 AUTH_DENY_REASONS: tuple = (
     "missing_authorization",
@@ -226,7 +227,8 @@ AUTH_DENY_REASONS: tuple = (
 )
 
 #: identity.gateway ``LoginService`` deny reasons (identity/README.md §9.4;
-#: ADR-0006 §4) — mirrored vocabulary, crosschecked against the live module.
+#: ADR-0006 §4) — mirrored vocabulary, pinned against the live module by
+#: ``test_auth_wiring.CrosscheckTests``.
 #: The login route serves ``rate_limited`` as a 429 envelope code and the
 #: rest as ``details.reason`` of a 401/503 envelope.
 LOGIN_DENY_REASONS: tuple = (
@@ -253,8 +255,8 @@ AUTH_POSTURE_LEGACY_NOTE = (
 #: Bearer session.
 AUTH_POSTURE_ENABLED_NOTE = (
     "AUTH ENABLED: session gate active (identity/README.md §9, ADR-0006). "
-    "Public allowlist is exactly GET /openapi.json, GET /api/v1/health and "
-    "POST /api/v1/auth/login; every other route requires a valid Bearer "
+    "Public allowlist (path-based) is exactly /openapi.json, /api/v1/health "
+    "and /api/v1/auth/login; every other path requires a valid Bearer "
     "session (401 unauthorized + reason; 503 store_error on store faults)."
 )
 
@@ -674,8 +676,8 @@ NOTIFICATION_RULE_SOURCES: tuple = ("backup", "host", "media", "monitoring", "st
 class NotificationModel(_ApiModel):
     """One stored notification, served WITHOUT raw parameters (R7-1).
 
-    The audience rule (ADR-0005): without authentication every caller is
-    unauthenticated, so ``message`` is ALWAYS the ``Audience.GENERAL``
+    The audience rule (ADR-0005): no capability-based audience exists
+    yet (the session gate authenticates only), so ``message`` is ALWAYS the ``Audience.GENERAL``
     rendering — sensitive parameters render as ``[redacted]``. The store
     record's raw ``template`` and ``params`` are deliberately NOT served:
     raw sensitive parameter values must never leave the store through this
@@ -956,11 +958,12 @@ class LoginRequest(_ApiModel):
 
     ``subject``/``credential``/``device_label`` are ANY-typed deliberately:
     the ROUTE owns the shape policy so that every attempt that could reach
-    the verifier is shaped data — non-string subject/credential (or
-    out-of-bound strings, malformed label) is refused with a uniform 400
-    BEFORE verifier contact (no credential information, no rate-limit
-    effect), while string-shaped-but-blank/wrong values flow through
-    ``LoginService`` as COUNTED ``invalid_credentials`` (invariant 8: the
+    the verifier is bounded — an over-long subject or a malformed/
+    over-long device label is refused with a uniform 400 BEFORE verifier
+    contact (no credential information, no rate-limit effect), while
+    non-string, missing, blank or wrong subject/credential values flow
+    through ``LoginService`` as COUNTED ``invalid_credentials`` (the core
+    refuses non-string shapes itself; invariant 8: the
     credential stage is never served unthrottled). The pre-check closes the
     password-correctness oracle a post-verifier store refusal would open
     (an UNCOUNTED ``session_create_failed`` would leak "verifier said
