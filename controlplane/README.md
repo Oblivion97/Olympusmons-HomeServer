@@ -324,7 +324,7 @@ $env:PYTHONPATH = "<abs-path-to-dependencies>"
 python -m unittest discover -s tests/controlplane -v
 ```
 
-236 tests, eight modules:
+238 tests, eight modules:
 
 | Module | What it pins |
 |---|---|

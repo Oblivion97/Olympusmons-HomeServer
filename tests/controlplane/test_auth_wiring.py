@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from identity.gateway import GatewayPolicy, RateLimitPolicy
@@ -43,6 +44,7 @@ from _fixtures import (
     FIXTURE_WRONG_CREDENTIAL,
     bearer,
     build_world,
+    cleanup_db_files,
     clear_env,
     fixture_verifier,
     login_token,
@@ -615,6 +617,52 @@ class StoreErrorFailClosedTests(unittest.TestCase):
                             json={"subject": "x", "credential": "y"})
         self.assertEqual(login.status_code, 503)
         self.assertEqual(login.json()["error"]["code"], "store_error")
+
+    def test_missing_configured_store_denies_and_is_not_created(self):
+        # Review SPR2-A8-17 F-8: a configured path with NO file is a 503
+        # store_error (never the legacy surface) and the API never creates it.
+        path = os.path.join(self.tmp, "a007-missing-session.sqlite3")
+        if os.path.exists(path):
+            os.remove(path)
+        app = create_app(volume_db=None, dependency_db=None,
+                         session_db=path,
+                         credential_verifier=fixture_verifier)
+        client = TestClient(app)
+        response = client.get("/api/v1/volumes")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["error"]["code"], "store_error")
+        login = client.post("/api/v1/auth/login",
+                            json={"subject": "x", "credential": "y"})
+        self.assertEqual(login.status_code, 503)
+        self.assertFalse(os.path.exists(path),
+                         "the API must never create the session DB")
+
+    def test_unexpected_gate_faults_deny_503(self):
+        # Review SPR2-A8-17 F-8: any exception inside the gate denies the
+        # protected route (never catch-and-allow, never a stack trace).
+        from identity.gateway import GatewayError
+
+        for exc in (GatewayError("contract"), RuntimeError("boom")):
+            class RaisingPolicy(GatewayPolicy):
+                def route_class(self, path, _exc=exc):
+                    raise _exc
+
+            with self.subTest(exc=type(exc).__name__):
+                db = os.path.join(
+                    self.tmp, f"a007-gate-fault-{type(exc).__name__}.sqlite3")
+                self.addCleanup(cleanup_db_files, Path(db))
+                store = SessionStore(db)
+                app = create_app(volume_db=None, dependency_db=None,
+                                 session_store=store,
+                                 gateway_policy=RaisingPolicy(GATE_PUBLIC_ROUTES),
+                                 credential_verifier=fixture_verifier)
+                client = TestClient(app, raise_server_exceptions=False)
+                for path in ("/api/v1/volumes", "/api/v1/health"):
+                    response = client.get(path)
+                    self.assertEqual(response.status_code, 503, path)
+                    self.assertEqual(response.json()["error"]["code"],
+                                     "store_error")
+                    self.assertNotIn("Traceback", response.text)
 
     def test_foreign_schema_store_denies_and_refuses_to_initialize(self):
         # A volume-registry DB handed to the session store: the store's own
