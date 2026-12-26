@@ -1,7 +1,9 @@
 # Olympus Mons — Admin UI (`admin-ui/`)
 
 Owner: **A6 Admin UX / Product Engineer** · Tasks: **SPR1-A6-01** (scaffold) →
-**SPR2-A6-02** (reconciled contract + real transport wiring) · Milestone: M3
+**SPR2-A6-02** (reconciled contract + real transport wiring) →
+**SPR2-A6-05/-r1/r2** (Storage Explorer, reconciled to the merged API) →
+**SPR2-A6-06** (A8-13 Low fixes) · Milestone: M3
 admin foundation / M3-M5 UI wiring · Architecture:
 `docs/OLYMPUS_MONs_ARCHITECTURE.md` §6, §7.3–7.9, §12, §13 · ADR-0001 §4 ·
 API: ADR-0003.
@@ -35,10 +37,10 @@ API: ADR-0003.
 | `api/adapters/validate.ts` | Validating transport layer — one response guard per route, applied to BOTH transports |
 | `api/CONTRACT.md` | The reconciled admin-API contract (endpoint inventory, types, error model, deferrals, Q1–Q13 verdicts) |
 | `src/App.svelte` | Shell: skip link, nav, main landmark, mode-aware data-source banner |
-| `src/views/*.svelte` | Seven read-only views (§4 below) |
+| `src/views/*.svelte` | Eight read-only views (§4/§4a/§4b/§4c below) |
 | `src/lib/components/` | `StateChip`, `CapacityBar`, `DisabledAction`, `Notice`, `ProblemNotice` (shared degraded banner) |
 | `src/lib/format.ts` | Byte/ratio/timestamp formatting (IEC units, UTC timestamps) |
-| `tests/` | 137 vitest tests: contract round-trips + drift pins (RECONCILED shapes incl. §11 explorer verdicts, probed against the merged API), transport tests (fetch-mock: envelopes, 503s, drift), view render smoke (mock + http-mode fixtures) |
+| `tests/` | 149 vitest tests: contract round-trips + drift pins (RECONCILED shapes incl. §11 explorer verdicts + the audit envelope integrity pins, all probed against the merged API), transport tests (fetch-mock: envelopes, 503s, drift), view render smoke (mock + http-mode fixtures) |
 
 ## 2. Framework decision (ADR-0001 §4 leaves this to A6)
 
@@ -48,9 +50,9 @@ Rationale:
 
 1. **Smallest shipped runtime.** Svelte compiles components to direct DOM operations at
    build time — no virtual-DOM diffing runtime ships to the browser. The JS bundle is
-   **180.90 kB raw / 54.08 kB gzip**; the full build (JS+CSS+HTML) totals **≈195.9 kB raw /
-   ≈57.3 kB gzip** (JS 180.90 + CSS 14.55 + HTML 0.48 — re-measured after the SPR2-A6-05
-   reconciliation r1/r2; the pre-reconciliation SPR2-A6-05 build was 171.73 kB JS). The
+   **188.90 kB raw / 56.18 kB gzip**; the full build (JS+CSS+HTML) totals **≈205.7 kB raw /
+   ≈59.5 kB gzip** (JS 188.90 + CSS 16.30 + HTML 0.48 — re-measured after the SPR2-A6-07
+   AuditView wiring; the post-reconciliation SPR2-A6-05/06 build was 180.90 kB JS). The
    growth vs the SPR1 scaffold
    (124.6 kB JS) is the reconciled dependency/audit/identity/notification surfaces + the
    transport layers — which suits a statically hosted Pi UI. For a form-heavy, table-heavy
@@ -114,29 +116,32 @@ Invocation form: `<node.exe> <pnpm.mjs> <args>` (pnpm runs as a script of the bu
 > directory when running `pnpm run …` so the whole toolchain stays on v24.21.0.
 
 **Commands (from `admin-ui/`), all exit 0 under the bundled runtime — final
-re-run 2026-12-22 AFTER the SPR2-A6-05 r1/r2 reconciliation (the
-pre-reconciliation SPR2-A6-05 tip measured 134 tests / 171.73 kB JS):**
+re-run 2026-12-23 AFTER the SPR2-A6-07 AuditView wiring (earlier:
+SPR2-A6-05 tip 134 tests / 171.73 kB JS; r2 + A6-06 137 / 180.90 kB):**
 
 ```
-> node.exe pnpm.mjs install          → Done in 2.3s using pnpm v11.28.5 … EXIT 0
-> node.exe pnpm.mjs run build        → rolldown-vite v7.3.1 … ✓ 147 modules transformed.
-                                        dist/index.html 0.48 kB │ dist/assets/index-*.css 14.55 kB │
-                                        dist/assets/index-*.js 180.90 kB │ gzip: 54.08 kB
-                                        ✓ built in 305ms … EXIT 0
-> node.exe pnpm.mjs run test         → ✓ tests/api/client.test.ts (18 tests)
-                                        ✓ tests/api/contract-roundtrip.test.ts (59 tests)
-                                        ✓ tests/api/transport.test.ts (28 tests)
-                                        ✓ tests/views/views-smoke.test.ts (32 tests)
-                                        Test Files 4 passed (4) · Tests 137 passed (137) … EXIT 0
+> node.exe pnpm.mjs install          → Already up to date; Done in 348ms using pnpm v11.28.5 … EXIT 0
+> node.exe pnpm.mjs run build        → rolldown-vite v7.3.1 … ✓ 149 modules transformed.
+                                        dist/index.html 0.48 kB │ dist/assets/index-*.css 16.30 kB │
+                                        dist/assets/index-*.js 188.90 kB │ gzip: 56.18 kB
+                                        ✓ built in 298ms … EXIT 0
+> node.exe pnpm.mjs run test         → ✓ tests/api/client.test.ts (19 tests)
+                                        ✓ tests/api/contract-roundtrip.test.ts (62 tests)
+                                        ✓ tests/api/transport.test.ts (31 tests)
+                                        ✓ tests/views/views-smoke.test.ts (37 tests)
+                                        Test Files 4 passed (4) · Tests 149 passed (149) … EXIT 0
 > node.exe pnpm.mjs run check        → svelte-check found 0 errors and 0 warnings … EXIT 0
 ```
 
 Full verbatim transcripts are recorded in
-`docs/evidence/20261222-SPR2-A6-05-r2-node-pnpm.log` (the final r1/r2 run —
-source of the block above) and `docs/evidence/20261222-SPR2-A6-05-node-pnpm.log`
-(pre-reconciliation run). The served shapes the reconciled pins mirror are
-captured verbatim in `docs/evidence/20261222-SPR2-A6-05-r2-api-probe.log`
-(live TestClient probe of `explorer_search`; A8-11 §5.2 truth). Including the
+`docs/evidence/20261223-SPR2-A6-07-node-pnpm.log` (the final run — source of
+the block above) and `docs/evidence/20261223-SPR2-A6-07-api-probe.log` (the
+live TestClient probe of `GET /api/v1/audit` whose served envelope the pins
+mirror); prior-task logs:
+`docs/evidence/20261222-SPR2-A6-05-r2-node-pnpm.log` (+ r2 probe log,
+explorer_search) and the pre-reconciliation `…SPR2-A6-05-node-pnpm.log`,
+plus the A6-06 verification line `…20261223-SPR2-A6-06-node-pnpm.log`.
+Including the
 `vite-plugin-svelte` experimental-support warning noted in §2. Note:
 `svelte-check` prints a non-fatal "failed to load config" line — its own
 config loader hits the same sandbox boundary described in §2 — then falls
@@ -273,12 +278,41 @@ field-by-field (`controlplane/models.py`), verified by a live probe of
 - **Scan-ingest:** `POST /explorer/scan-ingest` is R2-gated scan ingestion —
   not a UI concern, never called.
 
+## 4c. Audit history wiring (SPR2-A6-07, integrated route 6 — ARCHITECTURE §13 #10)
+
+The Audit view consumes `GET /api/v1/audit` in BOTH modes. The pins mirror
+the shapes **live-probed** on main (TestClient over `controlplane/app.py`
+route 6 — see the SPR2-A6-07 evidence log):
+
+- **Merged two-source feed:** events from the volume registry AND the
+  dependency registry, newest-first, discriminated by `source` — the
+  notification store is NOT part of this surface (probed; the view states
+  that, and a third source value fails closed in the guard).
+- **Filters travel as query params:** `volume_key` (unknown key → 404
+  `unknown_volume` → typed degraded banner, never a guessed feed),
+  `category` (FREE-FORM TEXT — the filter is a text input with suggestions,
+  not a closed select; an unknown category is the honest empty feed, and a
+  raw `category=''` is a match-nothing equality filter the typed client
+  never sends), `limit` (25/50-default/100/500 select; violations → 400
+  `bad_request`, validated BEFORE the handler — probed).
+- **Truncated/limit honesty:** the summary line always shows
+  `count`/`limit`; when the API sets `truncated`, a dedicated note explains
+  more events exist beyond the cap (never a silent cut). Envelope
+  integrity (count == events length, count ≤ limit, newest-first order) is
+  guard-pinned — drift fails closed.
+- **Source discriminator rendering:** `volume_registry` rows show
+  `volume_id N`, `dependency_registry` rows show `volume_key fs:…` (the
+  split the models encode); a null reference renders as the honest
+  registry-level event label. `details` renders the PARSED JSON object
+  verbatim (Q7 adopted) inside a disclosure, never re-derived.
+
 ## 5. Views (read-only; ARCHITECTURE §13 command center mapping)
 
 | View | §13 section | What it renders | Reconciled honesty notes |
 |---|---|---|---|
 | Volumes & drives | §13 #3 | All five registry states (one fixture each), state-machine legend with the nine legal transitions, allocation summary (media/backup/reserve/unallocated — or "unknown" when capacity is unknown), **per-volume §7.9 dependency list (LOW-1 wiring)**, merged audit trail (both registries, source column, free-form categories, truncation flag) | `thresholds`/`guard` are null everywhere (Q4) → rendered as explicit "unknown" states, never fabricated; /dev hints labelled "runtime hint, not identity" |
 | Storage Explorer | §13 #4 | **§7.6 file→drive locate by path with first-class identity verdicts**: `ok` names the verified drive (friendly name + volume key + scan-time fs-UUID evidence); `identity_mismatch` (swapped disk or CONTESTED path) names NO drive as the answer but lists every claimant (a contested result carries no record; a single claimant's row shows as EVIDENCE); `identity_unknown` is a refused, fail-closed result; `not_found` is the honest non-answer; plus the §7.7 per-volume inventory browse and the LATEST-single-report reconciliation/orphan view (drift stays visible — a scan never deletes) | **RECONCILED (SPR2-A6-05-r1/r2)** with the merged SPR2-A0-06 API — nested `result` envelope, 4-member kind vocabulary served verbatim, probed reason strings, guard pins against guessed drives (A8-11 §5.2 resolved; live-probe verified, see §4b + evidence log). `POST /explorer/scan-ingest` is R2-gated, never called. "A path alone never proves location" note retained |
+| Audit history | §13 #10 | **Integrated merged audit feed (`GET /api/v1/audit`, route 6)**: two-source events (volume_registry + dependency_registry) newest-first, `volume_key`/`category` filters, `limit` select (API default 50, max 500), `count`/`limit`/`truncated` honesty, source-discriminator volume references, parsed-JSON `details` verbatim (Q7) | INTEGRATED + live-probed (SPR2-A6-07, §4c): unknown volume_key → 404 `unknown_volume` typed banner; limit violations → 400 `bad_request` BEFORE the handler (probed ordering); unknown/empty category → honest empty feed; a third source value fails closed in the guard (the notification store lives on route 10's feed, not here) |
 | Admission status | §13 #8 | Active policy (§9.4 conservative caps + benchmark-evidence gate), decisions with outcome chips, machine-readable reasons, §9.2-ordered actions, alternative offer, retry advisability, evidence-quality banner (mock fixtures) | Decision/policy stores DEFERRED server-side; the §9.4 defaults + benchmark gate are the honest active state; the evaluate POST is never called by the read-only client |
 | Alerts | §13 #9 | **Live notifications feed (SPR2-A6-04)**: severity/source/state filter selects, page size + offset paging with the exact `total`, GENERAL-audience messages rendered verbatim (`[redacted]` as served), dedup counts, ack stamps, `aria-live` region | INTEGRATED (Q8 answered, SPR2-A0-05): consumes `GET /api/v1/notifications` in both modes; ack/resolve remain visible-disabled stubs with the ADR-0005 note ("mutations stay disabled until authentication exists"); honest empty + degraded states |
 | Backup status | §13 #7 | Per-user quota bar, freshness state, folder versioning summaries ("keep forever" fail-closed defaults), bidirectional-deletion default off, retention policy with approval attribution (mock fixtures) | `/backup/users` DEFERRED (needs Syncthing telemetry + policy store); pruning is R3 — never offered, not even as a stub |
@@ -332,10 +366,10 @@ dependency table follows the same `<caption>`/`<th scope>` pattern.
 
 | Suite | Coverage |
 |---|---|
-| `tests/api/contract-roundtrip.test.ts` (59) | Fixture → guard → serialize → guard round-trips; enum/vocabulary inventories pinned to the published sources (5 states, 9 transitions, threshold behavior matrix incl. always-true `allow_existing_streams`, 3 outcomes, §9.2 order, 8 workload classes in §9.3 order, 30 reason codes, 11+11 capability ids + 38 cells, 6 dependency categories, 3 dependency statuses, **3 notification severities / 3 lifecycle states / 5 rule-matrix sources**); reconciled envelope pins (`count`, `AuditResponse` fields, dependency field names, identity `role_id`/`grant_rule`, **notification `count`/`total`/`limit`/`offset`**); **all five LOW-2 guard-gap rejections** (role id, service name, shallow backup folders, plan reason codes, direct-play-vs-bitrate invariant); honest-nulls pins (detail without inline audit, allocation null on unknown capacity); **ADR-0005 redaction pins** (`[redacted]` in the GENERAL renderings, never raw params); **RECONCILED §11 locate pins (probed shapes: ok `identity_verified` + verified claim; single-claimant mismatch/unknown carrying the claim as evidence; contested `path_claimed_by_multiple_volumes` with NO record; `no_inventory_row_for_path`)**, plus drift rejections (guessed drive, contested-with-record, record not echoing the path, mismatch without claimants, ok without record, ok with contradicting volume info/contenders); mock adapter routing (state filter, merged audit merge/sort/truncate, unknown volume, bad audit limit → `bad_request` exactly like the live API — LOW-A, **notifications filters/paging/validation incl. `validation_error` and `bad_request` envelopes**) |
-| `tests/api/client.test.ts` (18) | Typed client over the mock adapter on the reconciled routes; state-filter validation; merged audit provenance; **notification paging/filters with the API constraints**; **explorer locate by path incl. all four §11 verdicts (probed reasons) + per-volume files + single latest reconciliation report**; identity roles+capabilities; validating-wrapper pass-through; HTTP adapter with **injected fetch only — no real network**: URL joining, error-body → typed problem, transport failure → `unavailable`; `ApiProblem` shape |
-| `tests/api/transport.test.ts` (28) | The real transport path with fetch-mock serving the RECONCILED shapes incl. error envelopes: end-to-end GET surfaces; **explorer success (all four verdicts + path-in-URL assertion + ok evidence-pin) + `validation_error`/`unknown_volume`/`unavailable` envelopes + drift fail-closed (a guessed drive on a refusal, a refusal without its expectation echo, a contested record-privileging, missing claimants, an ok without record, a verdict outside the §11 vocabulary, a file record without identity evidence) + per-volume/LATEST-single-report reconciliation envelopes + drift_total honesty**; **notifications success + filters-in-URL assertion + `validation_error`/`bad_request`/`unavailable`/`schema_error` envelopes + ADR-0005 vocabulary pin**; GET-only + Accept + query assertions; 404 `unknown_volume` + deferred `not_found`, 405 → `bad_request`, non-JSON body fallback; contract drift → `contract_violation` (state value, missing `count`, missing `source`, unknown `role_id`, draft dependency shape, notification drift, unpinned endpoint); config selection (`resolveApiMode` mock default incl. typo safety; http without base URL → fail-closed `unavailable`; same-origin empty base) |
-| `tests/views/views-smoke.test.ts` (32) | Every view mounted with the mock client: nav switching (`aria-current`), all five states + state-machine legend, **honest unknown rendering** (thresholds/guard/allocation nulls), **dependency table (LOW-1)**, merged audit with sources + free-form categories, disabled mutations with reasons, admission/backup/media fixtures, reconciled Roles view (grant rule + 38 cells + deferred-grant note), **plan-timestamp contract note instead of "generated never" (LOW-C)**; **AlertsView wired to `/notifications` in both modes** (12-record feed, verbatim `[redacted]` messages, ADR-0005 stubs ×13 with gating note, filter + paging interactions with honest totals, honest empty state, degraded banner without `mutations_disabled`); **ExplorerView RECONCILED to the merged SPR2-A0-06 API** (verified locate with identity evidence; identity_mismatch first-class — no ok-card, expectation labeled "shown for context", claim-evidence row, contested CONTESTED marker + remove_volume copy; identity_unknown refused via the /srv/pending expectation with the unknown_volume contrast; single latest reconciliation card with drift/orphans; degraded banner; **http-mode render smoke proving the reconciled envelopes travel the validating HTTP transport**); **degraded-state banners** (503 `unavailable`, `schema_error`) with no fabricated content; **http-mode render smoke** (fetch-mocked integrated API): live banner, volumes + dependencies + audit + notifications through the http path, deferred surfaces as degraded banners |
+| `tests/api/contract-roundtrip.test.ts` (62) | Fixture → guard → serialize → guard round-trips; enum/vocabulary inventories pinned to the published sources (5 states, 9 transitions, threshold behavior matrix incl. always-true `allow_existing_streams`, 3 outcomes, §9.2 order, 8 workload classes in §9.3 order, 30 reason codes, 11+11 capability ids + 38 cells, 6 dependency categories, 3 dependency statuses, **3 notification severities / 3 lifecycle states / 5 rule-matrix sources**); reconciled envelope pins (`count`, `AuditResponse` fields, dependency field names, identity `role_id`/`grant_rule`, **notification `count`/`total`/`limit`/`offset`**); **all five LOW-2 guard-gap rejections** (role id, service name, shallow backup folders, plan reason codes, direct-play-vs-bitrate invariant); honest-nulls pins (detail without inline audit, allocation null on unknown capacity); **ADR-0005 redaction pins** (`[redacted]` in the GENERAL renderings, never raw params); **RECONCILED §11 locate pins (probed shapes: ok `identity_verified` + verified claim; single-claimant mismatch/unknown carrying the claim as evidence; contested `path_claimed_by_multiple_volumes` with NO record; `no_inventory_row_for_path`)**, plus drift rejections (guessed drive, contested-with-record, record not echoing the path, mismatch without claimants, ok without record, ok with contradicting volume info/contenders); **audit envelope pins (SPR2-A6-07: count==events.length, count≤limit, newest-first order, two-source discriminator (third source fails), truncated boolean; live per-field 400 limit details incl. validation-before-handler ordering; `category=''` equality match-nothing; merged mock feed provenance)**; mock adapter routing (state filter, merged audit merge/sort/truncate, unknown volume, bad audit limit → `bad_request` exactly like the live API — LOW-A, **notifications filters/paging/validation incl. `validation_error` and `bad_request` envelopes**) |
+| `tests/api/client.test.ts` (19) | Typed client over the mock adapter on the reconciled routes; state-filter validation; merged audit provenance; **audit feed with the real API filters (`listAudit`: default limit 50 echo, category/volume_key filters, limit+truncated pair, empty filters omitted on the wire, unknown volume → `unknown_volume`)**; **notification paging/filters with the API constraints**; **explorer locate by path incl. all four §11 verdicts (probed reasons) + per-volume files + single latest reconciliation report**; identity roles+capabilities; validating-wrapper pass-through; HTTP adapter with **injected fetch only — no real network**: URL joining, error-body → typed problem, transport failure → `unavailable`; `ApiProblem` shape |
+| `tests/api/transport.test.ts` (31) | The real transport path with fetch-mock serving the RECONCILED shapes incl. error envelopes: end-to-end GET surfaces; **audit feed (SPR2-A6-07: filters-in-URL assertion + empty-omission, envelope drift fail-closed — count mismatch, count>limit, oldest-first order, third source, raw-string details — and `bad_request`/`unknown_volume` mappings)**; **explorer success (all four verdicts + path-in-URL assertion + ok evidence-pin) + `validation_error`/`unknown_volume`/`unavailable` envelopes + drift fail-closed (a guessed drive on a refusal, a refusal without its expectation echo, a contested record-privileging, missing claimants, an ok without record, a verdict outside the §11 vocabulary, a file record without identity evidence) + per-volume/LATEST-single-report reconciliation envelopes + drift_total honesty**; **notifications success + filters-in-URL assertion + `validation_error`/`bad_request`/`unavailable`/`schema_error` envelopes + ADR-0005 vocabulary pin**; GET-only + Accept + query assertions; 404 `unknown_volume` + deferred `not_found`, 405 → `bad_request`, non-JSON body fallback; contract drift → `contract_violation` (state value, missing `count`, missing `source`, unknown `role_id`, draft dependency shape, notification drift, unpinned endpoint); config selection (`resolveApiMode` mock default incl. typo safety; http without base URL → fail-closed `unavailable`; same-origin empty base) |
+| `tests/views/views-smoke.test.ts` (37) | Every view mounted with the mock client: nav switching (`aria-current`, **8 sections incl. Audit history**), all five states + state-machine legend, **honest unknown rendering** (thresholds/guard/allocation nulls), **dependency table (LOW-1)**, merged audit with sources + free-form categories, disabled mutations with reasons, admission/backup/media fixtures, reconciled Roles view (grant rule + 38 cells + deferred-grant note), **plan-timestamp contract note instead of "generated never" (LOW-C)**; **AlertsView wired to `/notifications` in both modes** (12-record feed, verbatim `[redacted]` messages, ADR-0005 stubs ×13 with gating note, filter + paging interactions with honest totals, honest empty state, degraded banner without `mutations_disabled`); **ExplorerView RECONCILED to the merged SPR2-A0-06 API** (verified locate with identity evidence; identity_mismatch first-class — no ok-card, expectation labeled "shown for context", claim-evidence row, contested CONTESTED marker + remove_volume copy; identity_unknown refused via the /srv/pending expectation with the unknown_volume contrast; single latest reconciliation card with drift/orphans; degraded banner; **http-mode render smoke proving the reconciled envelopes travel the validating HTTP transport**); **AuditView wired to `/audit` (SPR2-A6-07)** — two-source chips + no third source rendered, source-split volume references (`volume_id N` vs `volume_key fs:…`), parsed-JSON details verbatim, count/limit summary, **truncated note on a capped feed**, honest empty feed for an unknown category, typed `unknown_volume` degraded banner, http-mode render; **degraded-state banners** (503 `unavailable`, `schema_error`) with no fabricated content; **http-mode render smoke** (fetch-mocked integrated API): live banner, volumes + dependencies + audit + notifications through the http path, deferred surfaces as degraded banners |
 
 `pnpm run check` (svelte-check, strict) additionally type-checks all `.ts` and `.svelte`
 sources: 0 errors, 0 warnings.

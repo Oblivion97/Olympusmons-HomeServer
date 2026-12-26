@@ -44,11 +44,22 @@ machine-readable schema):
 | 3 | `GET /api/v1/volumes/{volume_key}` | yes | yes | `VolumeDetailResponse` — `allocation` null on unknown capacity; `thresholds`/`guard` **always null** (Q4) |
 | 4 | `GET /api/v1/volumes/{volume_key}/dependencies` | yes (**new route the draft did not anticipate**) | yes (Volumes view — LOW-1 wiring) | `DependencyListResponse` |
 | 5 | `GET /api/v1/volumes/{volume_key}/eject-preview` | yes (read-only §7.8 preview; `probes_run` always false) | not yet (rendering is part of the later eject-workflow task) | `EjectPreviewResponse` (server-side model) |
-| 6 | `GET /api/v1/audit[?volume_key=&category=&limit=]` | yes | yes (Volumes view audit trails) | `AuditResponse` — BOTH registries merged newest-first, `count`/`limit`/`truncated` |
+| 6 | `GET /api/v1/audit[?volume_key=&category=&limit=]` | yes | yes — **AuditView (§13.10, SPR2-A6-07)** + VolumesView per-volume trails | `AuditResponse` — BOTH registries merged newest-first, `count`/`limit`/`truncated`; unknown `volume_key` → 404 `unknown_volume`; `limit` outside 1–500 → 400 `bad_request` (validated BEFORE the handler — live-probed) |
 | 7 | `POST /api/v1/admission/evaluate` | yes (pure computation, no state) | **never** — the read-only client issues GET only | `AdmissionEvaluateResponse` (server-side model; mirrored as `AdmissionEvaluateResponseView`) |
 | 8 | `GET /api/v1/identity/roles` | yes | yes | `IdentityRolesResponse` |
 | 9 | `GET /api/v1/identity/capabilities` | yes (cell-by-cell §6 transcription added) | yes (Roles view) | `IdentityCapabilitiesResponse` |
+| 13 | `GET /api/v1/explorer/search?path=` | yes (**INTEGRATED, SPR2-A0-06; UI reconciled SPR2-A6-05-r1/r2**) | yes (ExplorerView — §7.6 file→drive locate, the four §11 verdicts served verbatim; a path with no registered mount answers `404 unknown_volume`) | `ExplorerSearchResponseView` (nested `result`; see §2.8) |
+| 14 | `GET /api/v1/explorer/volume/{volume_key}/files` | yes (read-only) | yes (per-volume §7.7 browse; unknown key → `volume: null` honestly, not an error) | `ExplorerFileListResponseView` |
+| 15 | `GET /api/v1/explorer/reconciliation` | yes (read-only) | yes (§7.7 LATEST single report from the `inventory_scan_applied` audit event; `report: null` = honest unknown) | `ExplorerReconciliationResponseView` |
+| 16 | `POST /api/v1/explorer/scan-ingest` | yes (R2-for-runtime, fail-closed default) | **never** — the read-only client issues GET only | `ScanIngestResponse` (server-side model; not a UI concern) |
 | — | `GET /openapi.json` | yes | not consumed by the UI | OpenAPI 3 |
+
+Numbering follows the authoritative route inventory in
+[`controlplane/README.md`](../../controlplane/README.md) §2 (routes 10–12 are
+the notifications surface + its R2-gated mutation pair — see the ANSWERED
+note below). **L-1 fix (SPR2-A8-13 §7):** the explorer routes 13–16 moved
+HERE from the deferred table — they are integrated; the gateway task must
+protect them as served routes.
 
 **DEFERRED server-side** (controlplane/README.md §4 — the UI mock still
 serves fixture envelopes for development; the live API answers the error
@@ -57,7 +68,6 @@ banner):
 
 | Draft endpoint | Status | Why |
 |---|---|---|
-| `GET /api/v1/explorer/search` | **ANSWERED (SPR2-A0-06 integrated; UI reconciled SPR2-A6-05-r1/r2)** | the explorer contract is LIVE: `?path=` search with the four §11 identity verdicts served verbatim + `/explorer/volume/{key}/files` + `/explorer/reconciliation` (LATEST SINGLE report). The UI pins mirror the served envelopes field-by-field (see §2.8); a path outside every registered mount answers `404 unknown_volume` (typed degraded banner). `POST /explorer/scan-ingest` is R2-gated — not a UI concern, never called. |
 | `GET /api/v1/admission/decisions` | **amended/deferred** | decisions are not persisted (the monitoring engine is a pure function with no store); evaluation is served by `POST /admission/evaluate`; a decision *store* would need its own task |
 | `GET /api/v1/admission/policy` | **deferred** | no policy store; the active policy is always `DEFAULT_ADMISSION_POLICY` (§9.4 conservative), documented in every evaluate response (`policy_profile` + `policy_note`) |
 | `GET /api/v1/backup/users` | **deferred** | needs Syncthing telemetry (backup/README §8 plan, Pi-gated) + a policy store |
@@ -164,6 +174,20 @@ does not fabricate scans either.
 - **`AuditResponse`** — `generated_at`, `count`, `limit` (1–500, default 50),
   `truncated`, `events` (merged newest-first from BOTH registries). Source:
   `controlplane/models.py` `AuditResponse`; controlplane/README.md §2 #6.
+- **Live-probe facts the guard now pins (SPR2-A6-07, TestClient on main):**
+  the merged feed carries EXACTLY the two registry sources — the
+  notification store is NOT part of `/audit` (its feed is route 10; a third
+  `source` value fails closed); `count` equals the events length AND never
+  exceeds the served `limit` (the API caps before counting — a count above
+  limit contradicts the cap and fails closed); the served order is
+  newest-first (`occurred_at` descending — an oldest-first feed is drift);
+  a `limit` violation (non-integer / <1 / >500) answers 400 `bad_request`
+  with the specific per-field detail (`int_parsing` /
+  `greater_than_equal` / `less_than_equal`) and is validated BEFORE the
+  handler, so a bad limit + unknown volume_key is the 400, never the 404;
+  `category=''` on the raw wire is an EQUALITY filter matching nothing
+  (honest empty feed, probed) — the typed client omits empty filters rather
+  than sending them; unknown `volume_key` → 404 `unknown_volume`.
 
 ### 2.4 Identity (roles, capabilities, grants) — RECONCILED
 
@@ -402,10 +426,27 @@ strengthened by the reconciliation): a non-ok kind carrying `volume_key`
 fails closed (**never a guessed drive**); `identity_mismatch`/
 `identity_unknown` without claimants fail closed; a contested result
 (2+ claimants) carrying a record fails closed (never privileges one
-claim); a carried record must echo the queried path; `expected_volume_key`
-is required for every kind (unresolved expectations answer 404
-`unknown_volume` before locate runs); an `ok` without its verified record,
-or whose `volume`/`contenders` contradict the answered key, fails closed.
+claim); a `not_found` carrying a record or contenders fails closed (the
+model never emits either — L-2, A8-13); a carried record must echo the
+queried `result.path`; `expected_volume_key` is required for every kind
+(unresolved expectations answer 404 `unknown_volume` before locate runs);
+an `ok` without its verified record, or whose `volume`/`contenders`
+contradict the answered key, fails closed.
+
+**`query_path` vs `result.path` (L-3, A8-13 — documentation-grade):**
+the handler serves `query_path = path.strip()` while `locate()` NORMPATHS
+the value it echoes into `result.path` (`storage/inventory.py`
+`_normalize_file_path` → `posixpath.normpath`), so for exotic inputs the
+two can legitimately DIFFER for the same file (e.g. `/srv/media//x.mkv`
+→ `query_path: '/srv/media//x.mkv'`, `result.path: '/srv/media/x.mkv'`;
+a trailing slash behaves the same way). This is NOT drift — it is the
+handler echoing the caller's input next to the model's canonical path.
+The UI deliberately does NOT guard strict equality between the two (such
+a rule would reject today's VALID served responses); the record-echo
+check above applies to `result.path`, and the views render `query_path`
+as "what you asked" and `result.path` as the canonical located path.
+A stricter form (serving the normalized value in both fields) is a
+possible future server-side refinement — not a UI contract requirement.
 
 **`DependencyCategory` / `DependencyStatus` / `DependencyRecordView`** —
 RECONCILED (Q6 ANSWERED: the §7.9 registry shipped in SPR2-A2-01, so the
@@ -514,11 +555,15 @@ dependency registry per volume, the read-only §7.8 eject preview (UI
 rendering is part of the later eject-workflow task), the merged two-source
 audit surface with filters/limit/truncation, pure §9.1 admission evaluation
 (snapshot echoed beside the decision + policy provenance; not called by the
-read-only UI), and the identity roles + cell-by-cell capability
-transcription.
+read-only UI), the identity roles + cell-by-cell capability transcription,
+and the explorer read surfaces (routes 13–15: §7.6 locate, §7.7 per-volume
+files, latest reconciliation — SPR2-A0-06 integrated) plus the R2-gated
+scan-ingest POST (never called by the UI).
 
-Deferred (with the owning future work): file-inventory indexer → explorer
-search (storage §13); decision store → admission decisions list; policy
+Deferred (with the owning future work): the Pi-side filesystem walker that
+PRODUCES scan batches (the ingest endpoint accepts scan batches as DATA —
+storage §13/R1 boundary; the walker itself is a Pi-gated host service);
+decision store → admission decisions list; policy
 store → admission policy GET; Syncthing telemetry + policy store →
 backup/users (Pi-gated); media runtime health + download-queue executor →
 media/status; notification-center → alerts; auth gateway → per-surface

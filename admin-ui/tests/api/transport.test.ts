@@ -545,6 +545,136 @@ describe('notifications endpoint over the http adapter (fetch-mock, SPR2-A0-05)'
 });
 
 /* ------------------------------------------------------------------ */
+/* Audit feed (SPR2-A6-07 — INTEGRATED route 6, live-probed shapes)   */
+/* ------------------------------------------------------------------ */
+
+const AUDIT_FEED_RESPONSE = {
+  generated_at: '2026-12-19T18:30:00Z',
+  count: 2,
+  limit: 50,
+  truncated: false,
+  events: [
+    {
+      source: 'volume_registry',
+      id: 101,
+      occurred_at: '2026-12-15T10:00:00Z',
+      actor: 'admin',
+      category: 'allocation',
+      volume_id: 1,
+      event: 'set_allocation',
+      details: { domain: 'media', budget_bytes: 1_600_000_000_000 },
+    },
+    {
+      source: 'dependency_registry',
+      id: 301,
+      occurred_at: '2026-12-14T10:00:00Z',
+      actor: 'dependency-scanner',
+      category: 'dependency',
+      volume_key: 'fs:3f2a9c1d5e7b4062',
+      event: 'dependency_recorded',
+      details: { category: 'active_read', owner: 'jellyfin' },
+    },
+  ],
+};
+
+describe('audit feed over the http adapter (SPR2-A6-07, integrated route 6)', () => {
+  it('passes the merged feed with filters as query params (empty omitted)', async () => {
+    const calls: string[] = [];
+    const transport = createValidatingTransport(
+      httpFixture((url) => {
+        calls.push(String(url));
+        return jsonResponse(AUDIT_FEED_RESPONSE);
+      }),
+    );
+    const client = createClient(transport);
+    const feed = await client.listAudit({ volume_key: 'fs:abc', category: 'lifecycle', limit: 25 });
+    expect(feed.count).toBe(2);
+    expect(feed.events.map((e) => e.source)).toEqual(['volume_registry', 'dependency_registry']);
+    expect(calls[0]).toBe(
+      'http://127.0.0.1:8080/api/v1/audit?volume_key=fs%3Aabc&category=lifecycle&limit=25',
+    );
+    // Empty filters are omitted (a raw `category=''` is match-nothing on
+    // the wire — probed; the typed client never sends it as a filter).
+    await client.listAudit({ volume_key: '', category: '' });
+    expect(calls[1]).toBe('http://127.0.0.1:8080/api/v1/audit');
+    const noLimit = await client.listAudit();
+    expect(noLimit.limit).toBe(50); // served default echoed verbatim
+  });
+
+  it('fails closed on audit envelope drift (count/limit/order/source)', async () => {
+    // count ≠ events length → contract_violation.
+    const badCount = JSON.parse(JSON.stringify(AUDIT_FEED_RESPONSE));
+    badCount.count = 3;
+    await expect(
+      createValidatingTransport(httpFixture(() => jsonResponse(badCount))).request(ENDPOINTS.audit),
+    ).rejects.toMatchObject({ code: 'contract_violation', message: expect.stringContaining('count') });
+
+    // count beyond the served limit (the API caps before counting) →
+    // contract_violation.
+    const beyondLimit = JSON.parse(JSON.stringify(AUDIT_FEED_RESPONSE));
+    beyondLimit.limit = 1;
+    await expect(
+      createValidatingTransport(httpFixture(() => jsonResponse(beyondLimit))).request(
+        ENDPOINTS.audit,
+      ),
+    ).rejects.toMatchObject({
+      code: 'contract_violation',
+      message: expect.stringContaining('exceeds the served limit'),
+    });
+
+    // oldest-first (the merged feed is newest-first) → contract_violation.
+    const oldestFirst = JSON.parse(JSON.stringify(AUDIT_FEED_RESPONSE));
+    oldestFirst.events.reverse();
+    await expect(
+      createValidatingTransport(httpFixture(() => jsonResponse(oldestFirst))).request(ENDPOINTS.audit),
+    ).rejects.toMatchObject({
+      code: 'contract_violation',
+      message: expect.stringContaining('newest-first'),
+    });
+
+    // A third source (a hypothetical notifications-fed audit surface) →
+    // contract_violation: the live route serves EXACTLY the two registries
+    // (live-probed; notification events live on route 10's feed instead).
+    const thirdSource = JSON.parse(JSON.stringify(AUDIT_FEED_RESPONSE));
+    thirdSource.events[0].source = 'notification_store';
+    await expect(
+      createValidatingTransport(httpFixture(() => jsonResponse(thirdSource))).request(ENDPOINTS.audit),
+    ).rejects.toMatchObject({ code: 'contract_violation', message: expect.stringContaining('source') });
+
+    // details must be a JSON OBJECT (parsed per Q7) — a raw string fails.
+    const rawDetails = JSON.parse(JSON.stringify(AUDIT_FEED_RESPONSE));
+    rawDetails.events[0].details = '{"domain": "media"}';
+    await expect(
+      createValidatingTransport(httpFixture(() => jsonResponse(rawDetails))).request(ENDPOINTS.audit),
+    ).rejects.toMatchObject({ code: 'contract_violation', message: expect.stringContaining('details') });
+  });
+
+  it('maps audit error envelopes exactly like the live API', async () => {
+    // 400 bad_request (FastAPI Query(ge=1, le=500) — probed, per-field
+    // details travel in the envelope):
+    const constrained = createValidatingTransport(
+      httpFixture(() =>
+        errorEnvelope('bad_request', 'request does not match the API contract', 400),
+      ),
+    );
+    await expect(
+      constrained.request(ENDPOINTS.audit, { query: { limit: '501' } }),
+    ).rejects.toMatchObject({ code: 'bad_request', status: 400 });
+
+    // 404 unknown_volume (an unknown volume_key filter — the API refuses
+    // to guess, probed live):
+    const ghost = createValidatingTransport(
+      httpFixture(() =>
+        errorEnvelope('unknown_volume', "no volume with key 'fs:ghost' in the volume registry", 404),
+      ),
+    );
+    await expect(
+      ghost.request(ENDPOINTS.audit, { query: { volume_key: 'fs:ghost' } }),
+    ).rejects.toMatchObject({ code: 'unknown_volume', status: 404 });
+  });
+});
+
+/* ------------------------------------------------------------------ */
 /* Storage Explorer (RECONCILED SPR2-A0-06 shapes — A8-11 §5.2:       */
 /* nested result.kind/query_path/volume; 4-member kind vocabulary;    */
 /* the LATEST single reconciliation report; drift `reason`)          */
@@ -800,6 +930,25 @@ describe('explorer endpoints over the http adapter (fetch-mock, RECONCILED SPR2-
     await expect(
       unnamedTransport.request(ENDPOINTS.explorerSearch, { query: { path: '/x' } }),
     ).rejects.toMatchObject({ code: 'contract_violation', message: expect.stringContaining('contenders') });
+
+    // L-2 (A8-13): a not_found carrying a record → contract_violation — the
+    // model never emits one (a row claim contradicts "no rows exist");
+    // the asymmetry vs not_found+contenders (pinned below in round-trip) is
+    // closed.
+    const notFoundWithRecord = JSON.parse(JSON.stringify(LOCATE_NOT_FOUND));
+    notFoundWithRecord.result.record = {
+      ...FILE_RECORD,
+      path: notFoundWithRecord.result.path, // echo the path so ONLY the L-2 rule can fire
+    };
+    const notFoundRecordTransport = createValidatingTransport(
+      httpFixture(() => jsonResponse(notFoundWithRecord)),
+    );
+    await expect(
+      notFoundRecordTransport.request(ENDPOINTS.explorerSearch, { query: { path: '/x' } }),
+    ).rejects.toMatchObject({
+      code: 'contract_violation',
+      message: expect.stringContaining('not_found: must NOT carry a record'),
+    });
 
     // An ok kind without the verified record → contract_violation.
     const incomplete = JSON.parse(JSON.stringify(LOCATE_OK));
