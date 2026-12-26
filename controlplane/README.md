@@ -1,4 +1,4 @@
-# controlplane/ — Phase 5 control-plane HTTP API (SPR2-A0-01, SPR2-A0-05, SPR2-A0-06)
+# controlplane/ — Phase 5 control-plane HTTP API (SPR2-A0-01, SPR2-A0-05, SPR2-A0-06, SPR2-A0-07)
 
 REST surface over the integrated module contracts, per
 [ADR-0003](../docs/adr/ADR-0003-control-plane-api.md) (read surfaces),
@@ -25,8 +25,13 @@ owner-gated task** (nothing here has run on target hardware).
 > interface for the Pi-gated walker's scan batches — which fails closed by
 > default (503 `ingest_disabled` unless `OLYMPUS_INVENTORY_INGEST_ENABLED`
 > is exactly `1`, checked BEFORE any store access; the ADR-0005 gating
-> pattern). Without auth, every caller is unauthenticated, so EVERY
-> notification response serves the `Audience.GENERAL` rendering — sensitive
+> pattern). **Since SPR2-A0-07 the auth gateway is wired** (§1 "Auth
+> posture"): when a session store is configured, every route except the
+> exact public allowlist requires a valid `Authorization: Bearer <session>`;
+> when none is configured the surface is the legacy unauthenticated API,
+> stated loudly in `GET /api/v1/health`. The session gate authenticates
+> only — it makes no capability decisions, so EVERY
+> notification response still serves the `Audience.GENERAL` rendering — sensitive
 > parameters render as `[redacted]` and raw parameter values never leave the
 > store (ADR-0005; review SPR2-A8-08 R7-1). The route inventory — INCLUDING
 > both gates — is machine-checked by
@@ -56,9 +61,64 @@ python -m uvicorn controlplane.app:create_app --factory --host 127.0.0.1 --port 
   Tailscale / reverse proxy) is an R2/R3 deployment decision, not made here.
 * **CORS: none** — no CORSMiddleware is installed (test-enforced). The admin
   UI will be served same-origin by the same service later (ADR-0003 §3).
-* **Auth: none yet** — credential evaluation against the identity contract is
-  the Phase 5 gateway task (reconciliation Q1 below). The API is therefore
-  safe to run only on a trusted, loopback/admin-only path until then.
+* **Auth: session gate wired (SPR2-A0-07), active only when a session store
+  is configured** — see "Auth posture" below.
+
+### Auth posture (SPR2-A0-07; ADR-0006, identity/README §9)
+
+`controlplane/auth.py` mounts the integrated gateway core
+(`identity/gateway.py` + `identity/sessions.py`, unmodified) as a pure ASGI
+middleware that runs **before routing**:
+
+| Configuration | Behavior |
+|---|---|
+| No session store (`OLYMPUS_SESSION_DB` unset, nothing injected) | **Legacy unauthenticated surface, byte-for-byte** (zero-regression; the pre-gateway 188 tests pin it). `GET /api/v1/health` carries `auth_enabled: false` + a loud `auth_posture_note`. Login/logout answer 503 `unavailable`. Safe ONLY on a trusted loopback/Unix-socket path (ADR-0004). |
+| Store configured, opens | **Gate active, deny by default.** Public allowlist — exact, case-sensitive, no normalization: `GET /openapi.json`, `GET /api/v1/health`, `POST /api/v1/auth/login`. Everything else — including unknown paths and wrong methods, which the gate sees before routing — needs `Authorization: Bearer <session id>` validated through `SessionStore.validate`. |
+| Store configured but missing / zero-byte / foreign schema | Protected routes → 503 `store_error`; the API never creates or initializes the session DB and **never falls back** to the legacy surface. |
+| Store configured, no credential verifier | Login → 503 `verifier_not_configured` (fail closed); existing sessions still authenticate. |
+
+Deny mapping (envelope `details.reason` carries the core's machine-readable
+reason — never the presented bearer or credential):
+
+* gate deny → 401 `unauthorized` + `WWW-Authenticate: Bearer`; reasons
+  `missing_authorization`, `malformed_authorization`, `unknown_scheme`,
+  `unknown_session`, `expired`, `revoked`;
+* store fault at the gate, or any unexpected gate fault → 503 `store_error`;
+* login: verifier says no / verifier pathology / store refusal → 401
+  `unauthorized` (`invalid_credentials` / `verifier_error` /
+  `session_create_failed`); rate-limited → 429 `rate_limited` +
+  `Retry-After` header + `details.retry_after_seconds`; store fault → 503
+  `store_error`; oversized subject/device label → 400 `validation_error`
+  before the verifier runs (closes a credential-correctness oracle).
+
+Session ids (ADR-0006 decision 4 / Q9): generated **by this process** per
+login — SHA-256 of a 32-byte CSPRNG draw (identity/README §8.1
+hash-derived surrogate). The value is both the stored opaque reference and
+the bearer returned as `access_token`; the core never generates or
+transforms ids. Logout revokes the caller's own session immediately
+(store-audited); the next request with it denies `revoked`. The gate
+**authenticates only** — capability authorization (`is_allowed`), audience
+upgrades (ADR-0005) and admin revocation of other users' sessions are
+future, separately-briefed work. The R2 gates (notification mutations,
+scan-ingest) are unchanged and orthogonal to the session gate.
+
+Login-audit records (`login_succeeded` / `login_failed` /
+`login_rate_limited`) go to an injectable `login_audit_sink`; the default
+logs them (secret-free by core construction). Rate-limit counters are
+in-memory, per-process (ADR-0006 Q11).
+
+**What deployment must configure (R2, Pi-gated — not done here):**
+
+1. Create and initialize the session DB (`session-schema` v1, dedicated DB)
+   and set `OLYMPUS_SESSION_DB` — this is what turns the gate on.
+2. Inject the real credential verifier (`create_app(credential_verifier=…)`,
+   `verify(subject, credential) -> bool`): credential storage, password
+   policy and admin MFA live there (ADR-0006 §3, Q12). No secrets in repo.
+3. Deliberately set the session TTL and rate-limit knobs (table below) —
+   the defaults are policy starting points, not guarantees.
+4. Inject a durable `login_audit_sink` if log-only audit is insufficient.
+5. Only after 1–2: consider the ADR-0005 notification-mutation switch
+   (still owner-gated).
 
 ### Configuration (environment)
 
@@ -71,6 +131,11 @@ python -m uvicorn controlplane.app:create_app --factory --host 127.0.0.1 --port 
 | `OLYMPUS_NOTIFICATION_ACTORS` | Optional comma-separated authorized-actor list for the store the API opens (e.g. `admin, oncall`); default = the package default `("admin",)`. Entries are stripped; a value that parses to NO actors is refused 503 at open time (never silently widened) | ack/resolve → 403 `forbidden` for actors outside the list |
 | `OLYMPUS_INVENTORY_DB` | SQLite file-inventory DB (dedicated DB, `file-inventory-schema` v1, storage/README.md §11) | 503 `unavailable` / `schema_error` |
 | `OLYMPUS_INVENTORY_INGEST_ENABLED` | R2-for-runtime gate for `POST /explorer/scan-ingest` (the Pi-gated walker's interface). Only the EXACT string `1` enables — unset, `true`, `yes`, `on`, `0`, `1 ` all stay OFF | scan-ingest → 503 `ingest_disabled` (no inventory interaction at all) |
+| `OLYMPUS_SESSION_DB` | SQLite session-store DB (dedicated DB, `session-schema` v1, identity/README §8). **Setting it activates the session gate** | unset → legacy unauthenticated surface (loud health posture); set but missing/zero-byte/foreign → protected routes 503 `store_error` (never a legacy fallback) |
+| `OLYMPUS_SESSION_TTL_SECONDS` | Login session TTL (default 43 200 = 12 h; ceiling 1 year) | non-numeric / ≤ 0 / non-finite → default + warning; above ceiling → ceiling + warning |
+| `OLYMPUS_LOGIN_MAX_ATTEMPTS`, `OLYMPUS_LOGIN_WINDOW_SECONDS` | Per-subject failure window (default 5 / 300 s) | invalid → documented default + warning (never disables the limiter) |
+| `OLYMPUS_LOGIN_GLOBAL_MAX_ATTEMPTS`, `OLYMPUS_LOGIN_GLOBAL_WINDOW_SECONDS` | Platform-wide failure window (default 100 / 300 s) | same |
+| `OLYMPUS_LOGIN_LOCKOUT_SECONDS` | Per-subject lockout after saturation (default 900 s) | same |
 
 Fail-closed rules (all structured, never a stack trace):
 
@@ -117,6 +182,8 @@ Fail-closed rules (all structured, never a stack trace):
 | 14 | `GET /api/v1/explorer/volume/{volume_key}/files` | §7.7 per-volume file view (always live, read-only): all inventory rows recorded for the key, sorted by path, each mirroring `FileRecord.to_dict()`. An unknown key is NOT an error: `volume: null` (C5) + empty list — identity is never fabricated | `ExplorerFileListResponse` |
 | 15 | `GET /api/v1/explorer/reconciliation` | §7.7 reconciliation summary (always live, read-only): counts + drift of the latest applied scan, read from the inventory's own `inventory_scan_applied` audit events (storage/README.md §11 contract option b); `report: null` when no scan was ever applied (honest unknown) | `ExplorerReconciliationResponse` |
 | 16 | `POST /api/v1/explorer/scan-ingest` | **R2-for-runtime, fail-closed by default**: the Pi-gated walker's interface — accepts one scan batch document (`volume_key`, `fs_uuid_seen_at_scan` MANDATORY, `scanned_at`, `actor`, `entries[]`) and applies it via the model's upsert contract: new → insert, changed → update, unchanged → refresh `last_verified`, **missing → row left in place (a scan never deletes)**. 503 `ingest_disabled` unless `OLYMPUS_INVENTORY_INGEST_ENABLED=1` (checked BEFORE any inventory access); duplicate/invalid paths or identity-evidence contradictions → 400 `validation_error` (zero-write refusals); returns the reconciliation report the model computed | `ScanIngestResponse` |
+| 17 | `POST /api/v1/auth/login` | **Public (rate-limited).** Body `{subject, credential, device_label?}` → session via `LoginService` (verifier → rate limit → `SessionStore.create`). See §1 "Auth posture" for the deny mapping | `LoginResponse` (`access_token`, `token_type: "Bearer"`, `created_at`, `expires_at`) |
+| 18 | `POST /api/v1/auth/logout` | **Protected.** Revokes the caller's own bearer session immediately (no body); actor = authenticated subject | `LogoutResponse` |
 | — | `GET /openapi.json` | Machine-readable schema (ADR-0003 deliverable for the UI client) | OpenAPI 3 |
 
 Interactive docs routes (`/docs`, `/redoc`, `/docs/oauth2-redirect`) are
@@ -252,7 +319,7 @@ $env:PYTHONPATH = "<abs-path-to-dependencies>"
 python -m unittest discover -s tests/controlplane -v
 ```
 
-188 tests, seven modules:
+229 tests, eight modules:
 
 | Module | What it pins |
 |---|---|
@@ -262,6 +329,7 @@ python -m unittest discover -s tests/controlplane -v
 | `test_explorer_endpoints.py` | SPR2-A0-06: the file-to-drive search (registry-backed expectation proven by comparing against the model's own `locate()`; `ok` carries registry display fields; the mount-point prefix walk; honest `not_found`), `identity_mismatch` (different-volume claim; `volume_key` stays `null`; the EXPECTED drive's info attached, never the wrong one), `identity_unknown` (partition-UUID-only registry row), list-by-volume (sorted-by-path contract, unknown key → `volume: null`), the reconciliation summary (counts + drift from the persisted audit event; `report: null` when never applied) and the ingest flows with the gate enabled (apply + return report, empty batch marks all `missing`, duplicate/invalid-path/identity-contradiction 400s, zero-write refusals asserted) |
 | `test_explorer_fail_closed.py` | Explorer-specific fail-closed behavior: unconfigured/missing/directory/zero-byte/garbage/foreign inventory DBs (zero-write refusals asserted byte-identical, SHA-256), volume-registry DB refused as inventory (dedicated-DB rule), the ingest gate (default-off with inventory-untouched assertions, env flag variants, gate-before-body/store ordering), health check includes `file_inventory` when configured, and the honest verdict shapes (`identity_mismatch` never names a drive; the model-side `fs_uuid_mismatch_vs_expected` refusal) |
 | `test_notifications_fail_closed.py` | Notification-specific fail-closed behavior: unconfigured/missing/directory/zero-byte/garbage/foreign DBs (zero-write refusals asserted byte-identical), the default-off gate with body-state assertions, env flag parsing variants, actor validation (400) and store-side authorization (403 + refusal audit), unknown id → 404 `unknown_notification`, illegal state → 409, raw-params-never-leak (download-path fixture) across every surface, corrupt-row surfacing (500 envelope, no stack trace) |
+| `test_auth_wiring.py` | SPR2-A0-07 session gate: no-store legacy surface unchanged + loud health posture; exact allowlist (case-sensitive, unnormalized); every protected route 401 without/with bad bearer (full deny-reason matrix, expired/revoked, no echo); unmatched paths and wrong methods denied before routing; 200 with a valid session; R2 gates orthogonal; login → bearer works; logout revokes and the next request denies; login deny mapping (401/429 + Retry-After/503); verifier-not-configured 503 while existing sessions authenticate; unopenable/foreign store → 503 without initializing it; audit-sink persistence and sink failure never opening a route; env activation + TTL parsing; injected and empty allowlist policies |
 | `test_fail_closed.py` | Unconfigured env, missing file, directory path, zero-byte file (asserted byte-identical afterwards), garbage file, foreign-table DB, volume DB refused as dependency DB (dedicated-DB rule), unknown volume keys, envelope shape everywhere, 500 handler leaks no stack trace |
 
 Fixture DBs only (`tmp/spr2-a0-01-tests/`, gitignored); no real devices, no
@@ -296,7 +364,7 @@ and the §7.7 explorer companions `GET /explorer/volume/{volume_key}/files`,
 
 | # | Question | Verdict | Detail |
 |---|---|---|---|
-| Q1 | Auth mechanism + which capability gates the UI shell | **deferred** | No authentication in this task (documented in §1). The gateway task must evaluate credentials against `identity.is_allowed` / `is_allowed_with_explicit_grants`. A concrete sub-question for that task: a read-only Operator role currently holds NO capabilities (identity Q2), so gating the shell "view" surfaces needs an explicit architecture decision, not a guess. |
+| Q1 | Auth mechanism + which capability gates the UI shell | **mechanism answered (SPR2-A0-07); capability half still open** | Mechanism: session-gated `Bearer <opaque id>` per ADR-0006, wired in §1 "Auth posture". The gate authenticates only — which capability gates the UI shell is still an open architecture decision (below). Original SPR2-A0-01 note: no authentication in that task. The gateway task must evaluate credentials against `identity.is_allowed` / `is_allowed_with_explicit_grants`. A concrete sub-question for that task: a read-only Operator role currently holds NO capabilities (identity Q2), so gating the shell "view" surfaces needs an explicit architecture decision, not a guess. |
 | Q2 | Pagination/filtering for list endpoints | **answered (minimal)** | Convention C8 adopted: complete arrays + `generated_at`, no pagination. Filters only where the published contract already has them (`state`, audit `volume_key`/`category`/`limit` with a `truncated` flag). True pagination is deferred until a data volume justifies it. |
 | Q3 | SSE vs polling for alerts/admission | **deferred** | No alert/admission store exists; nothing to stream. Revisit with the alert-center task. (Polling works today against `/admission/evaluate` for on-demand checks.) |
 | Q4 | Volume detail: usage snapshot per volume / ThresholdDecisionView | **answered: not in this task** | `thresholds`/`guard` are always `null`: the read-only API has NO telemetry path and issues NO OS commands (a `UsageSnapshot` and a mount probe would require collectors/probes that don't exist yet — monitoring/README: telemetry adapters are Pi-gated later work). The threshold + guard *vocabularies* are mirrored and crosschecked in `models.py`/tests so the later telemetry task can add the field without a shape redesign. |
