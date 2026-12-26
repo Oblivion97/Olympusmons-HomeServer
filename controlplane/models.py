@@ -199,6 +199,63 @@ API_ERROR_CODES: tuple = (
     # file-inventory analogue of ``mutations_disabled``.
     "ingest_disabled",
     "unknown_file",
+    # SPR2-A0-07 (identity/README.md §9; ADR-0006): the session gate emits
+    # ``unauthorized`` (401; the machine-readable deny reason rides in
+    # ``details.reason`` — identity README §9.3 AUTH_DENY_REASONS),
+    # ``store_error`` (503; an unexpected session-store fault at the gate or
+    # in login issuance) and ``rate_limited`` (429; login only, with
+    # ``details.retry_after_seconds``), plus ``verifier_not_configured``
+    # (503; the fail-closed default: a store is configured but no credential
+    # verifier is — identity/README §9.1, ADR-0006 §3).
+    "store_error",
+    "rate_limited",
+    "verifier_not_configured",
+)
+
+#: identity.gateway ``authenticate`` deny reasons (identity/README.md §9.3;
+#: ADR-0006 §2) — mirrored vocabulary, crosschecked against the live module.
+#: The gate serves these in ``details.reason`` of the 401/503 envelope.
+AUTH_DENY_REASONS: tuple = (
+    "missing_authorization",
+    "malformed_authorization",
+    "unknown_scheme",
+    "unknown_session",
+    "expired",
+    "revoked",
+    "store_error",
+)
+
+#: identity.gateway ``LoginService`` deny reasons (identity/README.md §9.4;
+#: ADR-0006 §4) — mirrored vocabulary, crosschecked against the live module.
+#: The login route serves ``rate_limited`` as a 429 envelope code and the
+#: rest as ``details.reason`` of a 401/503 envelope.
+LOGIN_DENY_REASONS: tuple = (
+    "rate_limited",
+    "invalid_credentials",
+    "verifier_error",
+    "session_create_failed",
+    "store_error",
+)
+
+#: Loud posture note served by ``GET /api/v1/health`` while the session gate
+#: is INACTIVE (no session store configured): the zero-regression legacy
+#: surface, documented (SPR2-A0-07; identity/README.md §9.7).
+AUTH_POSTURE_LEGACY_NOTE = (
+    "AUTH DISABLED: no session store is configured, so this instance serves "
+    "the legacy UNAUTHENTICATED surface — every route is open to any caller. "
+    "Configure OLYMPUS_SESSION_DB (or inject session_store) to activate the "
+    "session gate per ADR-0006; until then run this service ONLY on the "
+    "trusted loopback/Unix-socket path (ADR-0004)."
+)
+
+#: Posture note served by ``GET /api/v1/health`` while the session gate is
+#: ACTIVE: every route except the reviewed public allowlist requires a valid
+#: Bearer session.
+AUTH_POSTURE_ENABLED_NOTE = (
+    "AUTH ENABLED: session gate active (identity/README.md §9, ADR-0006). "
+    "Public allowlist is exactly GET /openapi.json, GET /api/v1/health and "
+    "POST /api/v1/auth/login; every other route requires a valid Bearer "
+    "session (401 unauthorized + reason; 503 store_error on store faults)."
 )
 
 #: storage.inventory FILE_CATEGORIES (§7.7 filters, exactly these three).
@@ -871,7 +928,15 @@ class ScanIngestResponse(_ApiModel):
 
 class HealthResponse(_ApiModel):
     """Service health: registry dependencies are opened read-only to verify
-    configuration; any failure is a structured 503 (fail closed)."""
+    configuration; any failure is a structured 503 (fail closed).
+
+    SPR2-A0-07 auth posture (identity/README.md §9.7): ``auth_enabled`` is
+    the loud, machine-readable statement of whether the session gate is
+    active in this process; ``auth_posture_note`` carries the human-readable
+    posture text (the legacy ``AUTH DISABLED`` warning when no session store
+    is configured, the ``AUTH ENABLED`` allowlist statement when it is).
+    Both have legacy-safe defaults so a pre-gateway consumer's validation of
+    today's payload shape is unaffected."""
 
     service: str
     api_version: str
@@ -879,6 +944,60 @@ class HealthResponse(_ApiModel):
     read_only: bool = True
     checks: Dict[str, str]
     time: str
+    auth_enabled: bool = False
+    auth_posture_note: Optional[str] = None
+
+
+class LoginRequest(_ApiModel):
+    """Body of ``POST /api/v1/auth/login`` (SPR2-A0-07; ADR-0006 decision 4,
+    Q13: subject+credential body — the RESPONSE carries the session bearer;
+    the opaque id and TTL are generated/configured by the wiring process,
+    never supplied by the caller and never by the gateway core).
+
+    ``subject``/``credential``/``device_label`` are ANY-typed deliberately:
+    the ROUTE owns the shape policy so that every attempt that could reach
+    the verifier is shaped data — non-string subject/credential (or
+    out-of-bound strings, malformed label) is refused with a uniform 400
+    BEFORE verifier contact (no credential information, no rate-limit
+    effect), while string-shaped-but-blank/wrong values flow through
+    ``LoginService`` as COUNTED ``invalid_credentials`` (invariant 8: the
+    credential stage is never served unthrottled). The pre-check closes the
+    password-correctness oracle a post-verifier store refusal would open
+    (an UNCOUNTED ``session_create_failed`` would leak "verifier said
+    yes"); see ``controlplane/app.py`` and README §auth.
+    """
+
+    subject: Optional[Any] = None
+    credential: Optional[Any] = None
+    device_label: Optional[Any] = None
+
+
+class LoginResponse(_ApiModel):
+    """Session bearer response (ADR-0006 Q13): ``access_token`` is the
+    opaque session id (the hash-derived surrogate the wiring generated —
+    identity/README §8.1), presented as ``Authorization: Bearer <token>``.
+    The credential is NEVER part of this response (boundary, §9.1;
+    test-pinned)."""
+
+    generated_at: str
+    subject: str
+    access_token: str
+    token_type: Literal["Bearer"] = "Bearer"
+    created_at: str
+    expires_at: str
+    device_label: Optional[str] = None
+
+
+class LogoutResponse(_ApiModel):
+    """Result of ``POST /api/v1/auth/logout`` (SPR2-A0-07): the CALLER's own
+    session (the authenticated bearer reference) is revoked immediately and
+    audited by the store (identity/README §8.2). The next request with the
+    same bearer denies ``revoked``."""
+
+    generated_at: str
+    logged_out: Literal[True] = True
+    subject: str
+    revoked_at: Optional[str] = None
 
 
 class ErrorBody(_ApiModel):
