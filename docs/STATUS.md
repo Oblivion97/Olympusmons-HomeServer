@@ -1,6 +1,6 @@
 # Olympus Mons — Status Board
 
-Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
+Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-27 (Asia/Dhaka).
 
 ## Session handoff — how to pick up after a session ends (read after the governing docs)
 
@@ -14,20 +14,21 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-20 (Asia/Dhaka).
 | Governance decisions | ADR-0001 (stack), ADR-0002 (branch model), ADR-0003 (controlplane API), ADR-0004 (unix-socket exposure), ADR-0005 (notification mutations, ACCEPTED), ADR-0006 (auth architecture, ACCEPTED), ADR-0007 (owner: restic / USB UPS+fsd drill / MIT license) |
 | Operating mode (owner) | DEVELOP FIRST, DEPLOY LATER — hardware phases deferred to deployment, never assumed |
 
-**In flight at time of writing (specialist subagents were running; their worktrees persist):**
+**Reconciled 2026-12-27:** the sessions that ran the three tasks below ended on 2026-12-23
+WITHOUT committing; no agent is running any of them now.
 
 | Agent | Task | Worktree | Branch | Status |
 |---|---|---|---|---|
-| gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | Auth gateway wired into controlplane (zero-regression gating, login/logout, 19-route inventory) — **running (extended session)** |
-| a5-restic | SPR2-A5-03 | `.worktrees/a5c` | `task/SPR2-A5-03` | restic integration (builders/templates/runbook; commit-early rule) — **running** |
-| a7-reliability | SPR2-A7-06 | `.worktrees/emit` | `task/SPR2-A7-06` | Decision/policy store model + M-A/L-A/L-B fold-ins (`12794b8` brief) — **running** |
+| gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | **INTEGRATED `af33cbc` (2026-12-27).** Uncommitted work preserved as `99acc8b`; A0 finished README; A8-17 approve-with-changes (F-1 High bearer==stored id, F-2/F-8 Medium, Lows) → fixed `860e71e`/`eda73b2` → A8-18 APPROVE; F-9 folded `433ae53`. Post-merge 7 suites ALL GREEN (controlplane 238) |
+| a5-restic | SPR2-A5-03 | `.worktrees/a5c` | `task/SPR2-A5-03` | **STALLED — 0 commits;** one uncommitted file `backup/restic.py` (1,129 lines). Next: preserve as WIP commit, then finish/re-dispatch |
+| a7-reliability | SPR2-A7-06 | `.worktrees/emit` | `task/SPR2-A7-06` | **STALLED — 1 commit (`abc67d9`, L-A fold-in) + ~50 uncommitted lines;** decision/policy stores not started. Next: preserve, then re-dispatch |
 
 **Merged to `main` this turn (A8-16 approve-both, `c03e02d`):** AuditView (`879bba4` — reviewer
 re-probed the live envelope, 32 assertions; guards strengthened count≤limit/newest-first/2-source
 enum; 149/149 verified) × watchdog/NUT templates (`68b06a7` — inert-by-construction mutation-
 proven, sd_notify spec honest, fsd-drill runbook §13-ordered; 122/122 verified). Non-blocking
 notes carried: A-L1 (mock limit='' detail), B-L1 (host/username token scan hardening →
-deployment-template task). Reports: 34 total (`docs/reviews/SPR2-A8-16.md`).
+deployment-template task). Reports: 34 total (`docs/reviews/SPR2-A8-16.md`); 36 after SPR2-A8-17/-18 (2026-12-27).
 
 **Merged to `main` this turn:** emission follow-ups (`b11f067`; monitoring 300/300 + controlplane
 188/188 verified post-merge; A8-15 approve-with-changes → M-A/L-A/L-B doc tickets to backlog),
@@ -78,7 +79,7 @@ development waves per owner direction.
 | M0 | Discovery (host + drive inventory) | **Deferred — deployment phase** | Hardware facts are screenshot-derived [D] only; verified when deployment starts (DEVELOPMENT_PLAN §3). Development does not depend on it. |
 | M1 | Safe platform (OS, network, container baseline) | **Deferred — deployment phase** | Executed on the Pi at deployment; Compose artifacts are authored in-repo meanwhile. |
 | M2 | Storage foundation | **Software complete — tagged `v0.1-m2-storage`** | Registry v1, identity, discovery, allocation, thresholds, mount/write guard + remediations; 377 tests both runtimes; 9 A8 gates total on storage. Target-validation gate deferred to deployment |
-| M3 | Admin foundation | **Software groundwork done — pair/UI verified; gateway wiring in flight** | UI scaffold+views (`0cc0e67`, `06e61f8`, `7a5ba9a`, branch `task/SPR2-A6-07`), controlplane API (`76a95e1`, `6a306cd`, `55766c6`), auth core (`99136fc`); ADR-0003/0005/0006 accepted. Final gate = gateway wiring merge + its A8 |
+| M3 | Admin foundation | **Software complete — gateway wiring integrated `af33cbc` (A8-17/-18)**; capability authorization (`is_allowed`) not yet wired — any valid session has full API access | UI scaffold+views (`0cc0e67`, `06e61f8`, `7a5ba9a`, branch `task/SPR2-A6-07`), controlplane API (`76a95e1`, `6a306cd`, `55766c6`), auth core (`99136fc`); ADR-0003/0005/0006 accepted. Final gate = gateway wiring merge + its A8 |
 | M4 | Safe storage operations | **Software complete** | Dependency registry, eject coordinator, migration preflight + emission (`e4901cb`, `dcc2602`, `680889d`, `b11f067`); executors Pi-gated by design |
 | M5 | Media beta | **Authoring complete; validation Pi-gated** | Compose + validator + throttling planner (`e56d052`, `bb5a60c`); runtime acceptance deferred |
 | M6 | Backup beta | **Authoring complete; restic integration in flight** | Syncthing/Samba/policy/recovery model (`5fc56ac`, `f9278a8`, `6850d15`); ADR-0007 restic → `task/SPR2-A5-03` running |
@@ -135,7 +136,7 @@ deployment phase** — recorded, never assumed during development. See
 | SPR2-A0-06 | A0-delegated | [agents/briefs/SPR2-A0-06.md](../agents/briefs/SPR2-A0-06.md) | **Integrated** — merged `55766c6` (+2,585); controlplane 188/188 on main |
 | SPR2-A6-05 | A6 | [agents/briefs/SPR2-A6-05.md](../agents/briefs/SPR2-A6-05.md) | **Integrated (M-1 closed)** — merged `b0ac559` (+2,694/−373); admin-ui 137/137 on main; r2 live-probe found + fixed unfaithful r1 pins (guards strengthened); post-integration verification SPR2-A8-13 dispatched |
 | SPR2-A8-13 | A8 | [agents/briefs/SPR2-A8-13.md](../agents/briefs/SPR2-A8-13.md) | In progress — post-integration verification of the reconciled pair (truth-chain: inventory ↔ API ↔ guards); fresh instance, main worktree |
-| SPR2-A0-07 | A0-delegated | [agents/briefs/SPR2-A0-07.md](../agents/briefs/SPR2-A0-07.md) | In progress — gateway wiring into controlplane (zero-regression gating; login/logout; route inventory 19) (worktree `.worktrees/apie`) |
+| SPR2-A0-07 | A0-delegated | [agents/briefs/SPR2-A0-07.md](../agents/briefs/SPR2-A0-07.md) | **Integrated** — merged `af33cbc`; post-merge 7 suites ALL GREEN (controlplane 238); reviews [SPR2-A8-17](reviews/SPR2-A8-17.md) + [SPR2-A8-18](reviews/SPR2-A8-18.md). Carried: authorization not wired (precondition for the ADR-0005 mutation switch); deployment must provision session DB + real verifier (R2) |
 | SPR2-A8-11 | A8 | [agents/briefs/SPR2-A8-11.md](../agents/briefs/SPR2-A8-11.md) | **Completed — A3-02 + A0-08 APPROVE (both integrated: `99136fc`, `722b126`); A6-05/A0-06 approve-with-changes (M-1 pair reconciliation, in flight)**; report: [docs/reviews/SPR2-A8-11.md](reviews/SPR2-A8-11.md) |
 | SPR2-A7-04 | A7 | [agents/briefs/SPR2-A7-04.md](../agents/briefs/SPR2-A7-04.md) | **Integrated** — merged `8562188` (+2,314; merge-tree-verified vs post-explorer main); post-merge monitoring 292/292 + controlplane 188/188 on main |
 | SPR2-A8-12 | A8 | [agents/briefs/SPR2-A8-12.md](../agents/briefs/SPR2-A8-12.md) | **Completed — APPROVE-WITH-CHANGES** (crosscheck teeth proven via shadow mutation of live packages; hygiene proven by planted imports; 0C/0H; M1 dedup-swallow, M2 unpersisted detail, M3 severity split + L1/L2 → ticketed); report: [docs/reviews/SPR2-A8-12.md](reviews/SPR2-A8-12.md) |
