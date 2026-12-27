@@ -1,5 +1,5 @@
-"""Route-safety test (SPR2-A0-01, extended by SPR2-A0-05 and SPR2-A0-06): the
-EXACT allowed route inventory.
+"""Route-safety test (SPR2-A0-01, extended by SPR2-A0-05, SPR2-A0-06 and
+SPR2-A0-07): the EXACT allowed route inventory.
 
 Risk R1 machine check per the briefs and ADR-0003 §2/ADR-0005: the registered
 routes must equal exactly the inventory below — any new route must update
@@ -16,6 +16,14 @@ SPR2-A0-06 addition: the four Storage Explorer routes (§7.6/§7.7). The three
 reads are always live; the ONE mutation — ``POST /explorer/scan-ingest``
 (the Pi-gated walker's interface) — is R2-FOR-RUNTIME and fail-closed by
 default (503 ``ingest_disabled``), asserted in the same gating style.
+
+SPR2-A0-07 addition: the two credential-LIFECYCLE auth routes (ADR-0006,
+identity/README §9): ``POST /api/v1/auth/login`` + ``POST /api/v1/auth/
+logout``. They are registered ALWAYS (the inventory is stable at 19 routes
+in BOTH gate states — the zero-regression design; the gating matrix itself
+lives in ``test_auth_wiring.py``), and this file pins the inventory, the
+auth posture in OpenAPI, and that the full gating suite's allowlist matches
+the reviewed constant (ADR-0006 §5 — a new public route is an R2 decision).
 """
 
 from __future__ import annotations
@@ -39,11 +47,13 @@ from _fixtures import (
 
 #: The complete allowed route inventory (method, path). GETs, the pure-
 #: computation admission POST, the two R2-for-runtime notification mutation
-#: POSTs, and the SPR2-A0-06 explorer surface (three reads + the one R2-
+#: POSTs, the SPR2-A0-06 explorer surface (three reads + the one R2-
 #: for-runtime ingest POST, fail-closed by default — see the gating tests
-#: below). ``GET /openapi.json`` is the ADR-0003 deliverable (machine-
-#: readable schema for the UI client); interactive docs routes are
-#: deliberately disabled to keep the surface minimal.
+#: below), and the SPR2-A0-07 auth pair (login is allowlisted-public only
+#: when the gate is ENABLED and always rate-limited; logout is protected).
+#: ``GET /openapi.json`` is the ADR-0003 deliverable (machine-readable
+#: schema for the UI client); interactive docs routes are deliberately
+#: disabled to keep the surface minimal.
 ALLOWED_INVENTORY = {
     ("GET", "/openapi.json"),
     ("GET", "/api/v1/health"),
@@ -64,7 +74,16 @@ ALLOWED_INVENTORY = {
     ("GET", "/api/v1/explorer/volume/{volume_key}/files"),
     ("GET", "/api/v1/explorer/reconciliation"),
     ("POST", "/api/v1/explorer/scan-ingest"),
+    # SPR2-A0-07 (identity/README §9, ADR-0006): credential lifecycle.
+    ("POST", "/api/v1/auth/login"),
+    ("POST", "/api/v1/auth/logout"),
 }
+
+#: The session-gate allowlist (public without a bearer) when the gate is
+#: ENABLED — pinned here because every widening is an R2 decision (ADR-0006
+#: §5, identity/README §9.6 invariant 4). Crosschecked against the live
+#: ``controlplane.auth.GATE_PUBLIC_ROUTES`` constant below.
+GATE_ALLOWLIST = {"/openapi.json", "/api/v1/health", "/api/v1/auth/login"}
 
 MUTATING_METHODS = {"PUT", "PATCH", "DELETE"}
 API_PREFIX = "/api/v1"
@@ -101,7 +120,7 @@ class RouteSafetyTests(unittest.TestCase):
                 method, MUTATING_METHODS, f"mutating method {method} on {path}"
             )
 
-    def test_post_routes_are_exactly_the_pinned_four(self):
+    def test_post_routes_are_exactly_the_pinned_six(self):
         posts = {path for method, path in self._inventory() if method == "POST"}
         self.assertEqual(
             posts,
@@ -110,8 +129,78 @@ class RouteSafetyTests(unittest.TestCase):
                 "/api/v1/notifications/{notification_id}/ack",  # R2, gated
                 "/api/v1/notifications/{notification_id}/resolve",  # R2, gated
                 "/api/v1/explorer/scan-ingest",  # R2 (SPR2-A0-06), gated
+                # SPR2-A0-07 (identity/README §9, ADR-0006): credential
+                # lifecycle, not data mutation — login is the only route
+                # reachable without a bearer (when gated) and is throttled
+                # by LoginService; logout revokes the caller's own session.
+                "/api/v1/auth/login",
+                "/api/v1/auth/logout",
             },
         )
+
+    def test_auth_routes_registered_always_in_both_gate_states(self):
+        # Zero-regression design: the route inventory is STABLE whether or
+        # not the gate is enabled (the gate wraps the middleware stack, it
+        # never adds/removes routes). Without this, a store-less deploy
+        # would 404 the auth surface instead of answering 503 unavailable.
+        # (Fixture DB under the gitignored workspace tmp/ — the session
+        # store's own temporary files stay workspace-local like every other
+        # store in this suite; sandbox-safe.)
+        from identity.sessions import SessionStore
+
+        from _fixtures import cleanup_db_files, make_db_path
+
+        session_db = make_db_path("sessions-a007")
+        try:
+            store = SessionStore(str(session_db))
+            gated = create_app(
+                volume_db=None, dependency_db=None, session_store=store,
+            )
+            self.assertEqual(
+                self._inventory_for(gated), ALLOWED_INVENTORY,
+                "gated app drifted the pinned route inventory",
+            )
+            del store
+        finally:
+            cleanup_db_files(session_db)
+
+    @staticmethod
+    def _inventory_for(app):
+        inventory = set()
+        for route in app.routes:
+            methods = getattr(route, "methods", None) or set()
+            for method in methods - {"HEAD"}:
+                inventory.add((method, route.path))
+        return inventory
+
+    def test_gate_allowlist_matches_the_reviewed_constant(self):
+        # ADR-0006 §5 / identity/README §9.6 invariant 4: the public
+        # allowlist is EXACTLY the reviewed set — any widening here must
+        # carry its own R2 brief. Crosschecked against the live constant.
+        from controlplane.auth import GATE_PUBLIC_ROUTES
+
+        self.assertEqual(set(GATE_PUBLIC_ROUTES), GATE_ALLOWLIST)
+        self.assertEqual(
+            GATE_PUBLIC_ROUTES,
+            ("/openapi.json", "/api/v1/health", "/api/v1/auth/login"),
+            "allowlist ORDER/content pinned — exact-match matching (no "
+            "normalization) makes the verbatim tuple the contract",
+        )
+
+    def test_auth_surface_documented_in_openapi(self):
+        # The auth posture must be discoverable from the machine-readable
+        # schema without executing anything (ADR-0006 Consequences).
+        schema = self.app.openapi()
+        self.assertIn("/api/v1/auth/login", schema["paths"])
+        self.assertIn("/api/v1/auth/logout", schema["paths"])
+        descriptions = " ".join(
+            operation.get("description", "")
+            for path in schema["paths"].values()
+            for operation in path.values()
+        )
+        self.assertIn("Bearer", descriptions)
+        self.assertIn("verifier_not_configured", descriptions)
+        self.assertIn("rate_limited", descriptions)
 
     def test_mutation_routes_carry_the_adr_0005_r2_note(self):
         # The R2-for-runtime classification must be discoverable: the app's
