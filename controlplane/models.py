@@ -976,9 +976,11 @@ class LoginRequest(_ApiModel):
 
 
 class LoginResponse(_ApiModel):
-    """Session bearer response (ADR-0006 Q13): ``access_token`` is the
-    opaque session id (the hash-derived surrogate the wiring generated —
-    identity/README §8.1), presented as ``Authorization: Bearer <token>``.
+    """Session bearer response (ADR-0006 Q13): ``access_token`` is a random
+    bearer token (256-bit CSPRNG), returned once and presented as
+    ``Authorization: Bearer <token>``. Only its SHA-256 hash is stored as the
+    opaque session id (identity/README §8.1); the token itself is never
+    stored, logged or audited.
     The credential is NEVER part of this response (boundary, §9.1;
     test-pinned)."""
 

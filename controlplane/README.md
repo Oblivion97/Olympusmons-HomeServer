@@ -27,7 +27,7 @@ owner-gated task** (nothing here has run on target hardware).
 > is exactly `1`, checked BEFORE any store access; the ADR-0005 gating
 > pattern). **Since SPR2-A0-07 the auth gateway is wired** (§1 "Auth
 > posture"): when a session store is configured, every route except the
-> exact public allowlist requires a valid `Authorization: Bearer <session>`;
+> exact public allowlist requires a valid `Authorization: Bearer <token>`;
 > when none is configured the surface is the legacy unauthenticated API,
 > stated loudly in `GET /api/v1/health`. The session gate authenticates
 > only — it makes no capability decisions, so EVERY
@@ -369,7 +369,7 @@ and the §7.7 explorer companions `GET /explorer/volume/{volume_key}/files`,
 
 | # | Question | Verdict | Detail |
 |---|---|---|---|
-| Q1 | Auth mechanism + which capability gates the UI shell | **mechanism answered (SPR2-A0-07); capability half still open** | Mechanism: session-gated `Bearer <opaque id>` per ADR-0006, wired in §1 "Auth posture". The gate authenticates only — which capability gates the UI shell is still an open architecture decision (below). Original SPR2-A0-01 note: no authentication in that task. The gateway task must evaluate credentials against `identity.is_allowed` / `is_allowed_with_explicit_grants`. A concrete sub-question for that task: a read-only Operator role currently holds NO capabilities (identity Q2), so gating the shell "view" surfaces needs an explicit architecture decision, not a guess. |
+| Q1 | Auth mechanism + which capability gates the UI shell | **mechanism answered (SPR2-A0-07); capability half still open** | Mechanism: session-gated `Bearer <token>` (stored as its SHA-256 opaque id) per ADR-0006, wired in §1 "Auth posture". The gate authenticates only — which capability gates the UI shell is still an open architecture decision (below). Original SPR2-A0-01 note: no authentication in that task. The gateway task must evaluate credentials against `identity.is_allowed` / `is_allowed_with_explicit_grants`. A concrete sub-question for that task: a read-only Operator role currently holds NO capabilities (identity Q2), so gating the shell "view" surfaces needs an explicit architecture decision, not a guess. |
 | Q2 | Pagination/filtering for list endpoints | **answered (minimal)** | Convention C8 adopted: complete arrays + `generated_at`, no pagination. Filters only where the published contract already has them (`state`, audit `volume_key`/`category`/`limit` with a `truncated` flag). True pagination is deferred until a data volume justifies it. |
 | Q3 | SSE vs polling for alerts/admission | **deferred** | No alert/admission store exists; nothing to stream. Revisit with the alert-center task. (Polling works today against `/admission/evaluate` for on-demand checks.) |
 | Q4 | Volume detail: usage snapshot per volume / ThresholdDecisionView | **answered: not in this task** | `thresholds`/`guard` are always `null`: the read-only API has NO telemetry path and issues NO OS commands (a `UsageSnapshot` and a mount probe would require collectors/probes that don't exist yet — monitoring/README: telemetry adapters are Pi-gated later work). The threshold + guard *vocabularies* are mirrored and crosschecked in `models.py`/tests so the later telemetry task can add the field without a shape redesign. |
