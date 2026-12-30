@@ -9,6 +9,7 @@ redaction through the store path.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import sqlite3
@@ -73,6 +74,18 @@ def stale_backup_alert(code="backup_stale", source="backup",
         ),
         dedup_window_seconds=window,
         detail="stale backup",
+    )
+
+
+def with_detail_param(alert, detail):
+    """The emitter-path shape of ``alert``: a sensitive ``detail`` param plus
+    the `` detail={detail}`` template suffix (emitters._build_alert)."""
+    return dataclasses.replace(
+        alert,
+        template=alert.template + " detail={detail}",
+        params=alert.params + (
+            NotificationParam(name="detail", value=detail, sensitive=True),
+        ),
     )
 
 
@@ -307,27 +320,57 @@ class EmitTests(StoreTestBase):
     def test_detail_param_never_splits_the_coalesce_identity(self):
         """SPR2-A8-15 L-B (red-first): a ``detail`` param is audit flavor the
         matrix path can never produce — it must not split the coalesce.
-        Same event through both paths at one instant ⇒ ONE record."""
+        Same event through both paths at one instant ⇒ ONE record, and the
+        detail survives a later detail-less (matrix-shaped) repeat."""
         store = NotificationStore(self.path)
         plain = stale_backup_alert(window=0)  # matrix-shaped: no detail param
-        with_detail = stale_backup_alert(window=0)
-        with_detail.params = with_detail.params + (
-            NotificationParam(name="detail", value="nightly sweep observed",
-                              sensitive=True),
-        )
+        with_detail = with_detail_param(plain, "nightly sweep observed")
         first, created_a = store.emit(plain, actor="backup-monitor", now=T0)
         second, created_b = store.emit(with_detail, actor="backup-monitor", now=T0)
-        self.assertFalse(created_a)
+        self.assertTrue(created_a)
         self.assertFalse(created_b, "detail param must not split the identity (L-B)")
         self.assertEqual(second.id, first.id)
         self.assertEqual(second.count, 2)
-        # the persisted record carries the richest params (with the detail)
-        persisted = {param.name for param in store.get(first.id).params}
-        self.assertIn("detail", persisted)
-        # and the reverse direction coalesces too (emitter-then-matrix)
+        persisted = {p.name: p for p in store.get(first.id).params}
+        self.assertEqual(persisted["detail"].value, "nightly sweep observed")
+        self.assertTrue(persisted["detail"].sensitive)
+        # the detail renders for admins (template follows the richer params)
+        self.assertIn("nightly sweep observed", second.render(Audience.ADMIN))
+        self.assertNotIn("nightly sweep observed", second.render(Audience.GENERAL))
+        # reverse direction: a later detail-less repeat coalesces and the
+        # record stays readable with its detail (never a corrupt row)
         third, created_c = store.emit(plain, actor="backup-monitor", now=T0)
         self.assertFalse(created_c)
         self.assertEqual(third.count, 3)
+        self.assertEqual(len(store.list()), 1)
+        self.assertEqual(
+            {p.name: p.value for p in store.get(first.id).params}["detail"],
+            "nightly sweep observed")
+
+    def test_detail_first_then_detail_less_repeat_stays_readable(self):
+        """L-B: emitter-shaped record first (its template references
+        ``{detail}``), matrix-shaped repeat second — the coalesce must not
+        persist params that no longer cover the stored template."""
+        store = NotificationStore(self.path)
+        plain = stale_backup_alert(window=0)
+        with_detail = with_detail_param(plain, "first observation")
+        first, created_a = store.emit(with_detail, actor="backup-monitor", now=T0)
+        second, created_b = store.emit(plain, actor="backup-monitor", now=T0)
+        self.assertTrue(created_a)
+        self.assertFalse(created_b)
+        self.assertEqual(second.id, first.id)
+        self.assertEqual(second.count, 2)
+        reread = store.get(first.id)  # raises if the row were corrupt
+        self.assertIn("first observation", reread.render(Audience.ADMIN))
+
+    def test_newest_detail_wins_when_both_carry_one(self):
+        store = NotificationStore(self.path)
+        plain = stale_backup_alert(window=0)
+        store.emit(with_detail_param(plain, "old"), actor="backup-monitor", now=T0)
+        record, created = store.emit(with_detail_param(plain, "new"),
+                                     actor="backup-monitor", now=T0)
+        self.assertFalse(created)
+        self.assertEqual({p.name: p.value for p in record.params}["detail"], "new")
 
     def test_target_params_still_split_the_identity_after_LB(self):
         """L-B excludes only 'detail' — target identity is untouched (M1)."""

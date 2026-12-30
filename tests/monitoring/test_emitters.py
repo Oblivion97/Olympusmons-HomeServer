@@ -602,6 +602,60 @@ class BackupRefusalEmitterTests(EmitterTestBase):
         self.assertIs(emitted.record.severity, matrix_alert.severity)
         self.assertIs(emitted.record.severity, AlertSeverity.WARNING)
 
+    def _matrix_stale_alert(self):
+        from monitoring import evaluate_alert_rules
+        fired = evaluate_alert_rules({
+            "backup": {"stale_folders": [{
+                "folder": "phone-photos",
+                "interval_seconds": 86_400,
+                "last_successful_sync": "2026-12-18T12:00:00+00:00",
+            }]},
+            "now": "2026-12-22T12:00:00+00:00",
+        })
+        return next(a for a in fired if a.code == "backup_stale")
+
+    def test_cross_path_same_instant_with_detail_is_one_record(self):
+        """L-B (SPR2-A8-15, red-first): the same §8 staleness event through
+        BOTH paths at one instant — the emitter call carrying a caller
+        ``detail=`` the matrix path can never produce — is ONE record, in
+        either arrival order, and the record stays readable."""
+        now = "2026-12-22T12:00:00+00:00"
+        for order in ("matrix_first", "emitter_first"):
+            with self.subTest(order=order):
+                self.path = store_path(f"lb-{order}")
+                self.addCleanup(self._cleanup, self.path)
+                store = self.store()
+
+                def via_matrix():
+                    return store.emit(self._matrix_stale_alert(),
+                                      actor="backup-monitor", now=now)
+
+                def via_emitter():
+                    emitted = emit_backup_refusal(
+                        store, kind="stale_backup", folder="phone-photos",
+                        actor="backup-monitor", now=now,
+                        detail="syncthing reports folder idle",
+                        age_hours=96.0, limit_hours=48.0,
+                    )
+                    return emitted.record, emitted.created
+
+                calls = ((via_matrix, via_emitter) if order == "matrix_first"
+                         else (via_emitter, via_matrix))
+                first, created_a = calls[0]()
+                second, created_b = calls[1]()
+                self.assertTrue(created_a)
+                self.assertFalse(created_b, "cross-path repeat split (L-B)")
+                self.assertEqual(second.id, first.id)
+                self.assertEqual(second.count, 2)
+                records = store.list()
+                self.assertEqual(len(records), 1)
+                params = {p.name: p for p in records[0].params}
+                self.assertEqual(params["detail"].value,
+                                 "syncthing reports folder idle")
+                self.assertTrue(params["detail"].sensitive)
+                self.assertNotIn("syncthing reports",
+                                 records[0].render(Audience.GENERAL))
+
     def test_folder_and_detail_are_sensitive_params(self):
         emitted = emit_backup_refusal(
             self.store(), kind="stale_backup", folder="/mnt/backup/alice-photos",

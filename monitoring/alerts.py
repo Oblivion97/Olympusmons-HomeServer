@@ -123,6 +123,10 @@ _OWN_TABLES = frozenset({"schema_version", "notifications", "audit_events"})
 
 REDACTED_PLACEHOLDER = "[redacted]"
 
+#: Params that never participate in the coalesce identity (SPR2-A8-15 L-B):
+#: ``detail`` is caller audit flavor the matrix path can never produce.
+_IDENTITY_EXCLUDED_PARAMS = frozenset({"detail"})
+
 _ALLOWED_LEVELS = ("ok", "notice", "warning", "critical", "protection", "emergency")
 _KNOWN_ADMISSION_OUTCOMES = ("allow", "allow_with_warning", "temporarily_reject")
 
@@ -1370,13 +1374,51 @@ class NotificationStore:
                 }
             else:
                 raise ValueError(f"params entry is not a param: {param!r}")
-            if entry.get("name") == "detail":
+            if entry.get("name") in _IDENTITY_EXCLUDED_PARAMS:
                 continue  # L-B: audit flavor, never part of the identity
             entries.append(entry)
         return json.dumps(
             sorted(entries, key=lambda entry: str(entry["name"])),
             sort_keys=True, default=str,
         )
+
+    @staticmethod
+    def _coalesced_shape(alert: FiredAlert, row: sqlite3.Row):
+        """The ``(template, params)`` a coalesce persists (L-B, SPR2-A7-06).
+
+        Identity-bearing params are equal by construction; only the
+        identity-excluded ``detail`` can differ.  Rules: the newest detail
+        wins; a detail-less repeat (the matrix path) KEEPS the stored detail
+        and the stored template that renders it — otherwise an emitter-first
+        record (template ``… detail={detail}``) would be rewritten with
+        params that no longer cover its template (a corrupt, unreadable
+        row).  Returns ``None`` when no consistent shape exists — the caller
+        then creates a new record (a duplicate, never a lost alert).
+        """
+        incoming = [param.to_dict() for param in alert.params]
+        incoming_names = {entry["name"] for entry in incoming}
+        try:
+            stored = json.loads(row["params"])
+            stored_extra = [
+                {"name": entry["name"], "value": entry["value"],
+                 "sensitive": bool(entry.get("sensitive", False))}
+                for entry in stored
+                if isinstance(entry, dict)
+                and entry.get("name") in _IDENTITY_EXCLUDED_PARAMS
+                and entry.get("name") not in incoming_names
+            ]
+        except (ValueError, TypeError, KeyError):
+            return None
+        if stored_extra:
+            template = row["template"]   # it may render the kept detail
+            params = incoming + stored_extra
+        else:
+            template = alert.template    # newest shape (and newest detail)
+            params = incoming
+        names = {entry["name"] for entry in params}
+        if not isinstance(template, str) or _template_fields(template) - names:
+            return None
+        return template, params
 
     def emit(
         self,
@@ -1393,6 +1435,10 @@ class NotificationStore:
         by construction; M1: a same-rule emission for a DIFFERENT target —
         e.g. two volumes at one sweep instant — is a distinct record and is
         never swallowed).  Otherwise a new active record is created.
+        A ``detail`` param is excluded from the identity (L-B): the same
+        event through the matrix and emitter paths at one instant is ONE
+        record; on coalesce the newest detail wins and a detail-less repeat
+        keeps the stored detail (see :meth:`_coalesced_shape`).
         Returns ``(record, created)`` built from the same write transaction
         (F-6).
         """
@@ -1427,15 +1473,17 @@ class NotificationStore:
                     continue  # corrupt params JSON: never coalesce into it
                 if stored_identity != identity:
                     continue  # different target: distinct record (M1)
+                merged = self._coalesced_shape(alert, row)
+                if merged is None:
+                    continue  # cannot merge safely: new record (fail safe)
+                merged_template, merged_params = merged
                 new_count = int(row["count"]) + 1
                 conn.execute(
-                    "UPDATE notifications SET params = ?, updated_at = ?, count = ? "
-                    "WHERE id = ?",
+                    "UPDATE notifications SET template = ?, params = ?, "
+                    "updated_at = ?, count = ? WHERE id = ?",
                     (
-                        json.dumps(
-                            [param.to_dict() for param in alert.params],
-                            sort_keys=True, default=str,
-                        ),
+                        merged_template,
+                        json.dumps(merged_params, sort_keys=True, default=str),
                         stamp,
                         new_count,
                         int(row["id"]),
