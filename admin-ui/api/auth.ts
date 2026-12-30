@@ -16,7 +16,7 @@
  * - Auth calls send `credentials: 'omit'` (no cookies) and `cache: 'no-store'`.
  *
  * Every envelope handled here was live-probed against main (FastAPI
- * TestClient, in-process) — see api/CONTRACT.md §2.9.
+ * TestClient, in-process) — see api/CONTRACT.md §2.10.
  */
 
 import { ApiProblem, problemFromErrorBody } from './errors';

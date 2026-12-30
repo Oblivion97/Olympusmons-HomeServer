@@ -28,7 +28,7 @@ SPR2-A0-06 API, verified by live probe) · Owner: A6 · Consumers: the admin UI
 | C4 | Timestamps are ISO-8601 UTC strings, exactly as the registries store them. | **adopted** |
 | C5 | Python `Optional[T] = None` maps to JSON `null` (TS `T | null`). An unknown value is `null`, never `0` or a fabricated default. The UI renders these nulls as **"unknown"**. | **adopted** (allocation on unknown capacity, `state: null`/`subject: null` in eject reasons, `thresholds`/`guard` today) |
 | C6 | The admin UI consumes the control-plane HTTP API only — no direct filesystem or device access (role definition; ADR-0001 §4). | unchanged |
-| C7 | Auth: none yet — deferred to the Phase 5 gateway task (Q1). Until then the API is loopback/admin-path-only. The UI sends no credentials; `createHttpTransport` accepts an optional runtime bearer token for that task. | **deferred** (Q1) |
+| C7 | Auth: the SPR2-A0-07 session gate (ADR-0006) — when a session store is configured, every route except `/openapi.json`, `/api/v1/health`, `/api/v1/auth/login` requires `Authorization: Bearer <token>`. The UI reads the posture from `GET /api/v1/health` (`auth_enabled`), signs in via `POST /api/v1/auth/login`, keeps the bearer **in memory only** (`api/auth.ts` `AuthSessionStore`) and attaches it per request. Console access is `platform_administrator` only (ADR-0008); the server role gate is **pending SPR2-A0-10** (403 `forbidden` / `role_not_permitted`, handled client-side, mocked in tests). See §2.10. | **adopted** (SPR2-A6-08; Q1 resolved by SPR2-A0-07) |
 | C8 | Complete arrays + `generated_at`, no pagination. Filters only where the published contract already has them (`state` on `/volumes`; audit `volume_key`/`category`/`limit` with a `truncated` flag; `count` on list responses). | **adopted** (Q2), extended by `count`/`limit`/`truncated` on `/audit` |
 
 ## 1. Endpoints (reconciled inventory)
@@ -39,7 +39,7 @@ machine-readable schema):
 
 | # | Method + path | Served | UI consumes | Response type (`api/types.ts`) |
 |---|---|---|---|---|
-| 1 | `GET /api/v1/health` | yes | not yet (future status surface) | `HealthResponse` (server-side model) |
+| 1 | `GET /api/v1/health` | yes (public — on the gate allowlist) | yes — **auth posture only** (`auth_enabled`, `auth_posture_note`; SPR2-A6-08, `api/auth.ts`) | `HealthPostureView` (subset of `HealthResponse`) |
 | 2 | `GET /api/v1/volumes[?state=]` | yes | yes | `VolumeListResponse` (`volumes`, `generated_at`, `count`) |
 | 3 | `GET /api/v1/volumes/{volume_key}` | yes | yes | `VolumeDetailResponse` — `allocation` null on unknown capacity; `thresholds`/`guard` **always null** (Q4) |
 | 4 | `GET /api/v1/volumes/{volume_key}/dependencies` | yes (**new route the draft did not anticipate**) | yes (Volumes view — LOW-1 wiring) | `DependencyListResponse` |
@@ -52,6 +52,8 @@ machine-readable schema):
 | 14 | `GET /api/v1/explorer/volume/{volume_key}/files` | yes (read-only) | yes (per-volume §7.7 browse; unknown key → `volume: null` honestly, not an error) | `ExplorerFileListResponseView` |
 | 15 | `GET /api/v1/explorer/reconciliation` | yes (read-only) | yes (§7.7 LATEST single report from the `inventory_scan_applied` audit event; `report: null` = honest unknown) | `ExplorerReconciliationResponseView` |
 | 16 | `POST /api/v1/explorer/scan-ingest` | yes (R2-for-runtime, fail-closed default) | **never** — the read-only client issues GET only | `ScanIngestResponse` (server-side model; not a UI concern) |
+| 17 | `POST /api/v1/auth/login` | yes (SPR2-A0-07; public — on the gate allowlist) | yes — `api/auth.ts` `login()` ONLY (never on `OlympusAdminClient`) | `LoginResponseView` (see §2.10) |
+| 18 | `POST /api/v1/auth/logout` | yes (SPR2-A0-07; gated — needs the bearer) | yes — `api/auth.ts` `logout()` ONLY | `LogoutResponseView` (see §2.10) |
 | — | `GET /openapi.json` | yes | not consumed by the UI | OpenAPI 3 |
 
 Numbering follows the authoritative route inventory in
@@ -510,6 +512,47 @@ note ("mutations stay disabled until authentication exists") on the stub
 copy. `503 mutations_disabled` is therefore a MUTATION-stub concern only —
 it is never rendered as a list-surface error.
 
+### 2.10 Auth gateway — INTEGRATED (SPR2-A0-07) · UI wiring SPR2-A6-08
+
+Source: `controlplane/models.py` `HealthResponse` / `LoginRequest` /
+`LoginResponse` / `LogoutResponse`, `controlplane/auth.py` `AuthMiddleware`,
+controlplane/README.md "Auth posture", ADR-0006. **Every envelope below was
+live-probed** in-process (FastAPI TestClient over `create_app` on main
+`eb52dbd`, real `SessionStore` on a temp DB, the fixture credential verifier
+from `tests/controlplane/_fixtures.py`) — token values redacted here.
+
+| Situation | Status | Body (`error.code` / `details`) | Headers | UI outcome |
+|---|---|---|---|---|
+| health, no store | 200 | `auth_enabled: false`, `auth_posture_note: "AUTH DISABLED: …"` | — | views load, no sign-in; persistent AUTH DISABLED banner with the note verbatim |
+| health, store configured | 200 | `auth_enabled: true`, `auth_posture_note: "AUTH ENABLED: …"` | — | sign-in screen before any view |
+| login ok | 200 | `{generated_at, subject, access_token, token_type: "Bearer", created_at, expires_at, device_label}` (credential never echoed — probed) | — | token → in-memory store; views load |
+| login wrong/blank credential | 401 | `unauthorized` / `{reason: "invalid_credentials"}` (also `verifier_error`, `session_create_failed`) | **no** `WWW-Authenticate` | "Sign-in failed — not accepted" + reason |
+| login subject > 256 chars | 400 | `validation_error` / `{}` | — | "Sign-in request rejected" + message (input also has `maxlength=256`) |
+| login rate-limited | 429 | `rate_limited` / `{reason: "subject_window", retry_after_seconds: 59.99…}` | `Retry-After: 60` | "Too many failed attempts — wait N seconds" (header first, else ceil(details)) |
+| login, no verifier | 503 | `verifier_not_configured` / `{}` | — | "Sign-in unavailable" (degraded, never a success) |
+| login, store fault | 503 | `store_error` / `{reason: "store_error"}` | — | "Sign-in unavailable" |
+| login/logout, no store (gate inactive) | 503 | `unavailable` / `{}` | — | not reached (posture says auth disabled) |
+| gated route, no/bad/revoked/expired bearer | 401 | `unauthorized` / `{reason: missing_authorization \| malformed_authorization \| unknown_scheme \| unknown_session \| expired \| revoked}` | `WWW-Authenticate: Bearer` | token cleared → sign-in with "Your session ended — <reason>" |
+| gated route, store fault | 503 | `store_error` / `{reason: "store_error"}` | — | per-view degraded banner (session kept) |
+| logout ok | 200 | `{generated_at, logged_out: true, subject, revoked_at}` | — | local state cleared → sign-in "Signed out" |
+| logout without/with revoked bearer | 401 | `unauthorized` / `{reason: missing_authorization \| revoked}` | `WWW-Authenticate: Bearer` | local state cleared anyway; "server did not confirm the revocation" |
+| **gated route, role not permitted (ADR-0008)** | 403 | `forbidden` / `{reason: "role_not_permitted"}` | — | **pending SPR2-A0-10 — mocked only, not on main.** Token cleared → sign-in "This account is not permitted to use the admin console." (no automatic re-login) |
+| gated route, role resolver unconfigured/faulty (ADR-0008) | 503 | (pending SPR2-A0-10) | — | per-view degraded banner (existing behavior) |
+
+Guards (`api/guards.ts`): `parseHealthPosture` (status pinned `ok`;
+`auth_enabled` absent → `false` = pre-gateway legacy, present-but-non-boolean
+→ `contract_violation`), `parseLoginResponse` (`token_type` pinned `Bearer`;
+non-empty whitespace-free `access_token`; drift messages **never echo the
+token**), `parseLogoutResponse` (`logged_out` pinned `true`). Deny-reason
+vocabularies mirrored as `AUTH_DENY_REASONS` / `LOGIN_DENY_REASONS`
+(`api/types.ts`).
+
+Token handling (binding): memory only — never `localStorage`,
+`sessionStorage`, cookies, URLs, logs or the DOM; auth calls use
+`credentials: 'omit'` + `cache: 'no-store'`; a reload requires signing in
+again. A 401/403 is acted on only when it answers a request sent with the
+CURRENT bearer (a late deny from an older session is ignored).
+
 ## 3. Error model — ADOPTED (no longer an assumption)
 
 Body shape (every error response, never a stack trace —
@@ -532,6 +575,9 @@ Body shape (every error response, never a stack trace —
 | `admission_policy_error` | `monitoring.policy.AdmissionPolicyError` (422) |
 | `policy_error` | `backup.policy.PolicyError` (the class exists; cannot occur on this read-only surface) |
 | `pruning_not_allowed` | `backup.policy.PruningNotAllowed` (same — cannot occur here) |
+| `store_error` | **503** — session-store fault at the gate or in login (SPR2-A0-07) |
+| `rate_limited` | **429** — login only; `Retry-After` header + `details.retry_after_seconds` |
+| `verifier_not_configured` | **503** — store configured, no credential verifier (login refused; existing sessions still authenticate) |
 | `not_found`, `bad_request`, `unauthorized`, `forbidden`, `unavailable`, `internal` | transport-level, emitted by the API (`controlplane/app.py` `_HTTP_CODE_MAP`). A 405 maps to **`bad_request`** with the explicit message "method not allowed: this API is read-only" — the vocabulary deliberately has no `method_not_allowed` code. A FastAPI request-validation failure (e.g. an out-of-range or non-integer audit `limit` — the `Query(ge=1, le=500)` constraint) **also maps to `bad_request`** ("request does not match the API contract", with the per-field `details` array) — LOW-A, verified live: NOT `validation_error`, which is reserved for the registries' own errors and the `state` filter. |
 
 Client-side only: `contract_violation` — a response failed the shape guard
@@ -566,16 +612,17 @@ storage §13/R1 boundary; the walker itself is a Pi-gated host service);
 decision store → admission decisions list; policy
 store → admission policy GET; Syncthing telemetry + policy store →
 backup/users (Pi-gated); media runtime health + download-queue executor →
-media/status; notification-center → alerts; auth gateway → per-surface
-capability checks + admin-shell gating (identity Q1/Q2 remain open
-architecture decisions — the Roles view lists them as placeholders, not
-decisions).
+media/status; notification-center → alerts. The auth gateway is INTEGRATED
+(SPR2-A0-07; UI sign-in SPR2-A6-08, §2.10); admin-shell gating is decided
+(ADR-0008: `platform_administrator` only) with the server role gate pending
+SPR2-A0-10; per-surface capability checks remain future work (identity
+Q1/Q2 — the Roles view lists them as placeholders, not decisions).
 
 ## 5. Open questions (Q1–Q13) — verdicts per controlplane/README.md §4
 
 | # | Question | Verdict |
 |---|---|---|
-| Q1 | Auth mechanism + which capability gates the UI shell | **deferred** — no auth in this task; the gateway task must evaluate credentials against `identity.is_allowed(_with_explicit_grants)`; a read-only Operator currently holds NO capabilities, so shell gating needs an explicit architecture decision, not a guess |
+| Q1 | Auth mechanism + which capability gates the UI shell | **resolved by SPR2-A0-07** (mechanism: session bearer, ADR-0006; UI wiring SPR2-A6-08 — §2.10) + **ADR-0008** (shell gate: `platform_administrator` only; server role gate **pending SPR2-A0-10**, its 403 `role_not_permitted` already handled client-side) |
 | Q2 | Pagination/filtering for list endpoints | **answered (minimal)** — C8: complete arrays + `generated_at`; filters only where the contract already has them; true pagination deferred until a data volume justifies it |
 | Q3 | SSE vs polling for alerts/admission | **deferred** — no alert/admission store; polling works today against `/admission/evaluate` |
 | Q4 | Volume detail: usage snapshot per volume / ThresholdDecisionView | **answered: not in this task** — `thresholds`/`guard` always null (no telemetry path, no OS commands); vocabularies mirrored so the later telemetry task adds fields without a shape redesign |
@@ -586,5 +633,5 @@ decisions).
 | Q9 | Media status envelope (compose vs runtime) | **deferred** — media group untouched (authoring only; runtime Pi-gated) |
 | Q10 | Download-queue contract | **deferred** — no qBittorrent executor exists |
 | Q11 | Byte-count JSON encoding | **answered: JSON numbers** — C3 adopted (all values far below 2^53) |
-| Q12 | Explorer search dimensions + privacy | **answered (RECONCILED, SPR2-A6-05-r1/r2)** — the search is per-PATH (the §7.6/§11 locate contract, `ExplorerSearchResponse {generated_at, query_path, result}`), not multi-dimension substring matching; the old draft's multi-dimension matching is retired. The A8-11 §5.2 shape drift is RESOLVED against the integrated models + a live probe of `explorer_search` (see §2.8). Privacy restated for the API task: private backup filenames must only be visible to authorized viewers (§6/§12) — no auth exists yet (Q1), the surface is loopback/admin-path-only |
+| Q12 | Explorer search dimensions + privacy | **answered (RECONCILED, SPR2-A6-05-r1/r2)** — the search is per-PATH (the §7.6/§11 locate contract, `ExplorerSearchResponse {generated_at, query_path, result}`), not multi-dimension substring matching; the old draft's multi-dimension matching is retired. The A8-11 §5.2 shape drift is RESOLVED against the integrated models + a live probe of `explorer_search` (see §2.8). Privacy restated for the API task: private backup filenames must only be visible to authorized viewers (§6/§12) — authentication now exists (SPR2-A0-07, resolved Q1); console authorization (ADR-0008) is pending SPR2-A0-10, so per-viewer filtering is still not enforced server-side |
 | Q13 | Per-surface capability checks (no subsumption) | **answered (data served)** — `/identity/capabilities` serves the full 38-cell transcription incl. grant-gated cells; the open identity Q1/Q2 role-scope questions remain architecture decisions (see Q1) |

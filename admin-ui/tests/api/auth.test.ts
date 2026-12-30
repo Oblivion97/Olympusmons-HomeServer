@@ -146,7 +146,7 @@ describe('login()', () => {
     expect(JSON.stringify(store)).not.toContain(ISSUED_TOKEN);
     expect(Object.keys(store)).toEqual([]);
 
-    const [req] = fake.loginRequests();
+    const req = fake.loginRequests()[0]!;
     expect(req.method).toBe('POST');
     expect(req.authorization).toBeNull(); // login never carries a bearer
     expect(req.credentials).toBe('omit');

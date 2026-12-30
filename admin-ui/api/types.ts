@@ -1489,7 +1489,7 @@ export interface IdentityCapabilitiesResponse {
  * (SPR2-A6-08). Source: controlplane/models.py HealthResponse /
  * LoginResponse / LogoutResponse + AUTH_DENY_REASONS / LOGIN_DENY_REASONS;
  * every shape below was LIVE-PROBED in-process (FastAPI TestClient) against
- * main — see CONTRACT.md §2.9.
+ * main — see CONTRACT.md §2.10.
  * ========================================================================= */
 
 /** identity.gateway `authenticate` deny reasons — served in

@@ -1,7 +1,7 @@
 /**
  * SPR2-A6-08 test support: an in-memory fake of the control-plane auth
  * surface. Every envelope below is copied from the LIVE probe of main
- * (FastAPI TestClient, SPR2-A0-07 af33cbc — see api/CONTRACT.md §2.9);
+ * (FastAPI TestClient, SPR2-A0-07 af33cbc — see api/CONTRACT.md §2.10);
  * the 403 `role_not_permitted` shape is the ADR-0008 server role gate
  * (pending SPR2-A0-10, mocked only). Data routes are served by the
  * MockAdapter. No real network.
