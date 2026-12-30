@@ -273,6 +273,55 @@ class OpenContractTests(DbTestBase):
         self.assertEqual(type(caught.exception).__name__, "NotificationSchemaError")
         self.assertEqual(_sha256(self.path), before)
 
+    def test_gutted_same_named_trigger_is_refused(self):
+        """SPR2-A8-21 F-2: names alone are not identity — a same-named
+        trigger with a neutered body is refused with zero writes."""
+        def prepare(path):
+            self.store()
+            with closing(sqlite3.connect(str(path))) as conn:
+                conn.execute("DROP TRIGGER policy_snapshots_no_update")
+                conn.execute("CREATE TRIGGER policy_snapshots_no_update"
+                             " BEFORE UPDATE ON policy_snapshots BEGIN SELECT 1; END")
+                conn.commit()
+        self._assert_refused_zero_write(prepare)
+
+    def test_constraint_stripped_table_with_matching_columns_is_refused(self):
+        """F-2: a ``decisions`` table with the v1 column NAMES but without its
+        CHECK/UNIQUE constraints is not a v1 table."""
+        def unstamped(path):
+            with closing(sqlite3.connect(str(path))) as conn:
+                conn.execute(
+                    "CREATE TABLE decisions (id INTEGER PRIMARY KEY, decision_id TEXT,"
+                    " outcome TEXT, policy_profile TEXT, policy_version INTEGER,"
+                    " reason_codes TEXT, snapshot_fingerprint TEXT, created_at TEXT,"
+                    " acknowledged_by TEXT, acknowledged_at TEXT)")
+                conn.commit()
+        self._assert_refused_zero_write(unstamped)
+        self._cleanup(self.path)
+
+        def stamped(path):
+            self.store()
+            with closing(sqlite3.connect(str(path))) as conn:
+                conn.execute("DROP TABLE audit_events")
+                conn.execute(
+                    "CREATE TABLE audit_events (id INTEGER, occurred_at TEXT, actor TEXT,"
+                    " category TEXT, subject TEXT, event TEXT, details TEXT)")
+                conn.commit()
+        self._assert_refused_zero_write(stamped)
+
+    def test_shipped_ddl_matches_what_sqlite_stores(self):
+        """F-2: the normalized sqlite_master.sql of every own object equals the
+        shipped DDL (the comparison the open contract relies on)."""
+        self.store()
+        with closing(sqlite3.connect(str(self.path))) as conn:
+            stored = {name: sql for name, sql in conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL")}
+        expected = decisions_module._expected_object_sql()
+        self.assertEqual(set(stored), set(expected))
+        for name, sql in stored.items():
+            with self.subTest(object=name):
+                self.assertEqual(decisions_module._normalize_sql(sql), expected[name])
+
     def test_non_sqlite_file_is_refused_with_zero_writes(self):
         def prepare(path):
             Path(path).write_bytes(b"this is not a database\n" * 64)
@@ -461,6 +510,67 @@ class DecisionLifecycleTests(DbTestBase):
                 with self.assertRaises((DecisionValidationError, TypeError)):
                     store.record(decision, **kwargs)
         self.assertEqual(_sha256(self.path), before)
+
+    def test_reason_codes_are_validated_before_any_write(self):
+        """SPR2-A8-21 F-3: only the stable §9.1 reason-code vocabulary is
+        persisted — free text (a stream title), oversized or unknown codes and
+        unbounded lists are refused with nothing written."""
+        store = self.store()
+        before = _sha256(self.path)
+        bad_code_sets = (
+            ("Alice's Holiday Video 2026.mkv",),
+            ("a" * 10_000,),
+            ("cpu_load_high", "x" * 65),
+            ("made_up_code",),
+            ("CPU_LOAD_HIGH",),
+            ("metric_unknown",) * (decisions_module.DECISION_MAX_REASON_CODES + 1),
+        )
+        for codes in bad_code_sets:
+            with self.subTest(codes=codes[0][:20], n=len(codes)):
+                decision = Decision(outcome=AdmissionOutcome.ALLOW_WITH_WARNING,
+                                    reasons=tuple(Reason(code=c) for c in codes))
+                with self.assertRaises(DecisionValidationError):
+                    store.record(decision, snapshot=busy_snapshot(),
+                                 policy_profile=PROFILE, actor="engine")
+        self.assertEqual(_sha256(self.path), before)
+        self.assertNotIn(b"Alice", Path(self.path).read_bytes())
+
+    def test_repeated_vocabulary_codes_within_the_bound_are_accepted(self):
+        codes = ("metric_unknown",) * decisions_module.DECISION_MAX_REASON_CODES
+        decision = Decision(outcome=AdmissionOutcome.ALLOW_WITH_WARNING,
+                            reasons=tuple(Reason(code=c) for c in codes))
+        record = self.store().record(decision, snapshot=busy_snapshot(),
+                                     policy_profile=PROFILE, actor="engine")
+        self.assertEqual(record.reason_codes, codes)
+
+    def test_vocabulary_matches_the_readme_and_the_live_engine(self):
+        """The store's vocabulary is the README's published list, and every
+        code the live engine emits across a spread of snapshots is in it."""
+        import re
+        from monitoring import ADMISSION_REASON_CODES
+        readme = (Path(__file__).resolve().parents[2] / "monitoring"
+                  / "README.md").read_text(encoding="utf-8")
+        section = readme.split("### Reason-code vocabulary (stable)")[1]
+        section = section.split("## Policy shape")[0]
+        self.assertEqual(set(re.findall(r"`([a-z0-9_]+)`", section)),
+                         set(ADMISSION_REASON_CODES))
+        seen = set()
+        for cpu in (Reading.unknown(), Reading.ok(10.0), Reading.ok(85.0),
+                    Reading.ok(95.0), Reading.degraded(50.0)):
+            for transcode in (False, True):
+                for is_4k in (None, False, True):
+                    for dp in (None, False, True):
+                        snapshot = busy_snapshot(cpu_percent=cpu,
+                                                 requires_transcode=transcode,
+                                                 media_is_4k=is_4k,
+                                                 direct_play_possible=dp)
+                        for policy in (DEFAULT_ADMISSION_POLICY,
+                                       AdmissionPolicy(network_reserve_kbps=1e9)):
+                            seen.update(evaluate_admission(snapshot, policy).reason_codes)
+        seen.update(evaluate_admission(ResourceSnapshot(),
+                                       DEFAULT_ADMISSION_POLICY).reason_codes)
+        self.assertTrue(seen)
+        self.assertLessEqual(seen, set(ADMISSION_REASON_CODES))
 
     def test_unknown_policy_version_is_refused(self):
         store = self.store()
@@ -709,6 +819,42 @@ class PolicySnapshotTests(DbTestBase):
                     with self.assertRaises(sqlite3.DatabaseError):
                         conn.execute(sql)
         self.assertEqual(store.get(1).change_reason, "a")
+
+    def test_replace_and_upsert_cannot_rewrite_a_snapshot(self):
+        """SPR2-A8-21 F-1: REPLACE's implicit delete skips DELETE triggers —
+        a BEFORE INSERT guard must abort every rewrite form."""
+        store = self.policies()
+        snap, _ = store.append(DEFAULT_ADMISSION_POLICY, changed_by="admin",
+                               change_reason="genuine")
+        forged = AdmissionPolicy(cpu_percent_warning=70.0)
+        text, digest = decisions_module._canonical_policy(forged)
+        values = (1, 1, text, digest, "mallory", "forged", T1)
+        columns = ("(policy_version, format_version, policy_json, policy_digest,"
+                   " changed_by, change_reason, created_at)")
+        statements = (
+            f"INSERT OR REPLACE INTO policy_snapshots {columns} VALUES (?,?,?,?,?,?,?)",
+            f"REPLACE INTO policy_snapshots {columns} VALUES (?,?,?,?,?,?,?)",
+            f"INSERT INTO policy_snapshots {columns} VALUES (?,?,?,?,?,?,?)"
+            " ON CONFLICT(policy_version) DO UPDATE SET policy_json = excluded.policy_json,"
+            " policy_digest = excluded.policy_digest, changed_by = excluded.changed_by",
+        )
+        with closing(sqlite3.connect(str(self.path))) as conn:
+            for sql in statements:
+                with self.subTest(sql=sql.split(" ")[0:3]):
+                    with self.assertRaises(sqlite3.DatabaseError):
+                        conn.execute(sql, values)
+        reread = store.get(1)
+        self.assertEqual(reread, snap)
+        self.assertEqual(reread.changed_by, "admin")
+        self.assertEqual(reread.policy, DEFAULT_ADMISSION_POLICY)
+
+    def test_new_versions_still_append_after_the_insert_guard(self):
+        store = self.policies()
+        store.append(DEFAULT_ADMISSION_POLICY, changed_by="admin", change_reason="a")
+        second, created = store.append(AdmissionPolicy(cpu_percent_warning=70.0),
+                                       changed_by="admin", change_reason="b")
+        self.assertTrue(created)
+        self.assertEqual(second.policy_version, 2)
 
     def test_no_mutation_api_exists(self):
         for name in ("update", "delete", "remove", "set_active", "replace"):

@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Iterator, List, Optional, Tuple
 
-from .decision import AdmissionOutcome, Decision
+from .decision import ADMISSION_REASON_CODES, AdmissionOutcome, Decision
 from .policy import (
     POLICY_JSON_FORMAT_VERSION,
     AdmissionPolicy,
@@ -50,6 +50,7 @@ from .snapshot import ResourceSnapshot
 __all__ = [
     "DECISION_LIST_DEFAULT_LIMIT",
     "DECISION_LIST_MAX_LIMIT",
+    "DECISION_MAX_REASON_CODES",
     "DECISION_SCHEMA_NAME",
     "DECISION_SCHEMA_STATEMENTS",
     "DECISION_SCHEMA_VERSION",
@@ -74,6 +75,12 @@ DECISION_SCHEMA_VERSION = 1
 #: list_recent()/list() caps: default page and hard maximum (refused above).
 DECISION_LIST_DEFAULT_LIMIT = 50
 DECISION_LIST_MAX_LIMIT = 500
+
+#: Reason-code bounds (SPR2-A8-21 F-3): at most this many codes per decision,
+#: each a vocabulary token of at most _REASON_CODE_MAX_LEN characters.
+DECISION_MAX_REASON_CODES = 64
+_REASON_CODE_MAX_LEN = 64
+_REASON_CODE_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
 
 #: Fingerprint canonical-form version (bump = new digests, documented).
 _FINGERPRINT_VERSION = 1
@@ -108,6 +115,15 @@ _POLICY_NO_UPDATE_DDL = (
 _POLICY_NO_DELETE_DDL = (
     "CREATE TRIGGER IF NOT EXISTS policy_snapshots_no_delete"
     " BEFORE DELETE ON policy_snapshots"
+    " BEGIN SELECT RAISE(ABORT, 'policy_snapshots is append-only'); END"
+)
+_POLICY_NO_REPLACE_DDL = (
+    # SPR2-A8-21 F-1: REPLACE / INSERT OR REPLACE delete the conflicting row
+    # WITHOUT firing DELETE triggers; refuse any insert of an existing version.
+    "CREATE TRIGGER IF NOT EXISTS policy_snapshots_no_replace"
+    " BEFORE INSERT ON policy_snapshots"
+    " WHEN EXISTS (SELECT 1 FROM policy_snapshots"
+    " WHERE policy_version = NEW.policy_version)"
     " BEGIN SELECT RAISE(ABORT, 'policy_snapshots is append-only'); END"
 )
 _DECISIONS_DDL = (
@@ -145,6 +161,7 @@ DECISION_SCHEMA_STATEMENTS: Tuple[str, ...] = (
     _POLICY_SNAPSHOTS_DDL,
     _POLICY_NO_UPDATE_DDL,
     _POLICY_NO_DELETE_DDL,
+    _POLICY_NO_REPLACE_DDL,
     _DECISIONS_DDL,
     _DECISIONS_INDEX_DDL,
     _AUDIT_DDL,
@@ -168,10 +185,40 @@ _EXPECTED_COLUMNS = {
 }
 _OWN_OBJECTS = {
     "table": frozenset(_EXPECTED_COLUMNS),
-    "trigger": frozenset({"policy_snapshots_no_update", "policy_snapshots_no_delete"}),
+    "trigger": frozenset({
+        "policy_snapshots_no_update",
+        "policy_snapshots_no_delete",
+        "policy_snapshots_no_replace",
+    }),
     "index": frozenset({"idx_decisions_outcome_profile"}),
     "view": frozenset(),
 }
+
+
+
+
+def _normalize_sql(sql: str) -> str:
+    """Normalize DDL text for comparison with ``sqlite_master.sql``.
+
+    SQLite stores the CREATE statement as written, minus ``IF NOT EXISTS``;
+    normalization drops that clause and collapses whitespace — nothing else
+    (case, quoting, constraint text are compared verbatim, so a stripped
+    CHECK/UNIQUE or a gutted trigger body never matches).
+    """
+    text = " ".join(sql.split())
+    for kind in ("TABLE", "TRIGGER", "INDEX"):
+        text = text.replace(f"CREATE {kind} IF NOT EXISTS ", f"CREATE {kind} ", 1)
+    return text
+
+
+def _ddl_object_name(statement: str) -> str:
+    words = _normalize_sql(statement).split(" ")
+    return words[2]  # CREATE <KIND> <name> ...
+
+
+def _expected_object_sql() -> dict:
+    """``{object name: normalized DDL}`` for every shipped schema object."""
+    return {_ddl_object_name(s): _normalize_sql(s) for s in DECISION_SCHEMA_STATEMENTS}
 
 
 # ---------------------------------------------------------------------------
@@ -262,6 +309,32 @@ def _validate_profile(value) -> str:
             "starting with a letter or digit"
         )
     return value
+
+
+def _validate_reason_codes(codes) -> Tuple[str, ...]:
+    """F-3: bounded count; each a bounded token from the §9.1 vocabulary."""
+    codes = tuple(codes)
+    if not codes:
+        raise DecisionValidationError("reason_codes must not be empty")
+    if len(codes) > DECISION_MAX_REASON_CODES:
+        raise DecisionValidationError(
+            f"at most {DECISION_MAX_REASON_CODES} reason codes per decision"
+        )
+    for code in codes:
+        if (
+            not isinstance(code, str)
+            or not 1 <= len(code) <= _REASON_CODE_MAX_LEN
+            or not set(code) <= _REASON_CODE_CHARS
+        ):
+            raise DecisionValidationError(
+                "reason codes must be lowercase snake_case tokens of at most "
+                f"{_REASON_CODE_MAX_LEN} characters (never free text)"
+            )
+        if code not in ADMISSION_REASON_CODES:
+            raise DecisionValidationError(
+                f"reason code {code!r} is not in the published §9.1 vocabulary"
+            )
+    return codes
 
 
 def _is_hex64(value) -> bool:
@@ -380,12 +453,8 @@ class DecisionRecord:
         if not isinstance(self.outcome, AdmissionOutcome):
             raise DecisionValidationError("outcome must be an AdmissionOutcome")
         _validate_profile(self.policy_profile)
-        codes = tuple(self.reason_codes)
-        if not codes or not all(isinstance(code, str) and code for code in codes):
-            raise DecisionValidationError(
-                "reason_codes must be a non-empty sequence of non-empty strings"
-            )
-        object.__setattr__(self, "reason_codes", codes)
+        object.__setattr__(self, "reason_codes",
+                           _validate_reason_codes(self.reason_codes))
         if not _is_hex64(self.snapshot_fingerprint):
             raise DecisionValidationError("snapshot_fingerprint must be 64 lowercase hex")
         _parse_aware(self.created_at, "created_at")
@@ -593,6 +662,22 @@ class _DecisionDatabase:
                     raise DecisionSchemaError(
                         f"table {table!r} exists with a non-decision shape (columns "
                         f"{sorted(actual)}); refusing to touch this database"
+                    )
+            # F-2 (SPR2-A8-21): names + columns are not identity — every own
+            # object's stored DDL must equal the shipped DDL (constraints,
+            # trigger bodies, index columns), else refuse with zero writes.
+            expected_sql = _expected_object_sql()
+            for row in conn.execute(
+                "SELECT type, name, sql FROM sqlite_master"
+                " WHERE name NOT LIKE 'sqlite_%'"
+            ).fetchall():
+                stored = row["sql"]
+                if (stored is None or row["name"] not in expected_sql
+                        or _normalize_sql(stored) != expected_sql[row["name"]]):
+                    raise DecisionSchemaError(
+                        f"{row['type']} {row['name']!r} exists with a definition "
+                        "that differs from decision-schema v1; refusing to touch "
+                        "this database"
                     )
             if "schema_version" in tables:
                 rows = conn.execute(

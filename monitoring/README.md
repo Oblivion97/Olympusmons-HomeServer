@@ -576,7 +576,10 @@ policy_snapshots (policy_version INTEGER PK >= 1, format_version INTEGER = 1,
                   policy_json TEXT  -- canonical policy-format-v1 JSON,
                   policy_digest TEXT -- sha256 hex of policy_json,
                   changed_by TEXT, change_reason TEXT, created_at TEXT)
-                  + triggers policy_snapshots_no_update / _no_delete (append-only)
+                  + triggers policy_snapshots_no_update / _no_delete / _no_replace
+                    (append-only: UPDATE, DELETE, and any INSERT of an existing
+                    version — REPLACE / INSERT OR REPLACE skip DELETE triggers,
+                    so _no_replace aborts them; UPSERT hits _no_update/_no_replace)
 decisions        (id INTEGER PK, decision_id TEXT UNIQUE, outcome TEXT IN (allow,
                   allow_with_warning, temporarily_reject), policy_profile TEXT,
                   policy_version INTEGER NULL REFERENCES policy_snapshots,
@@ -590,8 +593,12 @@ audit_events     (id, occurred_at, actor, category, subject NULL, event, details
 input refused). `decision_id` is opaque (`dec_` + 32 hex from
 `secrets.token_hex`) — clients must not parse it. `policy_profile` is a token
 (`[a-z0-9_.-]`, 1–64, today `default_conservative_9_4` as served by the
-evaluate route). `reason_codes` are the stable §9.1 reason-code vocabulary
-above — **only codes are persisted, never `Reason.detail` text** (a test
+evaluate route). `reason_codes` are **validated against** the stable §9.1
+reason-code vocabulary above (`ADMISSION_REASON_CODES`; tests pin parity with
+this README and with the codes the live engine emits): lowercase tokens of at
+most 64 chars, at most `DECISION_MAX_REASON_CODES` (64) per decision —
+free text, oversized or unknown codes are refused before any write (F-3,
+SPR2-A8-21). **Only codes are persisted, never `Reason.detail` text** (a test
 scans the raw DB file for private strings). `acknowledged_by`/`_at` are set
 together or not at all. `policy_version` (optional) must name an existing
 snapshot. Any change to these columns or meanings is a new schema version
@@ -602,8 +609,11 @@ open raises `DecisionSchemaError` with **zero writes** (sha256-identical
 file, stable repeated opens): a `schema_version` naming another schema or
 version; any table/view/trigger/index that is not a decision-schema object
 (so a notification DB is refused here and a decision DB is refused by
-`NotificationStore`); an own-named table with a foreign column set; a file
-that is not SQLite. Only an empty DB or an interrupted v1 init whose objects
+`NotificationStore`); an own-named table with a foreign column set; **any
+own-named object whose stored DDL (`sqlite_master.sql`, normalized only by
+dropping `IF NOT EXISTS` and collapsing whitespace) differs from the shipped
+DDL** — a gutted trigger body or a table stripped of its CHECK/UNIQUE
+constraints is refused (F-2, SPR2-A8-21); a file that is not SQLite. Only an empty DB or an interrupted v1 init whose objects
 all match receives the atomic recovery DDL. Mutations run in `BEGIN
 IMMEDIATE` and return the state just committed (F-6); corrupt persisted rows
 (bad JSON, unknown outcome, half an ack, tampered policy digest) raise
@@ -635,7 +645,7 @@ decisions.events(subject=record.decision_id, category=..., limit=100)
 | `ack` | `authorized_actors` (exact match) | sets both stamps; repeat = audited `decision_ack_noop` (first stamps kept); unauthorized → `DecisionPermissionError`, unknown id → `DecisionNotFound`, both audited `decision_ack_refused` with `subject=NULL` + id in details (F-4 style) |
 | `list_recent` | read | newest recorded first; filters AND-combined; default 50, hard max 500 (`DECISION_LIST_MAX_LIMIT`; above it → `DecisionValidationError`, never silently clamped) |
 | `append` | `changed_by` ∈ `authorized_actors` | next `policy_version` (1, 2, …); identical to the LATEST digest → audited `policy_snapshot_unchanged`, `created=False`; reverting to an older policy appends a new version; refusals audited `policy_snapshot_refused` |
-| update/delete/activate | — | **do not exist** (no API; DB triggers abort UPDATE/DELETE). Which policy is *live* stays a separate, owner-approved surface |
+| update/delete/activate | — | **do not exist** (no API; DB triggers abort UPDATE, DELETE and REPLACE/re-INSERT of an existing version). Which policy is *live* stays a separate, owner-approved surface |
 
 **Contract for the API-wiring follow-up (CONTRACT.md rows now have a
 substrate):** `GET /api/v1/admission/decisions` → `list_recent(...)` serving

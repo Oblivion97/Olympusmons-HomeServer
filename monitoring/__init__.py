@@ -59,6 +59,7 @@ from .channels import (
     TelegramChannel,
 )
 from .decision import (
+    ADMISSION_REASON_CODES,
     AdmissionOutcome,
     AlternativeKind,
     AlternativeOption,
@@ -72,6 +73,7 @@ from .decision import (
 from .decisions import (
     DECISION_LIST_DEFAULT_LIMIT,
     DECISION_LIST_MAX_LIMIT,
+    DECISION_MAX_REASON_CODES,
     DECISION_SCHEMA_NAME,
     DECISION_SCHEMA_STATEMENTS,
     DECISION_SCHEMA_VERSION,
@@ -129,6 +131,7 @@ __all__ = [
     # admission
     "evaluate_admission",
     # decision
+    "ADMISSION_REASON_CODES",
     "AdmissionOutcome",
     "AlternativeKind",
     "AlternativeOption",
@@ -200,6 +203,7 @@ __all__ = [
     # decision log + policy snapshots (SPR2-A7-06, decision-schema v1)
     "DECISION_LIST_DEFAULT_LIMIT",
     "DECISION_LIST_MAX_LIMIT",
+    "DECISION_MAX_REASON_CODES",
     "DECISION_SCHEMA_NAME",
     "DECISION_SCHEMA_STATEMENTS",
     "DECISION_SCHEMA_VERSION",

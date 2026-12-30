@@ -15,6 +15,7 @@ from enum import Enum
 from typing import Optional, Tuple
 
 __all__ = [
+    "ADMISSION_REASON_CODES",
     "AdmissionOutcome",
     "AlternativeKind",
     "AlternativeOption",
@@ -25,6 +26,44 @@ __all__ = [
     "protection_index",
     "protection_sequence",
 ]
+
+
+#: The stable §9.1 reason-code vocabulary (monitoring/README.md "Reason-code
+#: vocabulary").  The engine emits only these; the decision store persists
+#: only these (SPR2-A8-21 F-3).  Tests pin parity with the README and with
+#: the codes the live engine emits.
+ADMISSION_REASON_CODES = frozenset({
+    "within_envelope",
+    "policy_defaults_require_benchmark_evidence",
+    "stream_cap_reached",
+    "total_stream_cap_reached",
+    "transcode_not_permitted_by_policy",
+    "transcode_cap_reached",
+    "transcode_4k_not_planned",
+    "software_transcode_discouraged",
+    "direct_play_4k_conditional",
+    "cpu_load_high",
+    "cpu_load_critical",
+    "cpu_trend_rising",
+    "memory_pressure_high",
+    "memory_pressure_critical",
+    "temperature_high",
+    "temperature_critical",
+    "thermal_throttling_active",
+    "network_bandwidth_insufficient",
+    "network_reserve_below_floor",
+    "disk_read_latency_high",
+    "disk_read_latency_critical",
+    "disk_queue_depth_high",
+    "disk_queue_depth_critical",
+    "metric_unknown",
+    "metric_degraded",
+    "snapshot_inconsistent_direct_play",
+    "active_streams_reported",
+    "background_workload_active",
+    "backup_throttling_forbidden_by_policy",
+    "sustained_pressure_reported",
+})
 
 
 class AdmissionOutcome(str, Enum):
