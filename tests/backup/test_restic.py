@@ -78,13 +78,45 @@ def _sftp_repo(**kw):
 class RepoSpecTests(unittest.TestCase):
     def test_local_layout(self):
         repo = _repo()
-        self.assertEqual(repo.server_path(), f"{ROOT}/restic/alice")
-        self.assertEqual(repo.repo_uri(), f"{ROOT}/restic/alice")
+        self.assertEqual(repo.server_path(), f"{ROOT}/restic/alice/repo")
+        self.assertEqual(repo.repo_uri(), f"{ROOT}/restic/alice/repo")
         self.assertEqual(repo.scratch_target(), f"{ROOT}/scratch/alice")
 
     def test_rel_path_and_trailing_slash(self):
-        repo = _repo(backup_root="/mnt/backup/", rel_path="repo")
-        self.assertEqual(repo.server_path(), "/mnt/backup/restic/alice/repo")
+        repo = _repo(backup_root="/mnt/backup/", rel_path="docs", chroot_rel_path="docs")
+        self.assertEqual(repo.server_path(), "/mnt/backup/restic/alice/docs")
+
+    def test_default_repo_dir_matches_runbook(self):
+        # F-5 (SPR2-A8-19): the default spec names the user-owned repo dir
+        # restic/<user>/repo, never the root-owned chroot restic/<user>.
+        repo = _repo()
+        self.assertEqual(repo.rel_path, "repo")
+        self.assertEqual(repo.chroot_rel_path, "repo")
+        self.assertEqual(_sftp_repo().repo_uri(), "sftp:alice@__PI_HOST__:repo")
+
+    def test_empty_rel_path_refused(self):
+        # The chroot itself is never a repository.
+        with self.assertRaises(ValueError):
+            _repo(rel_path="", chroot_rel_path="")
+
+    def test_rel_path_and_chroot_path_must_name_same_repo(self):
+        with self.assertRaises(ResticError):
+            _sftp_repo(rel_path="other", chroot_rel_path="repo")
+        with self.assertRaises(ResticError):
+            _sftp_repo(rel_path="repo", chroot_rel_path="other")
+        with self.assertRaises(ResticError):
+            _repo(rel_path="repo", chroot_rel_path="other")
+        spec = _sftp_repo(rel_path="docs", chroot_rel_path="docs")
+        self.assertEqual(spec.server_path(), f"{ROOT}/restic/alice/docs")
+        self.assertEqual(spec.repo_uri(), "sftp:alice@__PI_HOST__:docs")
+
+    def test_control_characters_refused_in_repo_paths(self):
+        # F-3 (SPR2-A8-19): C0 controls and DEL never reach argv.
+        for bad in ("a\nb", "a\x1bb", "a\x7fb", "a\x00b", "a\tb", "a\rb"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                _repo(rel_path=bad, chroot_rel_path=bad)
+            with self.subTest(chroot=bad), self.assertRaises(ValueError):
+                _sftp_repo(rel_path=bad, chroot_rel_path=bad)
 
     def test_module_level_scratch_target(self):
         self.assertEqual(restic.scratch_target(ROOT, "bob"), f"{ROOT}/scratch/bob")
@@ -141,8 +173,6 @@ class RepoSpecTests(unittest.TestCase):
     def test_local_refuses_sftp_fields(self):
         with self.assertRaises(ResticError):
             _repo(sftp_host="pi.lan")
-        with self.assertRaises(ResticError):
-            _repo(chroot_rel_path="repo")
 
     def test_cross_user_ssh_login_refused(self):
         with self.assertRaises(ResticError):
@@ -164,7 +194,7 @@ class RepoSpecTests(unittest.TestCase):
             lambda: build_dump_command(raw, PW, "latest", "a.txt"),
             lambda: build_snapshots_command(raw, PW),
             lambda: build_forget_command(raw, PW, _policy()),
-            lambda: build_prune_command(raw, PW, authorize_prune(_policy(), "owner OK")),
+            lambda: build_prune_command(raw, PW, authorize_prune(_repo(), _policy(), "owner OK")),
         )
         for call in calls:
             with self.assertRaises(ResticError):
@@ -190,7 +220,7 @@ class PasswordEnvTests(unittest.TestCase):
 
     def test_password_env_name_never_in_argv(self):
         argvs = _all_non_prune_argvs() + [
-            build_prune_command(_repo(), PW, authorize_prune(_policy(), "owner OK"))
+            build_prune_command(_repo(), PW, authorize_prune(_repo(), _policy(), "owner OK"))
         ]
         for argv in argvs:
             for element in argv:
@@ -281,7 +311,7 @@ class ForgetAndPruneTests(unittest.TestCase):
         argv = build_forget_command(_repo(), PW, _policy(4, 60), tags=("pc",))
         self.assertEqual(
             argv,
-            ("restic", "forget", "--repo", f"{ROOT}/restic/alice",
+            ("restic", "forget", "--repo", f"{ROOT}/restic/alice/repo",
              "--keep-last", "4", "--keep-within", "60d", "--tag", "pc"),
         )
         self.assertNotIn("--prune", argv)
@@ -304,24 +334,50 @@ class ForgetAndPruneTests(unittest.TestCase):
 
     def test_authorize_prune_requires_policy_and_owner_approval(self):
         with self.assertRaises(PruningNotAllowed):
-            authorize_prune(None, "owner OK")
+            authorize_prune(_repo(), None, "owner OK")
         for approval in ("", "   ", None):
             with self.subTest(approval=approval), self.assertRaises(PruningNotAllowed):
-                authorize_prune(_policy(), approval)
+                authorize_prune(_repo(), _policy(), approval)
 
     def test_owner_approval_secret_shape_refused(self):
         with self.assertRaises(ResticError):
-            authorize_prune(_policy(), "approved, password=hunter2")
+            authorize_prune(_repo(), _policy(), "approved, password=hunter2")
 
     def test_prune_argv(self):
-        plan = authorize_prune(_policy(2), "owner approved 2026-12-30 (R3)")
+        plan = authorize_prune(_repo(), _policy(2), "owner approved 2026-12-30 (R3)")
         self.assertEqual(plan.authorized_by, "owner@2026-12-30T00:00:00Z")
         argv = build_prune_command(_repo(), PW, plan)
         self.assertEqual(
             argv,
-            ("restic", "forget", "--repo", f"{ROOT}/restic/alice",
+            ("restic", "forget", "--repo", f"{ROOT}/restic/alice/repo",
              "--keep-last", "2", "--prune"),
         )
+
+    def test_prune_plan_bound_to_its_repo(self):
+        # F-1 (SPR2-A8-19): one owner approval never prunes another repo.
+        plan = authorize_prune(_repo(), _policy(3, 30), "owner approved prune of alice")
+        self.assertEqual(plan.repo, _repo())
+        for other in (_repo(username="bob"), _repo(rel_path="docs", chroot_rel_path="docs"),
+                      _repo(backup_root="/mnt/other")):
+            with self.subTest(other=other), self.assertRaises(PruningNotAllowed):
+                build_prune_command(other, PW, plan)
+        build_prune_command(_repo(), PW, plan)  # its own repo still composes
+
+    def test_authorize_prune_requires_repo_spec(self):
+        for bad in (None, f"{ROOT}/restic/alice/repo", _policy()):
+            with self.subTest(bad=bad), self.assertRaises(PruningNotAllowed):
+                authorize_prune(bad, _policy(), "owner OK")
+
+    def test_forged_attribution_refused(self):
+        # F-6 (SPR2-A8-19): authorized_by must be the policy's own attribution.
+        plan = authorize_prune(_repo(), _policy(), "owner OK")
+        with self.assertRaises(PruningNotAllowed):
+            dataclasses.replace(plan, authorized_by="nobody")
+        other = RetentionPolicy(approved_by="mallory", approved_at="2026-12-30T00:00:00Z",
+                                reason="r", keep_last_versions=1)
+        with self.assertRaises(PruningNotAllowed):
+            dataclasses.replace(plan, retention_policy=other,
+                                keep_flags=retention_flags(other))
 
     def test_prune_requires_plan(self):
         policy = _policy()
@@ -330,13 +386,13 @@ class ForgetAndPruneTests(unittest.TestCase):
                 build_prune_command(_repo(), PW, bad)
 
     def test_forged_plan_flags_refused(self):
-        plan = authorize_prune(_policy(5), "owner OK")
+        plan = authorize_prune(_repo(), _policy(5), "owner OK")
         object.__setattr__(plan, "keep_flags", ("--keep-last", "1"))
         with self.assertRaises(PruningNotAllowed):
             build_prune_command(_repo(), PW, plan)
 
     def test_plan_policy_tampered_after_authorization_refused(self):
-        plan = authorize_prune(_policy(5), "owner OK")
+        plan = authorize_prune(_repo(), _policy(5), "owner OK")
         object.__setattr__(plan.retention_policy, "keep_last_versions", 1)
         with self.assertRaises(PruningNotAllowed):
             build_prune_command(_repo(), PW, plan)
@@ -363,7 +419,7 @@ class BackupCommandTests(unittest.TestCase):
 
     def test_optional_flags_off_by_default(self):
         argv = build_backup_command(_repo(), ["/data"], PW)
-        self.assertEqual(argv, ("restic", "backup", "--repo", f"{ROOT}/restic/alice", "/data"))
+        self.assertEqual(argv, ("restic", "backup", "--repo", f"{ROOT}/restic/alice/repo", "/data"))
 
     def test_source_refusals(self):
         for source in ("/data", None, (), [], ("../etc",), ("C:\\Users\\..\\bob",),
@@ -391,14 +447,16 @@ class CheckCommandTests(unittest.TestCase):
         )
 
     def test_read_data_subset_values(self):
-        for value in ("1%", "5%", "100%", "1/50", "3/7"):
+        for value in ("1%", "5%", "25%", "1/4", "1/50", "2/8", "3/12"):
             with self.subTest(value=value):
                 argv = build_check_command(_repo(), PW, read_data_subset=value)
                 self.assertEqual(argv[-1], f"--read-data-subset={value}")
 
     def test_read_data_subset_refusals(self):
-        for value in ("0%", "101%", "all", "100", "0/5", "1/0", "1/1000", "-5%", "5 %",
-                      "", "5%;rm", 5):
+        for value in ("0%", "26%", "50%", "100%", "101%", "all", "100", "0/5", "1/0",
+                      "1/1000", "-5%", "5 %", "", "5%;rm", 5,
+                      # F-2 (SPR2-A8-19): fractions must stay bounded too
+                      "1/1", "2/1", "5/5", "3/4", "1/2", "1/3", "2/7"):
             with self.subTest(value=value), self.assertRaises(ResticError):
                 build_check_command(_repo(), PW, read_data_subset=value)
 
@@ -408,7 +466,7 @@ class SnapshotsCommandTests(unittest.TestCase):
         argv = build_snapshots_command(_repo(), PW, tags=("forget", "pc"))
         self.assertEqual(
             argv,
-            ("restic", "snapshots", "--repo", f"{ROOT}/restic/alice",
+            ("restic", "snapshots", "--repo", f"{ROOT}/restic/alice/repo",
              "--tag", "forget", "--tag", "pc"),
         )
 
@@ -451,7 +509,10 @@ class RestoreCommandTests(unittest.TestCase):
                        f"{ROOT}/scratch/alicex", f"{ROOT}/users/alice",
                        f"{ROOT}/scratch/alice/../bob", f"{ROOT}/scratch/alice/./x",
                        f"{ROOT}//scratch/alice", "scratch/alice", "C:\\scratch",
-                       f"{ROOT}/scratch/alice/a b", "", None):
+                       f"{ROOT}/scratch/alice/a b", "", None,
+                       # F-3 (SPR2-A8-19): control characters
+                       f"{ROOT}/scratch/alice/a\x1bb", f"{ROOT}/scratch/alice/a\x00b",
+                       f"{ROOT}/scratch/alice/a\x7fb", f"{ROOT}/scratch/alice/a\nb"):
             with self.subTest(target=target), self.assertRaises(ResticError):
                 build_restore_command(_repo(), PW, "latest", "a.txt", target)
 
@@ -464,7 +525,7 @@ class RestoreCommandTests(unittest.TestCase):
     def test_file_path_refusals(self):
         for path in ("/etc/passwd", "../x", "a/../../b", "a\\b", "a//b", "*", "docs/*.txt",
                      "a?.txt", "[ab].txt", "-x", "", None, " a.txt", "a\tb",
-                     "password=hunter2"):
+                     "password=hunter2", "a\x00b", "a\x1bb", "a\x7fb", "a\nb"):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 build_restore_command(_repo(), PW, "latest", path, self.SCRATCH)
 
@@ -478,7 +539,7 @@ class DumpCommandTests(unittest.TestCase):
     def test_shape(self):
         self.assertEqual(
             build_dump_command(_repo(), PW, "abcd1234", "docs/My File.txt"),
-            ("restic", "dump", "--repo", f"{ROOT}/restic/alice", "abcd1234",
+            ("restic", "dump", "--repo", f"{ROOT}/restic/alice/repo", "abcd1234",
              "docs/My File.txt"),
         )
 
