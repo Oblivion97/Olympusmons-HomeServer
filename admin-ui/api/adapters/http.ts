@@ -55,8 +55,13 @@ export interface BearerSession {
   bearer(): string | null;
   /** A gated route answered 401 (session gate) or 403 (console role gate).
    *  `sentToken` is the bearer that request carried (null = none was sent);
-   *  `reason` is the envelope's `details.reason`, if any. */
-  handleDenied(status: 401 | 403, sentToken: string | null, reason: string | null): void;
+   *  `reason` is the envelope's `details.reason`, `code` its `error.code`. */
+  handleDenied(
+    status: 401 | 403,
+    sentToken: string | null,
+    reason: string | null,
+    code: string,
+  ): void;
 }
 
 /** Resolve `path` (+ query) against a control-plane base URL. An empty base
@@ -126,7 +131,12 @@ export function createHttpTransport(options: HttpTransportOptions): AdminTranspo
         if (response.status === 401 || response.status === 403) {
           // Gate deny: the session decides whether this ends the CURRENT
           // sign-in (expired / revoked / not permitted to use the console).
-          options.session?.handleDenied(response.status, sentToken, denyReason(problem.details));
+          options.session?.handleDenied(
+            response.status,
+            sentToken,
+            denyReason(problem.details),
+            problem.code,
+          );
         }
         throw problem;
       }

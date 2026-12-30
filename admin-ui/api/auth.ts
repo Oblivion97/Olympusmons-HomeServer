@@ -62,6 +62,14 @@ export class AuthSessionStore implements BearerSession {
   #token: string | null = null;
   #info: SessionInfo | null = null;
   readonly #listeners = new Set<Listener>();
+  #revoker: ((token: string) => void) | null = null;
+
+  /** Best-effort server revocation used after a console-role deny
+   *  (`createAuthApi` installs it). It receives the ended token directly —
+   *  never via the store — and its outcome is ignored (SPR2-A8-20 F-2). */
+  setRevoker(revoker: ((token: string) => void) | null): void {
+    this.#revoker = revoker;
+  }
 
   /** The current bearer (transport use only). */
   bearer(): string | null {
@@ -92,12 +100,32 @@ export class AuthSessionStore implements BearerSession {
    * under an older (already ended) session is ignored, so it can never kill
    * a newer sign-in or overwrite the sign-out message.
    */
-  handleDenied(status: 401 | 403, sentToken: string | null, reason: string | null): void {
+  handleDenied(
+    status: 401 | 403,
+    sentToken: string | null,
+    reason: string | null,
+    code: string,
+  ): void {
     if (sentToken !== null) {
       if (sentToken !== this.#token) return; // stale response
-      this.end(
-        status === 403 ? { kind: 'not_permitted', reason } : { kind: 'session_ended', reason },
-      );
+      if (status === 401) {
+        this.end({ kind: 'session_ended', reason });
+        return;
+      }
+      // 403: ONLY the ADR-0008 console role gate ends the session. Any
+      // other 403 is a per-resource refusal the view renders as a problem —
+      // it must never sign the admin out (SPR2-A8-20 F-3).
+      if (!isConsoleRoleDeny(code, reason)) return;
+      const token = this.#token;
+      this.end({ kind: 'not_permitted', reason });
+      // ADR-0008 "then sign out": revoke server-side, best effort, ONE call.
+      if (token !== null && this.#revoker) {
+        try {
+          this.#revoker(token);
+        } catch {
+          // ignored — local state is already cleared
+        }
+      }
       return;
     }
     // No bearer was sent. A 401 while signed out means the API requires
@@ -119,6 +147,13 @@ export class AuthSessionStore implements BearerSession {
   toJSON(): { signedIn: boolean } {
     return { signedIn: this.#token !== null };
   }
+}
+
+/** ADR-0008 console role gate deny (server side pending SPR2-A0-10). */
+export const CONSOLE_ROLE_DENY_REASON = 'role_not_permitted';
+
+export function isConsoleRoleDeny(code: string, reason: string | null): boolean {
+  return code === 'forbidden' && reason === CONSOLE_ROLE_DENY_REASON;
 }
 
 /** The app-wide in-memory store (module level; gone on reload). */
@@ -184,6 +219,19 @@ export function createAuthApi(options: AuthApiOptions): AuthApi {
   const store = options.store ?? authStore;
   const timeoutMs = options.timeoutMs ?? 10_000;
 
+  /** Read an error body without ever rejecting (SPR2-A8-20 F-7). */
+  async function problemOf(response: Response): Promise<ApiProblem> {
+    try {
+      return problemFromErrorBody(response.status, await response.text());
+    } catch (cause) {
+      return new ApiProblem(
+        'internal',
+        `HTTP ${response.status}: the response body could not be read (${String(cause)})`,
+        { status: response.status },
+      );
+    }
+  }
+
   async function send(path: string, init: RequestInit): Promise<Response> {
     const url = buildApiUrl(base, path);
     const controller = new AbortController();
@@ -204,6 +252,16 @@ export function createAuthApi(options: AuthApiOptions): AuthApi {
     }
   }
 
+  // F-2: the store calls this after a console-role deny. Direct `send` —
+  // NOT the data transport — so its outcome can never re-enter
+  // handleDenied/store.end or touch the notice; every result is ignored.
+  store.setRevoker((token) => {
+    void send(AUTH_ENDPOINTS.logout, {
+      method: 'POST',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+    }).catch(() => undefined);
+  });
+
   return {
     store,
 
@@ -212,7 +270,7 @@ export function createAuthApi(options: AuthApiOptions): AuthApi {
         method: 'GET',
         headers: { Accept: 'application/json' },
       });
-      if (!response.ok) throw problemFromErrorBody(response.status, await response.text());
+      if (!response.ok) throw await problemOf(response);
       let raw: unknown;
       try {
         raw = await response.json();
@@ -247,7 +305,7 @@ export function createAuthApi(options: AuthApiOptions): AuthApi {
           return { kind: 'error', problem: asProblem(error) };
         }
       }
-      const problem = problemFromErrorBody(response.status, await response.text());
+      const problem = await problemOf(response);
       switch (response.status) {
         case 400:
           return { kind: 'rejected', problem };
@@ -279,10 +337,7 @@ export function createAuthApi(options: AuthApiOptions): AuthApi {
           const parsed = parseLogoutResponse(await response.json());
           outcome = { kind: 'revoked', revokedAt: parsed.revoked_at };
         } else {
-          outcome = {
-            kind: 'local_only',
-            problem: problemFromErrorBody(response.status, await response.text()),
-          };
+          outcome = { kind: 'local_only', problem: await problemOf(response) };
         }
       } catch (error) {
         outcome = { kind: 'local_only', problem: asProblem(error) };

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { AuthApi, LoginOutcome, SessionInfo } from '../../api/auth';
+  import { ApiProblem } from '../../api/errors';
 
   /**
    * Sign-in screen (SPR2-A6-08). Shown in http mode when the API reports
@@ -71,6 +72,13 @@
     let outcome: LoginOutcome;
     try {
       outcome = await auth.login(subject.trim(), credential);
+    } catch (error) {
+      // login() is designed never to reject; if it does anyway, show a
+      // generic failure instead of an unhandled rejection (SPR2-A8-20 F-7).
+      outcome = {
+        kind: 'error',
+        problem: new ApiProblem('internal', `Unexpected sign-in failure: ${String(error)}`),
+      };
     } finally {
       // Binding: the credential leaves state as soon as the request settles.
       credential = '';
@@ -92,7 +100,15 @@
   </p>
 
   {#if notice}
-    <p class={`notice ${notice.tone}`} role="note" data-testid="signin-notice">{notice.text}</p>
+    <!-- F-4 (SPR2-A8-20): a live region, so screen readers announce why the
+         views were replaced by this screen. -->
+    <p
+      class={`notice ${notice.tone}`}
+      role={notice.tone === 'critical' ? 'alert' : 'status'}
+      data-testid="signin-notice"
+    >
+      {notice.text}
+    </p>
   {/if}
 
   <form onsubmit={submit}>

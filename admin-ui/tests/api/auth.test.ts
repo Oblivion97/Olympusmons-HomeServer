@@ -239,7 +239,7 @@ describe('http transport bearer handling', () => {
     const events: AuthEndedEvent[] = [];
     store.subscribe((e) => events.push(e));
     store.establish('new-token', { subject: 'alice', createdAt: 'c', expiresAt: 'e' });
-    store.handleDenied(401, 'old-token', 'revoked');
+    store.handleDenied(401, 'old-token', 'revoked', 'unauthorized');
     expect(store.bearer()).toBe('new-token');
     expect(events).toEqual([]);
   });

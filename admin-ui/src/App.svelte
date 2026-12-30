@@ -122,23 +122,42 @@
         phase = 'signin';
         break;
       case 'auth_required':
+        // Only meaningful while views are shown; in-flight 401s that land
+        // after the shell already left 'ready' are ignored (bounded).
+        if (phase !== 'ready') break;
         signInNotice = {
           tone: 'warning',
           text: 'The control plane now requires sign-in.',
         };
-        void checkPosture();
+        void checkPosture({ afterAuthRequired: true });
         break;
     }
   }
 
-  async function checkPosture(): Promise<void> {
+  /**
+   * Read the health posture. `afterAuthRequired`: this re-check was caused by
+   * a 401 sent WITHOUT a bearer. If the API STILL reports auth disabled, the
+   * posture contradicts the gate (401-ing proxy, instance skew, pre-gateway
+   * health) — fail closed instead of remounting the views, which would loop
+   * health ↔ data forever (SPR2-A8-20 F-1). Only a manual Retry re-reads.
+   */
+  async function checkPosture(opts: { afterAuthRequired?: boolean } = {}): Promise<void> {
     if (!auth) return;
     phase = 'checking';
     postureProblem = null;
     try {
       const read = await auth.getHealthPosture();
       posture = read;
-      if (!read.auth_enabled) {
+      if (!read.auth_enabled && opts.afterAuthRequired) {
+        signInNotice = null;
+        postureProblem = new ApiProblem(
+          'unauthorized',
+          'The API reports authentication disabled, yet it denied a request without a session ' +
+            '(401). The posture and the gate contradict each other, so no data view is shown — ' +
+            'check the deployment (proxy / instance), then Retry.',
+        );
+        phase = 'posture_error';
+      } else if (!read.auth_enabled) {
         phase = 'ready';
       } else if (auth.store.session) {
         session = auth.store.session;
@@ -230,9 +249,17 @@
   {:else if phase === 'posture_error' && postureProblem}
     <section data-testid="posture-error">
       <ProblemNotice problem={postureProblem} />
-      <p>
-        The console cannot tell whether sign-in is required, so no data view is
-        shown.
+      <p role="status">
+        {#if postureProblem.status === 503}
+          <strong>API dependencies unavailable — sign-in disabled until health recovers.</strong>
+          The health check failed, so the console cannot tell whether sign-in is
+          required; it stays closed rather than guess (fail closed).
+        {:else if postureProblem.code === 'unauthorized'}
+          <strong>The API's auth posture and its gate contradict each other.</strong>
+        {:else}
+          The console cannot tell whether sign-in is required, so no data view is
+          shown.
+        {/if}
         <button type="button" onclick={() => void checkPosture()}>Retry</button>
       </p>
     </section>
