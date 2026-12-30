@@ -165,7 +165,8 @@ describe('login()', () => {
 
   it('maps 429 with Retry-After (header first, details fallback, ceil)', async () => {
     const a = await setup({ login: 'rate_limited' }).auth.login('carol', 'bad');
-    expect(a).toMatchObject({ kind: 'rate_limited', retryAfterSeconds: 60 });
+    // F-6: header 45 vs details 12.2 → the HEADER wins.
+    expect(a).toMatchObject({ kind: 'rate_limited', retryAfterSeconds: 45 });
     const b = await setup({ login: 'rate_limited_no_header' }).auth.login('carol', 'bad');
     expect(b).toMatchObject({ kind: 'rate_limited', retryAfterSeconds: 13 });
   });
@@ -179,6 +180,22 @@ describe('login()', () => {
     const n = await setup({ login: 'network' }).auth.login(GOOD_SUBJECT, GOOD_CREDENTIAL);
     expect(n.kind === 'unavailable' && n.problem.code).toBe('unavailable');
     if (n.kind === 'unavailable') expect(n.problem.message).not.toContain(GOOD_CREDENTIAL);
+  });
+
+  it('F-7: an unreadable error body is a typed generic failure, never a rejection', async () => {
+    const store = new AuthSessionStore();
+    const broken = {
+      ok: false,
+      status: 500,
+      headers: new Headers(),
+      text: () => Promise.reject(new TypeError('body stream already read')),
+      json: () => Promise.reject(new TypeError('body stream already read')),
+    } as unknown as Response;
+    const auth = createAuthApi({ baseUrl: BASE, store, fetchImpl: (async () => broken) as typeof fetch });
+    const outcome = await auth.login(GOOD_SUBJECT, GOOD_CREDENTIAL);
+    expect(outcome.kind).toBe('error');
+    if (outcome.kind === 'error') expect(outcome.problem.message).not.toContain(GOOD_CREDENTIAL);
+    expect(store.bearer()).toBeNull();
   });
 
   it('maps 400 validation_error to rejected and contract drift to error (store stays empty)', async () => {
@@ -241,6 +258,41 @@ describe('http transport bearer handling', () => {
     expect(store.bearer()).toBeNull();
     expect(events).toEqual([{ kind: 'not_permitted', reason: 'role_not_permitted' }]);
     expect(fake.loginRequests()).toHaveLength(1); // no automatic re-login
+  });
+
+  it('F-2: on not_permitted fires exactly ONE best-effort logout with the saved token, outcome ignored', async () => {
+    const { auth, client, fake, store, events } = setup({ logout: '503' });
+    await auth.login(GOOD_SUBJECT, GOOD_CREDENTIAL);
+    fake.forbidRole();
+    await expect(client.listVolumes()).rejects.toMatchObject({ status: 403 });
+    await vi.waitFor(() => expect(fake.logoutRequests()).toHaveLength(1));
+    expect(fake.logoutRequests()[0].authorization).toBe(`Bearer ${ISSUED_TOKEN}`);
+    await new Promise((r) => setTimeout(r, 10));
+    // The failed revocation neither re-enters handleDenied/store.end nor adds events.
+    expect(events).toEqual([{ kind: 'not_permitted', reason: 'role_not_permitted' }]);
+    expect(fake.logoutRequests()).toHaveLength(1);
+    expect(fake.loginRequests()).toHaveLength(1);
+    expect(store.bearer()).toBeNull();
+  });
+
+  it('F-3: a 403 with any other reason is a per-view refusal — the session is kept', async () => {
+    const { auth, client, fake, store, events } = setup({ forbiddenReason: 'not_an_authorized_actor' });
+    await auth.login(GOOD_SUBJECT, GOOD_CREDENTIAL);
+    fake.forbidRole();
+    await expect(client.listVolumes()).rejects.toMatchObject({ code: 'forbidden', status: 403 });
+    expect(store.bearer()).toBe(ISSUED_TOKEN);
+    expect(events).toEqual([]);
+    expect(fake.logoutRequests()).toHaveLength(0);
+  });
+
+  it('F-3: role_not_permitted under a code other than forbidden is not a console deny', () => {
+    const store = new AuthSessionStore();
+    const events: AuthEndedEvent[] = [];
+    store.subscribe((e) => events.push(e));
+    store.establish('t', { subject: 'alice', createdAt: 'c', expiresAt: 'e' });
+    store.handleDenied(403, 't', 'role_not_permitted', 'internal');
+    expect(store.bearer()).toBe('t');
+    expect(events).toEqual([]);
   });
 
   it('a 403 without a bearer is a plain refusal — no session event', async () => {

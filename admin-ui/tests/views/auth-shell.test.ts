@@ -177,7 +177,7 @@ describe('http mode — auth enabled', () => {
     await vi.waitFor(() => expect(q(target, 'signin-error')).not.toBeNull());
     const text = q(target, 'signin-error')?.textContent ?? '';
     expect(text).toContain('Too many failed sign-in attempts');
-    expect(text).toContain('Wait 60 seconds');
+    expect(text).toContain('Wait 45 seconds'); // F-6: Retry-After header, not details
   });
 
   it('renders 503 verifier_not_configured as "sign-in unavailable", never a success', async () => {
@@ -229,6 +229,63 @@ describe('http mode — auth enabled', () => {
     expect(q(target, 'signin-view')).not.toBeNull();
   });
 
+  it('F-2: 403 not_permitted sends ONE best-effort logout; the notice stays and nothing loops', async () => {
+    const { target, fake } = renderHttpApp({ logout: 'network' });
+    await vi.waitFor(() => expect(q(target, 'signin-view')).not.toBeNull());
+    fake.forbidRole();
+    fillAndSubmit(target, GOOD_SUBJECT, GOOD_CREDENTIAL);
+    await vi.waitFor(() => expect(fake.logoutRequests()).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fake.logoutRequests()).toHaveLength(1);
+    expect(fake.loginRequests()).toHaveLength(1);
+    expect(q(target, 'signin-notice')?.textContent).toBe(
+      'This account is not permitted to use the admin console.',
+    );
+  });
+
+  it('F-3: a 403 with another reason stays a per-view refusal — still signed in', async () => {
+    const { target, fake, store } = renderHttpApp({ forbiddenReason: 'not_an_authorized_actor' });
+    await signIn(target);
+    fake.forbidRole();
+    [...target.querySelectorAll<HTMLElement>('nav button')].find((b) => b.textContent?.includes('Alerts'))?.click();
+    flushSync();
+    await vi.waitFor(() => expect(q(target, 'problem-banner')?.textContent).toContain('forbidden'));
+    expect(q(target, 'signin-view')).toBeNull();
+    expect(q(target, 'session-bar')).not.toBeNull();
+    expect(store.bearer()).toBe(ISSUED_TOKEN);
+  });
+
+  it('F-4: session-end notices are announced (live region role)', async () => {
+    const { target, fake } = renderHttpApp();
+    await signIn(target);
+    fake.revoke('revoked');
+    [...target.querySelectorAll<HTMLElement>('nav button')].find((b) => b.textContent?.includes('Alerts'))?.click();
+    flushSync();
+    await vi.waitFor(() => expect(q(target, 'signin-notice')).not.toBeNull());
+    expect(['status', 'alert']).toContain(q(target, 'signin-notice')?.getAttribute('role'));
+  });
+
+  it('F-1: posture says auth disabled but data routes 401 → ONE re-check, then fail closed (bounded)', async () => {
+    const { target, fake } = renderHttpApp({ authEnabled: true, healthAuthEnabled: false, maxRequests: 60 });
+    await vi.waitFor(() => expect(q(target, 'posture-error')).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fake.healthRequests()).toHaveLength(2); // initial read + exactly one re-check
+    expect(q(target, 'posture-error')?.textContent).toContain('contradict');
+    expect(target.querySelector('nav')).toBeNull();
+    expect(q(target, 'signin-view')).toBeNull();
+    expect(fake.requests.length).toBeLessThan(60);
+  });
+
+  it('F-7: a rejected login call renders a generic error (no unhandled rejection)', async () => {
+    const { target, auth } = renderHttpApp();
+    await vi.waitFor(() => expect(q(target, 'signin-view')).not.toBeNull());
+    vi.spyOn(auth, 'login').mockRejectedValue(new Error('boom'));
+    fillAndSubmit(target, GOOD_SUBJECT, GOOD_CREDENTIAL);
+    await vi.waitFor(() => expect(q(target, 'signin-error')).not.toBeNull());
+    expect(q(target, 'signin-error')?.textContent).toContain('Sign-in failed');
+    expect(target.querySelector<HTMLInputElement>('#signin-credential')?.value).toBe('');
+  });
+
   it('sign-out revokes on the server and returns to sign-in', async () => {
     const { target, fake, store } = renderHttpApp();
     await signIn(target);
@@ -255,6 +312,10 @@ describe('http mode — auth enabled', () => {
     const { target, fake } = renderHttpApp({ healthDown: true });
     await vi.waitFor(() => expect(q(target, 'posture-error')).not.toBeNull());
     expect(q(target, 'problem-banner')?.textContent).toContain('unavailable');
+    // F-5: fail closed, but say why and that Retry recovers.
+    expect(q(target, 'posture-error')?.textContent).toContain(
+      'API dependencies unavailable — sign-in disabled until health recovers',
+    );
     expect(target.querySelector('nav')).toBeNull();
     expect(q(target, 'signin-view')).toBeNull();
     // Retry once the API recovers.

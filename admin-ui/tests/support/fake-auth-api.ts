@@ -94,6 +94,14 @@ export interface FakeApiOptions {
   healthDown?: boolean;
   /** Logout behaviour. */
   logout?: 'ok' | 'network' | '503';
+  /** Health reports this auth_enabled value regardless of the real gate
+   *  (posture drift: a 401-ing proxy, instance skew — SPR2-A8-20 F-1). */
+  healthAuthEnabled?: boolean | null;
+  /** 403 body for the role gate (default: ADR-0008 role_not_permitted). */
+  forbiddenReason?: string;
+  /** Hard cap on requests — the fake fails every request after it, so a
+   *  client loop can never hang the test runner. */
+  maxRequests?: number;
 }
 
 /**
@@ -109,6 +117,8 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     login: options.login ?? ('ok' as LoginMode),
     logout: options.logout ?? ('ok' as 'ok' | 'network' | '503'),
     healthDown: options.healthDown ?? false,
+    healthAuthEnabled: options.healthAuthEnabled ?? (null as boolean | null),
+    forbiddenReason: options.forbiddenReason ?? 'role_not_permitted',
     liveToken: null as string | null,
     denyReason: null as string | null,
     roleForbidden: false,
@@ -121,6 +131,9 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     const headers = new Headers(init?.headers);
     const method = init?.method ?? 'GET';
     const authorization = headers.get('Authorization');
+    if (requests.length >= (options.maxRequests ?? 500)) {
+      throw new TypeError('fake API request cap reached (client loop?)');
+    }
     requests.push({
       method,
       path: url.pathname,
@@ -135,7 +148,7 @@ export function createFakeApi(options: FakeApiOptions = {}) {
       if (state.healthDown) {
         return json(503, envelope('unavailable', 'volume registry unavailable: database is locked'));
       }
-      return json(200, healthBody(state.authEnabled));
+      return json(200, healthBody(state.healthAuthEnabled ?? state.authEnabled));
     }
 
     if (url.pathname === '/api/v1/auth/login' && method === 'POST') {
@@ -152,9 +165,11 @@ export function createFakeApi(options: FakeApiOptions = {}) {
             429,
             envelope('rate_limited', 'too many failed login attempts for this subject — wait and retry', {
               reason: 'subject_window',
-              retry_after_seconds: 59.99024510383606,
+              retry_after_seconds: 12.2,
             }),
-            { 'Retry-After': '60' },
+            // F-6 (SPR2-A8-20): header deliberately differs from
+            // ceil(details) so "header first" is pinned.
+            { 'Retry-After': '45' },
           );
         case 'rate_limited_no_header':
           return json(
@@ -219,7 +234,7 @@ export function createFakeApi(options: FakeApiOptions = {}) {
       return json(
         403,
         envelope('forbidden', 'this account is not permitted to use the admin console', {
-          reason: 'role_not_permitted',
+          reason: state.forbiddenReason,
         }),
       );
     }
@@ -256,6 +271,12 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     },
     dataRequests() {
       return requests.filter((r) => !r.path.startsWith('/api/v1/auth/') && r.path !== '/api/v1/health');
+    },
+    logoutRequests() {
+      return requests.filter((r) => r.path === '/api/v1/auth/logout');
+    },
+    healthRequests() {
+      return requests.filter((r) => r.path === '/api/v1/health');
     },
     loginRequests() {
       return requests.filter((r) => r.path === '/api/v1/auth/login');
