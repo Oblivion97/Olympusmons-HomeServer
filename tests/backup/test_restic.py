@@ -369,6 +369,29 @@ class ForgetAndPruneTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(PruningNotAllowed):
                 authorize_prune(bad, _policy(), "owner OK")
 
+    def test_replace_repo_on_plan_refused(self):
+        # F-8 (SPR2-A8-22): the authorization grant pins the approved repo.
+        plan = authorize_prune(_repo(), _policy(3, 30), "owner approved prune of alice")
+        for other in (_repo(username="bob"), _repo(rel_path="docs", chroot_rel_path="docs")):
+            with self.subTest(other=other), self.assertRaises(PruningNotAllowed):
+                dataclasses.replace(plan, repo=other)
+
+    def test_replace_policy_with_matching_attribution_refused(self):
+        # F-8 (SPR2-A8-22): the grant pins the approved policy object.
+        plan = authorize_prune(_repo(), _policy(3, 30), "owner OK")
+        other = _policy(1)  # same approver/instant -> same attribution string
+        with self.assertRaises(PruningNotAllowed):
+            dataclasses.replace(
+                plan, retention_policy=other, keep_flags=retention_flags(other)
+            )
+
+    def test_owner_approval_control_chars_refused(self):
+        # F-9 (SPR2-A8-22): the R3 record carries no C0/DEL characters.
+        for approval in ("owner OK\nrm", "owner\x00OK", "owner\x1b[2JOK", "owner\x7fOK",
+                         "owner\tOK"):
+            with self.subTest(approval=approval), self.assertRaises(ValueError):
+                authorize_prune(_repo(), _policy(), approval)
+
     def test_forged_attribution_refused(self):
         # F-6 (SPR2-A8-19): authorized_by must be the policy's own attribution.
         plan = authorize_prune(_repo(), _policy(), "owner OK")
