@@ -332,7 +332,27 @@ their rules):
 Severity choices (info/warning/critical per rule) are A7 design decisions —
 the architecture fixes the event classes, not severities; they are documented
 here and pinned by tests.  Dedup windows default to 0 (coalesce only
-same-instant repeats); deployers set windows per rule deliberately.
+same-instant repeats); deployers set windows per rule deliberately — **but
+read the window × volatile-params caveat below first (M-A).**
+
+**Dedup window × volatile params (M-A, SPR2-A8-15 — disclosed limitation).**
+A window coalesces only emissions whose params identity is IDENTICAL (store
+contract below: identity = the persisted params, minus `detail`). Rules whose
+params carry a *measurement* change value on every evaluation and therefore
+**never coalesce across distinct instants, whatever the window**:
+`backup_stale` (`age_hours` grows monotonically), `container_restart_loop`
+(`restarts`), `host_thermal_issue`/`host_thermal_overheat` (`temperature_c`),
+`host_network_issue` (`bandwidth_kbps`); quasi-volatile carriers
+(`storage_capacity_*` `level`, `backup_job_failed` `error`, joined reason
+lists) weaken the same way when their values change. Under the shipped
+configuration (all 20 rules at window 0) this is harmless — same-instant
+duplicates carry equal values. **Deployer rule: measurement-param rules MUST
+keep window 0** (a non-zero window there only grows the store, one record per
+measurement under flapping) **until an explicit `dedup_key` ships.** That key
+— a target-only identity persisted per record — is a `notification-schema`
+change (a new column in the frozen v1 DDL) and is therefore a **deferred,
+A0-owned schema decision**, not something this package does silently; the
+direction of the current behavior is "duplicates, never losses" (M1).
 
 ## Sensitive-parameter policy and the audience model
 
@@ -398,6 +418,20 @@ store.events(notification_id=..., category=..., limit=100)
   `(code, source)`; beyond the bound an emission creates a new record (a
   duplicate, never a lost alert).  Schema unchanged (`notification-schema`
   v1 — no migration; the identity lives in the already-persisted params).
+  A non-zero window does not help measurement-param rules — see the M-A
+  caveat under the rule matrix.
+* **`detail` is not identity (L-B, SPR2-A7-06):** a `detail` param (the
+  emitters' optional, sensitive caller text — the matrix path never carries
+  one) is excluded from the params identity, so the same event arriving
+  through both paths at one instant is ONE record in either order (pinned
+  end-to-end: `evaluate_alert_rules` + `emit_backup_refusal(detail=…)`).
+  On coalesce the newest detail wins; a detail-less repeat **keeps** the
+  stored detail and the stored template that renders it (otherwise an
+  emitter-first record would be rewritten with params that no longer cover
+  its `… detail={detail}` template — an unreadable row); if no consistent
+  template/params shape exists the emission creates a new record (fail
+  safe).  Every other param — target keys, levels, measurements — stays in
+  the identity.
 * **Acknowledge:** requires a non-empty actor **and** membership in
   `authorized_actors` (exact match).  Unauthorized/unknown-id/state-refused
   acks raise (`NotificationPermissionError` / `NotificationNotFound` /
@@ -466,7 +500,9 @@ nothing on a host) call these emitters at exactly these points:
 | backup monitor (Syncthing telemetry adapter + retention runner) | `emit_backup_refusal` | when `backup.policy.plan_pruning` refuses (`pruning_not_allowed` / `retention_policy_invalid` → `backup_job_failed` critical) and when the §8 staleness rule fires (`stale_backup` → `backup_stale` warning, with the caller's `age_hours`/`limit_hours` — M3: one severity per event, consistent with the matrix path); the staleness *detection* itself may also arrive as `backup.stale_folders` context through `evaluate_alert_rules` → `store.emit` |
 
 Both paths — emitters and `evaluate_alert_rules` — converge on the same
-store hand, so dedup, audit, and redaction behave identically. Rule
+store hand, so dedup, audit, and redaction behave identically (including a
+caller `detail=` on the emitter side: it is excluded from the dedup identity,
+so the same event through both paths coalesces — L-B). Rule
 severity/source can only come from `DEFAULT_ALERT_RULES`; a service that
 wants a new event class adds a rule first (shared-surface serialization,
 AGENT_SYSTEM §6), never a parameter the emitters guess.
@@ -486,6 +522,130 @@ record for the requested audience (the store is the dashboard backend).
 `NotConfiguredError` without a `ChannelConfig` and `NotImplementedError`
 with one — real delivery is Pi-gated later work.  No network code ships in
 this package.
+
+# Decision log + policy snapshots (SPR2-A7-06, ARCHITECTURE §9.1/§17/§18)
+
+`evaluate_admission` stays a pure function. `monitoring/decisions.py` is the
+**server-side substrate** for the deferred admin-API surfaces
+(admin-ui/api/CONTRACT.md: `GET /api/v1/admission/decisions` "a decision
+*store* would need its own task", `GET /api/v1/admission/policy` "no policy
+store"; controlplane/README.md §4). It ships **no route, no engine wiring and
+no live-policy mutation endpoint** — wiring is the gateway-after follow-up
+task.
+
+## Snapshot fingerprint (`snapshot_fingerprint(snapshot) -> str`)
+
+64-char lowercase SHA-256 hex of a canonical JSON (`sort_keys`, compact
+separators, `fingerprint_version: 1`) of **every** `ResourceSnapshot` input:
+each `Reading` as `[status, value]`, trend/booleans/requested bitrate, active
+streams as sorted `[bitrate_unknown, bitrate, is_direct_play]`, background
+workloads as sorted kinds. **Stream and workload `label`s are excluded** —
+they are not §9.1 inputs and may carry a private stream title (§12); a
+digest of a low-entropy title would be dictionary-linkable, so titles never
+enter it. Order of streams/workloads does not matter; `6000` and `6000.0`
+digest equally. It is an equality/grouping token (same inputs → same digest),
+not a secret. A test pins that every snapshot field is covered.
+
+## Policy JSON seam (`policy_to_json` / `policy_from_json`, `monitoring/policy.py`)
+
+Policy format v1: `{"format": "olympus-mons/admission-policy",
+"format_version": 1, <every AdmissionPolicy field by name>}` — enums as
+values, `network_reserve_kbps` `null` when disabled, `workload_priority` as
+the ordered list of class values, thresholds as floats, caps as ints (equal
+policies → identical documents → identical digests). `policy_from_json` is
+strict and fail-closed: exact key set (unknown or missing keys refused —
+nothing defaulted), JSON-native types (`bool` never accepted as a number),
+and construction through `AdmissionPolicy` so every invariant, including the
+§9.4 benchmark-evidence gate, applies. Errors: `AdmissionPolicyError`.
+ADR-0004 unchanged (this is a model serialization, not a transport).
+
+## Store contract (`DecisionStore` + `PolicySnapshotStore`, `decision-schema` v1)
+
+ONE dedicated SQLite database (deployer chooses the path; NOT the
+notification DB) shared by both store classes:
+
+```
+schema_version   (schema TEXT CHECK = 'decision-schema', version INTEGER PK CHECK = 1, applied_at TEXT)
+policy_snapshots (policy_version INTEGER PK >= 1, format_version INTEGER = 1,
+                  policy_json TEXT  -- canonical policy-format-v1 JSON,
+                  policy_digest TEXT -- sha256 hex of policy_json,
+                  changed_by TEXT, change_reason TEXT, created_at TEXT)
+                  + triggers policy_snapshots_no_update / _no_delete (append-only)
+decisions        (id INTEGER PK, decision_id TEXT UNIQUE, outcome TEXT IN (allow,
+                  allow_with_warning, temporarily_reject), policy_profile TEXT,
+                  policy_version INTEGER NULL REFERENCES policy_snapshots,
+                  reason_codes TEXT -- JSON array of codes, snapshot_fingerprint TEXT(64),
+                  created_at TEXT, acknowledged_by TEXT NULL, acknowledged_at TEXT NULL)
+                  + index idx_decisions_outcome_profile
+audit_events     (id, occurred_at, actor, category, subject NULL, event, details JSON)
+```
+
+**Frozen v1 semantics.** Timestamps are timezone-aware ISO-8601 UTC (naive
+input refused). `decision_id` is opaque (`dec_` + 32 hex from
+`secrets.token_hex`) — clients must not parse it. `policy_profile` is a token
+(`[a-z0-9_.-]`, 1–64, today `default_conservative_9_4` as served by the
+evaluate route). `reason_codes` are the stable §9.1 reason-code vocabulary
+above — **only codes are persisted, never `Reason.detail` text** (a test
+scans the raw DB file for private strings). `acknowledged_by`/`_at` are set
+together or not at all. `policy_version` (optional) must name an existing
+snapshot. Any change to these columns or meanings is a new schema version
+(migrations are a serialized surface).
+
+**Open contract** (parity with `NotificationStore` N1/N2/F-6): every refused
+open raises `DecisionSchemaError` with **zero writes** (sha256-identical
+file, stable repeated opens): a `schema_version` naming another schema or
+version; any table/view/trigger/index that is not a decision-schema object
+(so a notification DB is refused here and a decision DB is refused by
+`NotificationStore`); an own-named table with a foreign column set; a file
+that is not SQLite. Only an empty DB or an interrupted v1 init whose objects
+all match receives the atomic recovery DDL. Mutations run in `BEGIN
+IMMEDIATE` and return the state just committed (F-6); corrupt persisted rows
+(bad JSON, unknown outcome, half an ack, tampered policy digest) raise
+`DecisionValidationError` on read (F-1).
+
+```python
+from monitoring import DecisionStore, PolicySnapshotStore, evaluate_admission
+
+decisions = DecisionStore("path/to/decisions.sqlite3", authorized_actors=("admin",))
+policies = PolicySnapshotStore("path/to/decisions.sqlite3", authorized_actors=("admin",))
+
+snap, created = policies.append(policy, changed_by="admin",
+                                change_reason="weekly review §18")   # (PolicySnapshot, bool)
+decision = evaluate_admission(snapshot, policy)
+record = decisions.record(decision, snapshot=snapshot,
+                          policy_profile="default_conservative_9_4",
+                          actor="admission-engine",
+                          policy_version=snap.policy_version)        # optional link
+decisions.get(record.decision_id)
+decisions.list_recent(outcome=..., policy_profile=..., acknowledged=..., limit=50)
+decisions.ack(record.decision_id, actor="admin")                     # authorized only
+policies.latest(); policies.get(1); policies.list(limit=50)
+decisions.events(subject=record.decision_id, category=..., limit=100)
+```
+
+| Operation | Authorization | Behaviour |
+| --- | --- | --- |
+| `record` | non-empty service actor (attribution only, like `emit`) | validates everything before writing; unknown `policy_version` refused (nothing written); audited `decision_recorded` |
+| `ack` | `authorized_actors` (exact match) | sets both stamps; repeat = audited `decision_ack_noop` (first stamps kept); unauthorized → `DecisionPermissionError`, unknown id → `DecisionNotFound`, both audited `decision_ack_refused` with `subject=NULL` + id in details (F-4 style) |
+| `list_recent` | read | newest recorded first; filters AND-combined; default 50, hard max 500 (`DECISION_LIST_MAX_LIMIT`; above it → `DecisionValidationError`, never silently clamped) |
+| `append` | `changed_by` ∈ `authorized_actors` | next `policy_version` (1, 2, …); identical to the LATEST digest → audited `policy_snapshot_unchanged`, `created=False`; reverting to an older policy appends a new version; refusals audited `policy_snapshot_refused` |
+| update/delete/activate | — | **do not exist** (no API; DB triggers abort UPDATE/DELETE). Which policy is *live* stays a separate, owner-approved surface |
+
+**Contract for the API-wiring follow-up (CONTRACT.md rows now have a
+substrate):** `GET /api/v1/admission/decisions` → `list_recent(...)` serving
+`DecisionRecord.to_dict()` (`decision_id, outcome, policy_profile,
+policy_version, reason_codes, snapshot_fingerprint, created_at, acknowledged,
+acknowledged_by, acknowledged_at`; query params map 1:1 to the filters; limit
+above 500 → 422); `GET /api/v1/admission/decisions/{id}` → `get`;
+`POST /api/v1/admission/decisions/{id}/ack` → `ack` with the authenticated
+admin as actor (behind the auth gateway); `GET /api/v1/admission/policy` →
+`latest().to_dict()` (`policy_version, format_version, policy` (the v1
+document), `policy_digest, changed_by, change_reason, created_at`) and
+`/policy/versions` → `list`. The evaluate route records decisions only once
+that wiring task decides it (it is pure today). Error mapping suggestion:
+`*NotFound` → 404, `DecisionPermissionError` → 403,
+`DecisionValidationError` → 422, `DecisionSchemaError` → 503 (store
+unavailable, fail closed).
 
 ## Running the tests
 
