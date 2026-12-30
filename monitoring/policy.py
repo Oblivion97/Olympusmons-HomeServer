@@ -45,8 +45,12 @@ __all__ = [
     "DEFAULT_ADMISSION_POLICY",
     "DEFAULT_WORKLOAD_PRIORITY_ORDER",
     "FailClosedAction",
+    "POLICY_JSON_FORMAT",
+    "POLICY_JSON_FORMAT_VERSION",
     "WorkloadClass",
     "WorkloadPriorityPolicy",
+    "policy_from_json",
+    "policy_to_json",
 ]
 
 #: §9.4 conservative baseline: two concurrent 1080p Direct Play streams.
@@ -311,3 +315,145 @@ class AdmissionPolicy:
 
 #: §9.4 conservative default policy instance.
 DEFAULT_ADMISSION_POLICY = AdmissionPolicy()
+
+
+# ---------------------------------------------------------------------------
+# JSON seam (SPR2-A7-06): the pure policy <-> JSON-document round trip
+# ---------------------------------------------------------------------------
+
+#: Document format marker and version of the policy JSON contract.
+POLICY_JSON_FORMAT = "olympus-mons/admission-policy"
+POLICY_JSON_FORMAT_VERSION = 1
+
+_POLICY_INT_FIELDS = (
+    "max_concurrent_direct_play_streams",
+    "max_concurrent_transcode_streams",
+    "max_total_streams",
+)
+_POLICY_BOOL_FIELDS = (
+    "requires_benchmark_evidence",
+    "cpu_trend_rising_escalates_warning",
+)
+_POLICY_FLOAT_FIELDS = (
+    "cpu_percent_warning",
+    "cpu_percent_reject",
+    "memory_percent_warning",
+    "memory_percent_reject",
+    "max_temperature_c_warning",
+    "max_temperature_c_reject",
+    "disk_read_latency_ms_warning",
+    "disk_read_latency_ms_reject",
+    "disk_queue_depth_warning",
+    "disk_queue_depth_reject",
+)
+_POLICY_OPTIONAL_FLOAT_FIELDS = ("network_reserve_kbps",)
+_POLICY_DOCUMENT_KEYS = frozenset(
+    ("format", "format_version", "unknown_inputs_action", "workload_priority")
+    + _POLICY_INT_FIELDS + _POLICY_BOOL_FIELDS + _POLICY_FLOAT_FIELDS
+    + _POLICY_OPTIONAL_FLOAT_FIELDS
+)
+
+
+def policy_to_json(policy: AdmissionPolicy) -> dict:
+    """Serialize ``policy`` to a JSON-native dict (policy format v1).
+
+    Conventions (the storage ``to_dict()`` style): snake_case keys equal to
+    the dataclass field names, enums as their ``.value`` strings, ``None``
+    as JSON ``null``, the §9.3 order as a list of class values.  Threshold
+    numbers are normalized to ``float`` and stream caps stay ``int``, so two
+    equal policies always serialize to the same document (stable digests).
+    """
+    if not isinstance(policy, AdmissionPolicy):
+        raise TypeError("policy_to_json requires an AdmissionPolicy")
+    data = {
+        "format": POLICY_JSON_FORMAT,
+        "format_version": POLICY_JSON_FORMAT_VERSION,
+    }
+    for name in _POLICY_INT_FIELDS:
+        data[name] = int(getattr(policy, name))
+    for name in _POLICY_BOOL_FIELDS:
+        data[name] = bool(getattr(policy, name))
+    for name in _POLICY_FLOAT_FIELDS:
+        data[name] = float(getattr(policy, name))
+    for name in _POLICY_OPTIONAL_FLOAT_FIELDS:
+        value = getattr(policy, name)
+        data[name] = None if value is None else float(value)
+    data["unknown_inputs_action"] = policy.unknown_inputs_action.value
+    data["workload_priority"] = [
+        member.value for member in policy.workload_priority.order
+    ]
+    return data
+
+
+def policy_from_json(data) -> AdmissionPolicy:
+    """Parse a policy-format-v1 document into an :class:`AdmissionPolicy`.
+
+    Strict and fail-closed: the document must be a dict with EXACTLY the v1
+    key set (unknown keys and missing keys are refused — nothing is
+    defaulted silently), every value must carry its JSON-native type
+    (``bool`` is never accepted as a number), and the result is built
+    through the :class:`AdmissionPolicy` constructor so every policy
+    invariant — including the §9.4 benchmark-evidence gate — applies.
+    Raises :class:`AdmissionPolicyError`; the input is never mutated.
+    """
+    if not isinstance(data, dict):
+        raise AdmissionPolicyError("policy document must be a JSON object (dict)")
+    keys = set(data)
+    unknown = keys - _POLICY_DOCUMENT_KEYS
+    missing = _POLICY_DOCUMENT_KEYS - keys
+    if unknown:
+        raise AdmissionPolicyError(
+            f"policy document has unknown key(s) {sorted(map(str, unknown))}"
+        )
+    if missing:
+        raise AdmissionPolicyError(
+            f"policy document is missing key(s) {sorted(missing)}; nothing "
+            "is defaulted silently"
+        )
+    if data["format"] != POLICY_JSON_FORMAT:
+        raise AdmissionPolicyError(
+            f"policy document format must be {POLICY_JSON_FORMAT!r}"
+        )
+    version = data["format_version"]
+    if (isinstance(version, bool) or not isinstance(version, int)
+            or version != POLICY_JSON_FORMAT_VERSION):
+        raise AdmissionPolicyError(
+            f"policy document format_version must be {POLICY_JSON_FORMAT_VERSION}"
+        )
+    kwargs = {}
+    for name in _POLICY_INT_FIELDS:
+        value = data[name]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise AdmissionPolicyError(f"policy field {name!r} must be a JSON integer")
+        kwargs[name] = value
+    for name in _POLICY_BOOL_FIELDS:
+        value = data[name]
+        if not isinstance(value, bool):
+            raise AdmissionPolicyError(f"policy field {name!r} must be a JSON boolean")
+        kwargs[name] = value
+    for name in _POLICY_FLOAT_FIELDS + _POLICY_OPTIONAL_FLOAT_FIELDS:
+        value = data[name]
+        if value is None and name in _POLICY_OPTIONAL_FLOAT_FIELDS:
+            kwargs[name] = None
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise AdmissionPolicyError(f"policy field {name!r} must be a JSON number")
+        kwargs[name] = float(value)
+    action = data["unknown_inputs_action"]
+    try:
+        kwargs["unknown_inputs_action"] = FailClosedAction(action)
+    except (ValueError, TypeError):
+        raise AdmissionPolicyError(
+            f"unknown_inputs_action {action!r} is not a FailClosedAction value"
+        ) from None
+    order = data["workload_priority"]
+    if not isinstance(order, list):
+        raise AdmissionPolicyError("workload_priority must be a JSON array")
+    try:
+        classes = tuple(WorkloadClass(value) for value in order)
+    except (ValueError, TypeError):
+        raise AdmissionPolicyError(
+            "workload_priority entries must be WorkloadClass values"
+        ) from None
+    kwargs["workload_priority"] = WorkloadPriorityPolicy(order=classes)
+    return AdmissionPolicy(**kwargs)

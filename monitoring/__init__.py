@@ -88,8 +88,12 @@ from .policy import (
     DEFAULT_ADMISSION_POLICY,
     DEFAULT_WORKLOAD_PRIORITY_ORDER,
     FailClosedAction,
+    POLICY_JSON_FORMAT,
+    POLICY_JSON_FORMAT_VERSION,
     WorkloadClass,
     WorkloadPriorityPolicy,
+    policy_from_json,
+    policy_to_json,
 )
 from .readings import MetricStatus, Reading, Trend
 from .snapshot import (
@@ -124,8 +128,12 @@ __all__ = [
     "DEFAULT_ADMISSION_POLICY",
     "DEFAULT_WORKLOAD_PRIORITY_ORDER",
     "FailClosedAction",
+    "POLICY_JSON_FORMAT",
+    "POLICY_JSON_FORMAT_VERSION",
     "WorkloadClass",
     "WorkloadPriorityPolicy",
+    "policy_from_json",
+    "policy_to_json",
     # readings
     "MetricStatus",
     "Reading",
