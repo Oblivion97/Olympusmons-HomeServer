@@ -35,8 +35,8 @@ Data access (fail closed):
   schema-recovery on open; the API refuses zero-byte (uninitialized) files
   so it never creates or initializes a database.
 
-Audience rule (ADR-0005, review SPR2-A8-08 R7-1): without authentication
-every caller is unauthenticated, so EVERY notification-bearing response
+Audience rule (ADR-0005, review SPR2-A8-08 R7-1): no capability-based
+audience exists yet (the session gate authenticates only), so EVERY notification-bearing response
 serves the ``Audience.GENERAL`` rendering — sensitive parameters render as
 ``[redacted]`` and raw parameter values never leave the store.
 
@@ -47,14 +47,16 @@ the scan-time identity evidence before answering, and same-path/
 different-volume situations surface as explicit ``identity_mismatch``
 results, never as a guessed drive.
 
-No CORS middleware is installed (same-origin serving is a later task); no
-authentication exists yet (reconciliation Q1: deferred to the Phase 5 gateway
-task); no secrets are read or stored.
+No CORS middleware is installed (same-origin serving is a later task).
+Authentication: the SPR2-A0-07 session gate (``controlplane/auth.py``) is
+active when a session store is configured; it authenticates only (no
+capability decisions yet). No secrets are read or stored.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import os
 import posixpath
 import sqlite3
@@ -104,6 +106,26 @@ from identity.model import (
     ROLE_CAPABILITIES,
     ROLE_DISPLAY_NAMES,
 )
+from identity.gateway import (
+    LOGIN_RATE_LIMITED,
+    LOGIN_STORE_ERROR,
+    GatewayError,
+)
+from identity.sessions import SessionUnknownError, SessionValidationError
+from controlplane.auth import (
+    AUTH_SCOPE_KEY,
+    CODE_RATE_LIMITED,
+    CODE_STORE_ERROR,
+    CODE_UNAUTHORIZED,
+    CODE_VERIFIER_NOT_CONFIGURED,
+    ENV_SESSION_DB,
+    LOGIN_PATH,
+    LOGOUT_PATH,
+    MAX_DEVICE_LABEL_LENGTH,
+    MAX_SUBJECT_LENGTH,
+    AuthMiddleware,
+    SessionRuntime,
+)
 from monitoring import evaluate_admission
 from monitoring.alerts import (
     AlertSeverity,
@@ -130,6 +152,8 @@ from monitoring.policy import WorkloadClass
 from controlplane.models import (
     API_PREFIX,
     API_VERSION,
+    AUTH_POSTURE_ENABLED_NOTE,
+    AUTH_POSTURE_LEGACY_NOTE,
     SERVICE_NAME,
     SOFTWARE_VERSION,
     AdmissionDecisionModel,
@@ -154,6 +178,9 @@ from controlplane.models import (
     IdentityCapabilitiesResponse,
     IdentityRolesResponse,
     LocateResultModel,
+    LoginRequest,
+    LoginResponse,
+    LogoutResponse,
     NOTIFICATION_STATES,
     NOTIFICATION_SEVERITIES,
     NotificationActionRequest,
@@ -272,6 +299,12 @@ class ControlPlaneSettings:
     notification_mutations_enabled: bool = False
     notification_actors: Optional[Tuple[str, ...]] = None
     inventory_ingest_enabled: bool = False
+    #: SPR2-A0-07 (identity/README §8.2/§9.7, ADR-0006): the dedicated
+    #: ``session-schema`` v1 DB path. Unset + no injected store → the session
+    #: gate stays INACTIVE (legacy unauthenticated surface, loud health
+    #: posture); set → every route except the reviewed allowlist demands a
+    #: valid Bearer session.
+    session_db: Optional[str] = None
 
     @classmethod
     def load(
@@ -283,6 +316,7 @@ class ControlPlaneSettings:
         notification_actors: Optional[Tuple[str, ...]] = None,
         inventory_db: Optional[str] = None,
         inventory_ingest_enabled: Optional[bool] = None,
+        session_db: Optional[str] = None,
     ) -> "ControlPlaneSettings":
         if notification_mutations_enabled is None:
             notification_mutations_enabled = (
@@ -313,6 +347,10 @@ class ControlPlaneSettings:
             ),
             inventory_db=(
                 inventory_db if inventory_db is not None else os.environ.get(ENV_INVENTORY_DB)
+            ),
+            session_db=(
+                session_db if session_db is not None
+                else os.environ.get(ENV_SESSION_DB)
             ),
             notification_mutations_enabled=notification_mutations_enabled,
             notification_actors=parsed_actors,
@@ -646,8 +684,8 @@ def dependency_model(record) -> DependencyRecordModel:
 def notification_model(record) -> NotificationModel:
     """Store record → API mirror WITHOUT raw parameters (R7-1, ADR-0005).
 
-    ``message`` is ALWAYS rendered for ``Audience.GENERAL``: without
-    authentication every caller is unauthenticated, so sensitive parameters
+    ``message`` is ALWAYS rendered for ``Audience.GENERAL``: no
+    capability-based audience exists yet (authentication only), so sensitive parameters
     are replaced by the package's redaction placeholder. The raw
     ``template``/``params`` are deliberately not mirrored — nothing raw
     leaves the store through this API.
@@ -902,6 +940,12 @@ def create_app(
     notification_actors: Optional[Tuple[str, ...]] = None,
     inventory_db: Optional[str] = None,
     inventory_ingest_enabled: Optional[bool] = None,
+    session_store=None,
+    session_db: Optional[str] = None,
+    gateway_policy=None,
+    rate_limit_policy=None,
+    credential_verifier=None,
+    login_audit_sink=None,
 ) -> FastAPI:
     """Build the control-plane app.
 
@@ -915,6 +959,29 @@ def create_app(
     enables it), ``OLYMPUS_NOTIFICATION_ACTORS`` and
     ``OLYMPUS_INVENTORY_INGEST_ENABLED`` (only the exact string ``1``
     enables scan ingestion).
+
+    SPR2-A0-07 auth wiring (identity/README §9, ADR-0006) — ALL optional:
+
+    * ``session_store`` — a ``SessionStore``-contract instance (tests,
+      in-process embedding); production instead configures
+      ``OLYMPUS_SESSION_DB`` (dedicated ``session-schema`` v1 DB). **When
+      NEITHER is set, the session gate stays inactive and the surface is
+      EXACTLY the pre-gateway unauthenticated API** (zero regression,
+      test-pinned), with the loud ``auth_enabled: false`` posture in health.
+      Once a store IS configured, every route except the reviewed allowlist
+      demands a valid Bearer session (401/503 deny envelopes).
+    * ``gateway_policy`` — a ``GatewayPolicy`` override (default
+      ``controlplane.auth.GATE_PUBLIC_ROUTES`` — the allowlist is
+      explicit-configuration-only, §9.6 invariant 4).
+    * ``rate_limit_policy`` — a ``RateLimitPolicy`` override (default:
+      env knobs over the documented core defaults).
+    * ``credential_verifier`` — the deployment-side ``verify(subject,
+      credential) -> bool`` (R2, Pi-gated; identity/README §9.1). Unset →
+      login answers 503 ``verifier_not_configured`` (fail closed) while
+      ``authenticate`` keeps serving EXISTING sessions.
+    * ``login_audit_sink`` — a callable persisting each structured
+      ``LoginOutcome.audit`` record verbatim (§9.6 invariant 7); the
+      default sink logs it loudly.
     """
     settings = ControlPlaneSettings.load(
         volume_db=volume_db,
@@ -924,6 +991,7 @@ def create_app(
         notification_actors=notification_actors,
         inventory_db=inventory_db,
         inventory_ingest_enabled=inventory_ingest_enabled,
+        session_db=session_db,
     )
     app = FastAPI(
         title="Olympus Mons Control Plane API",
@@ -938,6 +1006,35 @@ def create_app(
         openapi_url="/openapi.json",
     )
     _install_error_handlers(app)
+
+    # ---------------------------------------------------------------------
+    # SPR2-A0-07 session-gate runtime (identity/README §9, ADR-0006).
+    # ZERO REGRESSION: with no store configured (injected or env) the gate
+    # is NOT installed at all — the ASGI surface stays byte-comparable with
+    # the pre-gateway app, and the legacy posture is stated LOUDLY in the
+    # health payload. Once a store IS configured the gate wraps the full
+    # middleware stack OUTERMOST (before routing: unmatched paths and wrong
+    # methods are gate-checked as protected too — ADR-0006 decision 1's
+    # framework-layer fail-closed requirement). Wrapping
+    # ``build_middleware_stack`` (a factory closure) keeps
+    # ``app.user_middleware`` empty — the pinned middleware-inventory
+    # contract (no CORS) stays true and the route inventory stays 19.
+    # ---------------------------------------------------------------------
+    auth_runtime = SessionRuntime(
+        store_path=settings.session_db,
+        injected_store=session_store,
+        policy=gateway_policy,
+        rate_limit_policy=rate_limit_policy,
+        verifier=credential_verifier,
+        login_audit_sink=login_audit_sink,
+    )
+    if auth_runtime.enabled:
+        _inner_build_middleware_stack = app.build_middleware_stack
+
+        def _build_middleware_stack_with_gate():
+            return AuthMiddleware(_inner_build_middleware_stack(), auth_runtime)
+
+        app.build_middleware_stack = _build_middleware_stack_with_gate
 
     # -------------------------------------------------------------- health
 
@@ -970,7 +1067,17 @@ def create_app(
                 503,
                 "unavailable",
                 f"registry dependencies unavailable: {', '.join(failed)}",
-                details={"checks": checks},
+                details={
+                    "checks": checks,
+                    # SPR2-A0-07: the auth posture is LOUD on EVERY health
+                    # output, not only the 200 (the deployment probe is the
+                    # operator's view of what this instance enforces).
+                    "auth_enabled": auth_runtime.enabled,
+                    "auth_posture_note": (
+                        AUTH_POSTURE_ENABLED_NOTE if auth_runtime.enabled
+                        else AUTH_POSTURE_LEGACY_NOTE
+                    ),
+                },
             )
         return HealthResponse(
             service=SERVICE_NAME,
@@ -985,6 +1092,17 @@ def create_app(
             ),
             checks=checks,
             time=_now_iso(),
+            # SPR2-A0-07 loud posture (identity/README §9.7): the auth gate
+            # state is machine-readable and explicit on the PUBLIC health
+            # probe — the legacy surface states AUTH DISABLED, a configured
+            # store states AUTH ENABLED. The gate never changes read_only:
+            # login/logout are credential-LIFECYCLE operations, not data
+            # mutations (the two R2 data-mutation gates stay as integrated).
+            auth_enabled=auth_runtime.enabled,
+            auth_posture_note=(
+                AUTH_POSTURE_ENABLED_NOTE if auth_runtime.enabled
+                else AUTH_POSTURE_LEGACY_NOTE
+            ),
         )
 
     # ------------------------------------------------------------- volumes
@@ -1540,6 +1658,196 @@ def create_app(
             volume_key=batch.volume_key,
             scanned_at=batch.scanned_at,
             reconciliation=reconciliation_report_model(reconciliation),
+        )
+
+    # ------------------------------------------------------------------ auth
+    # SPR2-A0-07 (identity/README §9, ADR-0006): login/logout — the two
+    # credential-LIFECYCLE routes. They are registered ALWAYS (route
+    # inventory stable at 19 regardless of gate state) and fail CLOSED when
+    # their dependency is missing: no session store → 503 `unavailable`
+    # (gate inactive, legacy surface); store configured but no credential
+    # verifier injected → 503 `verifier_not_configured` (brief: existing
+    # sessions still authenticate — the gate never consults the verifier).
+    # Login is the only allowlisted write path: it is throttled by the
+    # `RateLimitPolicy` THROUGH `LoginService` (invariant 8 — the wiring
+    # never calls the store's create directly), and every outcome's
+    # structured audit record is persisted verbatim (invariant 7).
+
+    @app.post(LOGIN_PATH, response_model=LoginResponse, tags=["auth"])
+    def auth_login(body: LoginRequest):
+        """Exchange subject+credential for a Bearer session (ADR-0006 §4/§7).
+
+        THIS PROCESS draws a random bearer token and stores only its
+        SHA-256 hash as the opaque session id (identity/README §8.1:
+        the id is a hash-derived surrogate, never the raw bearer; review
+        SPR2-A8-17 F-1). The token is returned once as ``access_token`` and
+        is never stored, logged or audited. The TTL
+        comes from deployment configuration (`OLYMPUS_SESSION_TTL_SECONDS`,
+        fail-closed over a documented default). The credential is passed
+        ONLY to the injected verifier (invariant 1) and never echoed:
+        denies carry machine-readable reasons only.
+
+        Responses: 200 `LoginResponse` (access_token + expiry);
+        401 `unauthorized` (invalid_credentials / verifier_error /
+        session_create_failed — reason in `details.reason`);
+        429 `rate_limited` (Retry-After header + `details.retry_after_seconds`);
+        503 `store_error` / `verifier_not_configured` / `unavailable`.
+        """
+        if not auth_runtime.enabled:
+            raise ApiError(
+                503, "unavailable",
+                "login is unavailable: no session store is configured "
+                f"(set {ENV_SESSION_DB} or inject session_store) — the "
+                "session gate is inactive on this instance",
+            )
+        if auth_runtime.verifier is None:
+            raise ApiError(
+                503, CODE_VERIFIER_NOT_CONFIGURED,
+                "login is unavailable: no credential verifier is configured "
+                "(the deployment-side verifier is R2/Pi-gated — "
+                "identity/README §9.1, ADR-0006 §3); existing sessions still "
+                "authenticate — the gate does not consult the verifier",
+            )
+        if auth_runtime.login_service() is None:
+            raise ApiError(
+                503, CODE_STORE_ERROR,
+                "login is unavailable: the configured session store cannot "
+                "be opened (fail closed — see the operational log)",
+            )
+        # Bounds pre-checks for the two values the STORE refuses AFTER the
+        # verifier (oversized subject, malformed/oversized device_label —
+        # identity/README §8.1 defensive bounds). Without them a verifier-
+        # ACCEPTED out-of-bound value would surface as an UNCOUNTED
+        # ``session_create_failed`` — a credential-correctness oracle and a
+        # rate-limit-budget gap. Uniform 400 here: no verifier contact, no
+        # credential information, no budget effect. Every OTHER shape
+        # pathology (missing/non-string/blank subject or credential) flows
+        # through LoginService and is counted as invalid_credentials —
+        # invariant 8: the credential stage is never served unthrottled.
+        if isinstance(body.subject, str) and len(body.subject) > MAX_SUBJECT_LENGTH:
+            raise ApiError(
+                400, "validation_error",
+                f"subject exceeds the {MAX_SUBJECT_LENGTH}-character store "
+                "bound (identity/README §8.1)",
+            )
+        if body.device_label is not None and (
+            not isinstance(body.device_label, str)
+            or not body.device_label.strip()
+            or len(body.device_label) > MAX_DEVICE_LABEL_LENGTH
+        ):
+            raise ApiError(
+                400, "validation_error",
+                "device_label, when present, must be a non-blank string "
+                f"<= {MAX_DEVICE_LABEL_LENGTH} characters (store contract)",
+            )
+        attempt = auth_runtime.attempt_login(
+            body.subject, body.credential, body.device_label
+        )
+        if attempt is None:  # defensive: service vanished after the check
+            raise ApiError(
+                503, CODE_STORE_ERROR,
+                "login unavailable: session service not initialized",
+            )
+        outcome, token = attempt
+        if outcome.allowed:
+            record = outcome.session
+            return LoginResponse(
+                generated_at=_now_iso(),
+                subject=outcome.subject,
+                # The bearer token, NOT outcome.session_id (its hash
+                # reference) — see controlplane.auth.issue_bearer_token.
+                access_token=token,
+                created_at=record.created_at,
+                expires_at=record.expires_at,
+                device_label=record.device_label,
+            )
+        reason = outcome.reason or "unauthorized"
+        if reason == LOGIN_RATE_LIMITED:
+            retry_after = outcome.retry_after_seconds
+            limiter_reason = outcome.audit.get("detail") or "rate_limited"
+            return JSONResponse(
+                status_code=429,
+                content=_error_payload(
+                    CODE_RATE_LIMITED,
+                    "too many failed login attempts for this subject — wait "
+                    "and retry (identity/README §9.5; the policy is "
+                    "deployment-configured, not a guarantee)",
+                    {"reason": limiter_reason,
+                     "retry_after_seconds": retry_after},
+                ),
+                headers={
+                    "Retry-After": str(max(1, math.ceil(retry_after or 1.0))),
+                },
+            )
+        if reason == LOGIN_STORE_ERROR:
+            raise ApiError(
+                503, CODE_STORE_ERROR,
+                "login failed: session store fault (fail closed — audited; "
+                "no rate-limit budget consumed)",
+                {"reason": reason},
+            )
+        raise ApiError(
+            401, CODE_UNAUTHORIZED,
+            "login denied (reason is machine-readable in details.reason; "
+            "the credential is never echoed)",
+            {"reason": reason},
+        )
+
+    @app.post(LOGOUT_PATH, response_model=LogoutResponse, tags=["auth"])
+    def auth_logout(request: Request) -> LogoutResponse:
+        """Revoke the CALLER'S OWN session immediately (identity/README
+        §8.2: revocation is immediate and audited by the store — the next
+        request with the same bearer denies `revoked`).
+
+        The PROTECTED gate already authenticated the bearer (this route is
+        NOT in the allowlist), so logout needs no body and accepts no
+        actor argument: the actor attribution is the authenticated subject
+        (self-logout). Admin-side revocation of OTHER users' sessions is
+        capability-gated future work (the §8.3 boundary — authorization
+        decisions belong to `is_allowed`, not this route).
+
+        401 `unauthorized` (gate deny, incl. a scope without a principal —
+        defensive); 503 `store_error` (unopenable store, vanished session,
+        or malformed opaque reference); 500 `internal` (any other
+        unexpected store fault — never a 200); 503 `unavailable` (gate
+        inactive — no store configured, nothing to revoke)."""
+        if not auth_runtime.enabled:
+            raise ApiError(
+                503, "unavailable",
+                "logout is unavailable: no session store is configured — "
+                "the session gate is inactive on this instance",
+            )
+        principal = request.scope.get(AUTH_SCOPE_KEY)
+        if (
+            not isinstance(principal, dict)
+            or not principal.get("session_id")
+            or not principal.get("subject")
+        ):
+            # Defensive (invariant 5): the gate sets the principal on every
+            # allowed protected request; a logout without one is a wiring
+            # fault — deny, never assume.
+            raise ApiError(
+                401, CODE_UNAUTHORIZED,
+                "logout requires an authenticated session",
+                {"reason": "missing_authorization"},
+            )
+        try:
+            record = auth_runtime.revoke(
+                principal["session_id"],
+                actor=principal["subject"],
+                reason="logout requested by session owner",
+            )
+        except (SessionUnknownError, SessionValidationError, GatewayError) as exc:
+            raise ApiError(
+                503, CODE_STORE_ERROR,
+                f"logout failed: session store refused the revocation "
+                f"(fail closed) — {exc}",
+                {"reason": "store_error"},
+            ) from exc
+        return LogoutResponse(
+            generated_at=_now_iso(),
+            subject=record.subject,
+            revoked_at=record.revoked_at,
         )
 
     return app

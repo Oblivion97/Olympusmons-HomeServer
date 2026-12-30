@@ -158,3 +158,19 @@ and the §6-mandated login rate limiting — none of which the store provides (d
 - **Q13 — login route shape:** the wiring task defines the login endpoint's request/response
   envelope (subject+credential body, session bearer response) and its exact rate-limit
   surface; this ADR fixes only the semantics behind it.
+
+## Wiring notes (A0, 2026-12-27 — SPR2-A0-07, review SPR2-A8-17)
+
+These record how the accepted decisions were wired. They do not change any decision.
+
+- **Effective allowlist (decision 1/5):** the wired controlplane's allowlist is the core default
+  (`/openapi.json`, `/api/v1/health`) **plus `/api/v1/auth/login`**, which cannot require a
+  session and is protected by the mandatory rate limit instead. Matching is path-based; other
+  methods on these paths get the router's 405.
+- **Token vs id (decision 4, Q9):** the controlplane draws a random bearer token at login and
+  stores only its SHA-256 hash as the opaque session id; the gate hashes the presented bearer
+  before calling the core. The raw token is never stored, logged or audited (identity/README §8.1).
+- **Duplicate `Authorization` headers** are denied `malformed_authorization` by the wiring.
+- **Authorization is not wired yet:** any valid session has full API access until capability
+  checks (`is_allowed`) are briefed. ADR-0005's mutation switch must not treat "authentication
+  exists" as sufficient on its own.
