@@ -44,7 +44,7 @@ machine-readable schema):
 | 3 | `GET /api/v1/volumes/{volume_key}` | yes | yes | `VolumeDetailResponse` — `allocation` null on unknown capacity; `thresholds`/`guard` **always null** (Q4) |
 | 4 | `GET /api/v1/volumes/{volume_key}/dependencies` | yes (**new route the draft did not anticipate**) | yes (Volumes view — LOW-1 wiring) | `DependencyListResponse` |
 | 5 | `GET /api/v1/volumes/{volume_key}/eject-preview` | yes (read-only §7.8 preview; `probes_run` always false) | not yet (rendering is part of the later eject-workflow task) | `EjectPreviewResponse` (server-side model) |
-| 6 | `GET /api/v1/audit[?volume_key=&category=&limit=]` | yes | yes (Volumes view audit trails) | `AuditResponse` — BOTH registries merged newest-first, `count`/`limit`/`truncated` |
+| 6 | `GET /api/v1/audit[?volume_key=&category=&limit=]` | yes | yes — **AuditView (§13.10, SPR2-A6-07)** + VolumesView per-volume trails | `AuditResponse` — BOTH registries merged newest-first, `count`/`limit`/`truncated`; unknown `volume_key` → 404 `unknown_volume`; `limit` outside 1–500 → 400 `bad_request` (validated BEFORE the handler — live-probed) |
 | 7 | `POST /api/v1/admission/evaluate` | yes (pure computation, no state) | **never** — the read-only client issues GET only | `AdmissionEvaluateResponse` (server-side model; mirrored as `AdmissionEvaluateResponseView`) |
 | 8 | `GET /api/v1/identity/roles` | yes | yes | `IdentityRolesResponse` |
 | 9 | `GET /api/v1/identity/capabilities` | yes (cell-by-cell §6 transcription added) | yes (Roles view) | `IdentityCapabilitiesResponse` |
@@ -174,6 +174,20 @@ does not fabricate scans either.
 - **`AuditResponse`** — `generated_at`, `count`, `limit` (1–500, default 50),
   `truncated`, `events` (merged newest-first from BOTH registries). Source:
   `controlplane/models.py` `AuditResponse`; controlplane/README.md §2 #6.
+- **Live-probe facts the guard now pins (SPR2-A6-07, TestClient on main):**
+  the merged feed carries EXACTLY the two registry sources — the
+  notification store is NOT part of `/audit` (its feed is route 10; a third
+  `source` value fails closed); `count` equals the events length AND never
+  exceeds the served `limit` (the API caps before counting — a count above
+  limit contradicts the cap and fails closed); the served order is
+  newest-first (`occurred_at` descending — an oldest-first feed is drift);
+  a `limit` violation (non-integer / <1 / >500) answers 400 `bad_request`
+  with the specific per-field detail (`int_parsing` /
+  `greater_than_equal` / `less_than_equal`) and is validated BEFORE the
+  handler, so a bad limit + unknown volume_key is the 400, never the 404;
+  `category=''` on the raw wire is an EQUALITY filter matching nothing
+  (honest empty feed, probed) — the typed client omits empty filters rather
+  than sending them; unknown `volume_key` → 404 `unknown_volume`.
 
 ### 2.4 Identity (roles, capabilities, grants) — RECONCILED
 

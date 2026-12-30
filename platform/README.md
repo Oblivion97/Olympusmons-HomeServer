@@ -293,3 +293,31 @@ service fail-closes 503 if a configured DB is missing/unreadable.)
    (`caddy validate`, live routing of `/api/v1/*` and `/openapi.json`).
 6. Record everything as deployment evidence (rule zero).
 
+## 9. Watchdog / UPS posture (SPR2-A0-09 — author-NOW, enable-THEN)
+
+Source of truth for every cited fact: `docs/research/decision-briefs.md`
+§3–§4 (which carries the primary URLs; [U] items inherit honestly). The
+architecture rule that governs this whole section — DEVELOPMENT_PLAN §13,
+Phase 10, verbatim: **"Configure watchdog only after safe behavior is
+verified."**
+
+| Artifact | What it is | Default | Enablement |
+|---|---|---|---|
+| `platform/systemd/controlplane-watchdog.conf` | systemd DROP-IN template for the controlplane service tier (`WatchdogSec=`, `NotifyAccess=`) + the full sd_notify `WATCHDOG=1` heartbeat integration spec for the controlplane follow-up task (stdlib `NOTIFY_SOCKET` datagram, interval ≤ `WATCHDOG_USEC/2`, no-op when unset) | **DISABLED** — every key commented; checker-enforced (`validate_templates.py` + tests; uncommenting a key in a copy FAILS) | Pi-gated R2, ONLY after the heartbeat follow-up ships AND runbook steps 1–3 pass (§13 rule) |
+| `platform/nut/ups.conf` | `usbhid-ups` driver stanza (the §4.2(B) USB-UPS pivot; `__UPS_VENDOR_ID__` from `lsusb`) | inert (commented) | Pi-gated R2 after hardware purchase |
+| `platform/nut/nut.conf` | `MODE=standalone` (Pi = driver + upsd + upsmon primary, §3.2) | inert | R2 |
+| `platform/nut/upsmon.conf` | MONITOR + `MINSUPPLIES 1` + `SHUTDOWNCMD "/bin/systemctl start shutdown.target"` + `POWERDOWNFLAG` + POLLFREQ/HOSTSYNC/FINALDELAY knobs (§3.2/§4.2(A3)); `upsmon -c fsd` = the plug-free drill | inert | R2 |
+| `platform/nut/upsd.conf` / (users) | future secondary listeners/credentials — NOT part of this authoring ([U] Windows client, §3.2) | inert, commented | R2/R3 |
+| `platform/runbooks/shutdown-drill.md` | the §13-ordered verification sequence: fsd drill on a TEST load → orderly service stop (Restart=on-failure proven) → real power-loss behavior → ONLY THEN watchdog; each step records the gate it feeds | procedure (never executed here) | executed on the Pi (R2), recorded |
+
+Why the drop-in is a drop-in: controlplane unit surfaces are owned by the
+gateway-wiring task until it merges — the template adds the watchdog keys at
+deployment WITHOUT editing the reviewed `controlplane.service`, and ships
+inert so nothing is half-enabled. The hardware posture follows decision-briefs
+§4.2(B): a USB-HID line-interactive UPS via `usbhid-ups` (in-distro driver);
+Pi 5 UPS HATs are a "buy later, verify datasheet first" fallback (§3.3 — none
+primary-source confirmable); the `gpio-poweroff` overlay is documented-not-used
+with a plain USB brick (kernel-BUG caveat quoted in the runbook, §3.1(e)).
+Checker: `python platform/validate_templates.py` (stdlib; tests in
+`tests/platform_suite/test_watchdog_templates.py`).
+

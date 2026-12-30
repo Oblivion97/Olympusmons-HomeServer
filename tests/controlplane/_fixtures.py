@@ -32,6 +32,7 @@ from storage.discovery import DiscoveredVolume
 from storage.identity import VolumeIdentity
 from storage.inventory import FileInventory, ScanBatch, ScanEntry
 from storage.registry import StorageRegistry
+from identity.sessions import SessionStore
 
 ENV_VOLUME_DB = "OLYMPUS_VOLUME_DB"
 ENV_DEPENDENCY_DB = "OLYMPUS_DEPENDENCY_DB"
@@ -40,6 +41,24 @@ ENV_NOTIFICATION_MUTATIONS_ENABLED = "OLYMPUS_NOTIFICATION_MUTATIONS_ENABLED"
 ENV_NOTIFICATION_ACTORS = "OLYMPUS_NOTIFICATION_ACTORS"
 ENV_INVENTORY_DB = "OLYMPUS_INVENTORY_DB"
 ENV_INVENTORY_INGEST_ENABLED = "OLYMPUS_INVENTORY_INGEST_ENABLED"
+# SPR2-A0-07 (identity/README §8.2/§9, ADR-0006): session-gate configuration.
+ENV_SESSION_DB = "OLYMPUS_SESSION_DB"
+ENV_SESSION_TTL_SECONDS = "OLYMPUS_SESSION_TTL_SECONDS"
+ENV_LOGIN_MAX_ATTEMPTS = "OLYMPUS_LOGIN_MAX_ATTEMPTS"
+ENV_LOGIN_WINDOW_SECONDS = "OLYMPUS_LOGIN_WINDOW_SECONDS"
+ENV_LOGIN_GLOBAL_MAX_ATTEMPTS = "OLYMPUS_LOGIN_GLOBAL_MAX_ATTEMPTS"
+ENV_LOGIN_GLOBAL_WINDOW_SECONDS = "OLYMPUS_LOGIN_GLOBAL_WINDOW_SECONDS"
+ENV_LOGIN_LOCKOUT_SECONDS = "OLYMPUS_LOGIN_LOCKOUT_SECONDS"
+
+AUTH_ENV_VARS = (
+    ENV_SESSION_DB,
+    ENV_SESSION_TTL_SECONDS,
+    ENV_LOGIN_MAX_ATTEMPTS,
+    ENV_LOGIN_WINDOW_SECONDS,
+    ENV_LOGIN_GLOBAL_MAX_ATTEMPTS,
+    ENV_LOGIN_GLOBAL_WINDOW_SECONDS,
+    ENV_LOGIN_LOCKOUT_SECONDS,
+)
 
 WORKSPACE_TMP = Path(__file__).resolve().parents[2] / "tmp" / "spr2-a0-01-tests"
 
@@ -126,6 +145,11 @@ class World:
     notification_actors: Tuple[str, ...] = ("admin", "oncall")
     inventory_db: Optional[Path] = None
     inventory: Optional[FileInventory] = None
+    #: SPR2-A0-07: the dedicated session DB fixture (``session-schema`` v1)
+    #: and its store instance — present only with ``with_sessions=True`` (or
+    #: an explicit injected store).
+    session_db: Optional[Path] = None
+    sessions: Optional[SessionStore] = None
 
     def close(self) -> None:
         cleanup_db_files(self.volume_db)
@@ -134,6 +158,8 @@ class World:
             cleanup_db_files(self.notification_db)
         if self.inventory_db is not None:
             cleanup_db_files(self.inventory_db)
+        if self.session_db is not None and self.session_db.exists():
+            cleanup_db_files(self.session_db)
 
 
 def seed_volume_registry(db_path: Path) -> tuple:
@@ -467,6 +493,13 @@ def build_world(
     with_inventory: bool = False,
     inventory_db: Path | None = None,
     inventory_ingest_enabled: Optional[bool] = None,
+    with_sessions: bool = False,
+    session_db: Path | None = None,
+    credential_verifier=None,
+    session_store=None,
+    gateway_policy=None,
+    rate_limit_policy=None,
+    login_audit_sink=None,
 ) -> World:
     """Seed the fixture registries and build the app + TestClient.
 
@@ -477,6 +510,15 @@ def build_world(
     ``with_inventory=True`` adds the §7.6 file-inventory fixture (dedicated
     DB; seeded via the model's public ``apply_scan`` — see
     :func:`seed_file_inventory`).
+    ``with_sessions=True`` (SPR2-A0-07) activates the session gate: a
+    dedicated ``session-schema`` v1 fixture DB is injected as
+    ``session_store`` (real :class:`identity.sessions.SessionStore` — the
+    gate mounts the INTEGRATED core, not a stub). The credential verifier
+    defaults to the fixture ``allow_alice_wombat`` unless overridden — an
+    explicit ``credential_verifier=None`` configures NO verifier (the
+    fail-closed 503 posture). Passing ``session_store``/``session_db``
+    explicitly overrides the fixture path; ``login_audit_sink`` captures the
+    structured audit records (§9.6 invariant 7).
     """
     volume_db = volume_db or make_db_path("volume")
     dependency_db = dependency_db or make_db_path("dependency")
@@ -492,6 +534,28 @@ def build_world(
         inventory = seed_file_inventory(inventory_db, keys)
     from controlplane.app import create_app
 
+    sessions: Optional[SessionStore] = None
+    if session_store is not None:
+        sessions = session_store
+    elif with_sessions:
+        session_db = Path(session_db) if session_db is not None else None
+        session_db = session_db or make_db_path("sessions")
+        sessions = SessionStore(str(session_db))
+    elif session_db is not None:
+        session_db = Path(session_db)
+
+    auth_kwargs: Dict[str, object] = {}
+    if with_sessions or session_store is not None or session_db is not None:
+        auth_kwargs["session_store"] = sessions
+        if credential_verifier is not None:
+            auth_kwargs["credential_verifier"] = credential_verifier
+        if gateway_policy is not None:
+            auth_kwargs["gateway_policy"] = gateway_policy
+        if rate_limit_policy is not None:
+            auth_kwargs["rate_limit_policy"] = rate_limit_policy
+        if login_audit_sink is not None:
+            auth_kwargs["login_audit_sink"] = login_audit_sink
+
     app = create_app(
         volume_db=str(volume_db),
         dependency_db=str(dependency_db),
@@ -500,6 +564,7 @@ def build_world(
         notification_actors=notification_actors if with_notifications else None,
         inventory_db=str(inventory_db) if inventory_db is not None else None,
         inventory_ingest_enabled=inventory_ingest_enabled,
+        **auth_kwargs,
     )
     client = TestClient(app)
     return World(
@@ -516,6 +581,8 @@ def build_world(
         notification_actors=notification_actors,
         inventory_db=inventory_db,
         inventory=inventory,
+        session_db=session_db,
+        sessions=sessions,
     )
 
 
@@ -528,3 +595,46 @@ def clear_env() -> None:
     os.environ.pop(ENV_NOTIFICATION_ACTORS, None)
     os.environ.pop(ENV_INVENTORY_DB, None)
     os.environ.pop(ENV_INVENTORY_INGEST_ENABLED, None)
+    # SPR2-A0-07: the session gate must be env-inactive for the legacy
+    # (zero-regression) surface and for every test that configures the gate
+    # explicitly — a leaked OLYMPUS_SESSION_DB would silently gate others.
+    for name in AUTH_ENV_VARS:
+        os.environ.pop(name, None)
+
+
+# ---------------------------------------------------------------------------
+# SPR2-A0-07 auth fixtures (fixture verifier ONLY — the real credential
+# verifier is deployment-side, R2/Pi-gated; identity/README §9.1, ADR-0006 §3)
+# ---------------------------------------------------------------------------
+
+FIXTURE_SUBJECT = "alice"
+FIXTURE_CREDENTIAL = "correct-horse-battery"
+#: Credential deliberately distinct from FIXTURE_CREDENTIAL for denies.
+FIXTURE_WRONG_CREDENTIAL = "wrong-horse-battery"
+
+
+def fixture_verifier(subject, credential) -> bool:
+    """The development/testing credential verifier (a fixture, never
+    trusted as the deployment verifier): ``alice`` + the fixed fixture
+    credential only, returning a real ``bool`` (the core's contract)."""
+    return subject == FIXTURE_SUBJECT and credential == FIXTURE_CREDENTIAL
+
+
+def login_token(world: World, subject: str = FIXTURE_SUBJECT,
+                credential: str = FIXTURE_CREDENTIAL,
+                device_label: Optional[str] = None) -> str:
+    """Log in through the REAL route and return the bearer token (opaque
+    session id). Fails loudly if the login is not 200."""
+    body = {"subject": subject, "credential": credential}
+    if device_label is not None:
+        body["device_label"] = device_label
+    response = world.client.post("/api/v1/auth/login", json=body)
+    if response.status_code != 200:
+        raise AssertionError(f"fixture login failed: {response.status_code} "
+                             f"{response.json()}")
+    return response.json()["access_token"]
+
+
+def bearer(token: str) -> Dict[str, str]:
+    """Authorization-header shorthand for the Bearer presentation."""
+    return {"Authorization": f"Bearer {token}"}

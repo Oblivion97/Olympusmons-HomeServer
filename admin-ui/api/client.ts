@@ -87,6 +87,18 @@ export const ENDPOINTS = {
   mediaStatus: '/api/v1/media/status',
 } as const;
 
+/** Query params of `GET /api/v1/audit` (all optional; the API validates
+ *  them exactly as here — live-probed controlplane/app.py, SPR2-A6-07):
+ *  `volume_key` must reference a known volume (unknown → 404
+ *  `unknown_volume`), `category` is a free-form equality filter (unknown →
+ *  the honest empty feed), `limit` is a FastAPI Query(ge=1, le=500)
+ *  constraint (violations → 400 `bad_request`; default 50). */
+export interface AuditQuery {
+  volume_key?: string;
+  category?: string;
+  limit?: number;
+}
+
 /** Query params of `GET /api/v1/notifications` (all optional; the API
  *  validates them exactly as here — see CONTRACT.md §1). */
 export interface NotificationQuery {
@@ -109,6 +121,9 @@ export interface OlympusAdminClient {
   /** Audit events for one volume, merged from BOTH registries
    *  (`GET /api/v1/audit?volume_key=…`). */
   listVolumeAudit(volumeKey: string): Promise<AuditResponse>;
+  /** The merged §13.10 audit feed with the API's real filters
+   *  (`GET /api/v1/audit?volume_key=&category=&limit=` — SPR2-A6-07). */
+  listAudit(query?: AuditQuery): Promise<AuditResponse>;
   /** §7.6 file→drive lookup by path — the answer carries a FIRST-CLASS
    *  identity verdict (`ok | not_found | identity_mismatch |
    *  identity_unknown`, §11 LocateResult semantics served verbatim);
@@ -147,6 +162,17 @@ export function createClient(transport: AdminTransport): OlympusAdminClient {
       transport.request<AuditResponse>(ENDPOINTS.audit, {
         query: { volume_key: volumeKey },
       }),
+    listAudit: (query?: AuditQuery) => {
+      const params: Record<string, string> = {};
+      if (query?.volume_key !== undefined && query.volume_key !== '') {
+        params['volume_key'] = query.volume_key;
+      }
+      if (query?.category !== undefined && query.category !== '') {
+        params['category'] = query.category;
+      }
+      if (query?.limit !== undefined) params['limit'] = String(query.limit);
+      return transport.request<AuditResponse>(ENDPOINTS.audit, { query: params });
+    },
     locateFile: (path) =>
       transport.request<ExplorerSearchResponseView>(ENDPOINTS.explorerSearch, {
         query: { path },
