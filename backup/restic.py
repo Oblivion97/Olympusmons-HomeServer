@@ -64,7 +64,8 @@ Fail-closed invariants encoded here
 4. **``--prune`` is token-gated.** Mirroring ``policy.PruneAction`` /
    ``policy._PRUNE_AUTHORIZATION_TOKEN``: the ``PrunePlan`` datum that the
    prune builder requires is constructible ONLY by :func:`authorize_prune`,
-   the module-private token's sole holder, and only after it has verified an
+   the module-private token's sole holder, which stores a private grant
+   pinning the approved repo and policy object, and only after it has verified an
    approved policy AND a non-empty ``owner_approval`` attribution (the R3
    record AGENT_SYSTEM §2 rule 3 demands at execution time — this module
    still runs nothing, and ``plan_pruning`` remains the only prune *path*).
@@ -276,13 +277,19 @@ _SUBSET_FRACTION_RE = re.compile(r"^([1-9][0-9]*)/([1-9][0-9]{0,2})$")
 #: the repository's data (SPR2-A8-19 F-2). Justification: the weekly check
 #: (ADR-0007) must stay inside the Pi 5's resource envelope (ARCHITECTURE
 #: §18; real cost unmeasured, DEPLOYMENT_CHECKS item 4), and a full-data read
-#: is exactly the unbounded run the brief marks [U]. 25 % per weekly run
-#: still covers on the order of the whole repository per month — the same
-#: cadence as the monthly restore test — while capping each run at a quarter
-#: of the data. The operator chooses a LOWER value after measurement; raising
-#: the ceiling is a reviewed code change, never a runtime option.
+#: is exactly the unbounded run the brief marks [U]. Coverage, stated
+#: honestly (SPR2-A8-22 F-10): if restic picks a percentage subset at random
+#: per run [U], four weekly 25 % runs read an expected ~68 % of the data
+#: (1 - 0.75^4), NOT all of it — full coverage is probabilistic, not
+#: guaranteed per month. Under the "part n of t" reading of fractions, the
+#: ``4*n <= t`` bound keeps every allowed part within the first quarter of
+#: the parts, so fraction runs never rotate through the whole repository.
+#: The cap trades coverage for a bounded per-run cost; the monthly restore
+#: test is a separate check. The operator chooses a LOWER value after
+#: measurement; raising the ceiling is a reviewed code change, never a
+#: runtime option.
 READ_DATA_SUBSET_MAX_PERCENT = 25
-#: Glob characters — a single-file restore must not smuggle a whole-tree pull.
+#: Glob characters — a single-path restore must not smuggle a whole-tree pull.
 _GLOB_CHARS = "*?[]"
 
 # ---------------------------------------------------------------------------
@@ -831,6 +838,34 @@ def retention_flags(retention_policy: Optional[RetentionPolicy]) -> Tuple[str, .
 _PRUNE_AUTHORIZATION_TOKEN = object()
 
 
+class _PruneGrant:
+    """Module-private authorization grant (SPR2-A8-22 F-8).
+
+    Created ONLY by :func:`authorize_prune` (constructor requires the
+    module-private token) and stored as :attr:`PrunePlan.authorization`. It
+    pins the exact repository and the exact policy OBJECT the owner approved,
+    so ``dataclasses.replace(plan, repo=...)`` or a policy swap with a
+    matching attribution string fails :meth:`PrunePlan.__post_init__`.
+    Immutable: attributes cannot be reassigned after construction.
+    """
+
+    __slots__ = ("repo", "policy")
+
+    def __init__(self, token: object, repo: "ResticRepoSpec", policy: RetentionPolicy):
+        if token is not _PRUNE_AUTHORIZATION_TOKEN:
+            raise PruningNotAllowed(
+                "prune grants are created only by authorize_prune() (fail closed)"
+            )
+        object.__setattr__(self, "repo", repo)
+        object.__setattr__(self, "policy", policy)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise PruningNotAllowed("a prune grant is immutable (fail closed)")
+
+    def __delattr__(self, name: str) -> None:
+        raise PruningNotAllowed("a prune grant is immutable (fail closed)")
+
+
 @dataclass(frozen=True)
 class PrunePlan:
     """An authorized prune intent (pure output data; nothing runs).
@@ -870,7 +905,7 @@ class PrunePlan:
     authorized_by: str
 
     def __post_init__(self) -> None:
-        if self.authorization is not _PRUNE_AUTHORIZATION_TOKEN:
+        if not isinstance(self.authorization, _PruneGrant):
             raise PruningNotAllowed(
                 "PrunePlan instances can only be created by authorize_prune() "
                 "with an approved RetentionPolicy and an owner-approval record "
@@ -884,6 +919,17 @@ class PrunePlan:
             )
         if not isinstance(self.retention_policy, RetentionPolicy):
             raise ResticError("retention_policy must be a RetentionPolicy")
+        if self.authorization.repo != self.repo:
+            raise PruningNotAllowed(
+                "PrunePlan.repo differs from the repository the owner approved "
+                "(grant mismatch — a plan is never re-targeted; SPR2-A8-22 F-8)"
+            )
+        if self.authorization.policy is not self.retention_policy:
+            raise PruningNotAllowed(
+                "PrunePlan.retention_policy is not the policy object the owner "
+                "approved (grant mismatch — no policy swap, even with a matching "
+                "attribution; SPR2-A8-22 F-8)"
+            )
         flags = tuple(self.keep_flags)
         if not flags or flags[0] != KEEP_LAST_FLAG:
             raise ResticError(
@@ -907,6 +953,7 @@ class PrunePlan:
             )
         if not isinstance(self.owner_approval, str) or not self.owner_approval.strip():
             raise PruningNotAllowed("PrunePlan.owner_approval is required")
+        _refuse_control_chars(self.owner_approval, "PrunePlan.owner_approval")
         _refuse_secret_value("PrunePlan.owner_approval", self.owner_approval)
 
 
@@ -954,9 +1001,10 @@ def authorize_prune(
             "§10.2 'do not automatically prune the only copy of a file'). "
             "Without it, no --prune argv is representable (fail closed)"
         )
+    _refuse_control_chars(owner_approval, "owner_approval")
     _refuse_secret_value("owner_approval", owner_approval)
     return PrunePlan(
-        authorization=_PRUNE_AUTHORIZATION_TOKEN,
+        authorization=_PruneGrant(_PRUNE_AUTHORIZATION_TOKEN, repo, retention_policy),
         repo=repo,
         retention_policy=retention_policy,
         keep_flags=flags,
@@ -1170,7 +1218,7 @@ def build_restore_command(
         )
     if not isinstance(file_path, str) or not file_path:
         raise ResticError(
-            "file_path must be the non-empty path of ONE file inside the snapshot"
+            "file_path must be the non-empty path of ONE exact path inside the snapshot"
         )
     _validate_rel_path(file_path, "file_path")
     file_path = _argv_value(file_path, "file_path", allow_spaces=True)
@@ -1194,12 +1242,12 @@ def build_dump_command(
     snapshot_ref: str,
     file_path: str,
 ) -> Tuple[str, ...]:
-    """Compose ``restic dump <snapshot> <file>`` argv (one file to stdout).
+    """Compose ``restic dump <snapshot> <file>`` argv (one exact path to stdout).
 
-    The brief's §4.1 alternative for the single-file restore test ("or
+    The brief's §4.1 alternative for the single-path restore test ("or
     ``restic dump`` for one file") — the executor redirects stdout to the
     scratch area and checksums it. Exact semantics of ``dump`` are **[U]**
-    (manual pages deferred); the file path goes through the same single-file
+    (manual pages deferred); the file path goes through the same single-path
     guards as :func:`build_restore_command`.
     """
     argv = _base_argv("dump", repo, password_env)
@@ -1211,13 +1259,13 @@ def build_dump_command(
         )
     argv.append(ref)
     if not isinstance(file_path, str) or not file_path:
-        raise ResticError("file_path must be the non-empty path of ONE file")
+        raise ResticError("file_path must be ONE non-empty exact path (single-path dump)")
     _validate_rel_path(file_path, "file_path")
     file_path = _argv_value(file_path, "file_path", allow_spaces=True)
     if any(ch in file_path for ch in _GLOB_CHARS):
         raise ResticError(
             f"file_path {file_path!r} must be one exact path (no glob "
-            "characters) — single-file dump only (fail closed)"
+            "characters) — single-path dump only (fail closed)"
         )
     argv.append(file_path)
     result = tuple(argv)
