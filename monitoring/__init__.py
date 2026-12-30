@@ -59,6 +59,7 @@ from .channels import (
     TelegramChannel,
 )
 from .decision import (
+    ADMISSION_REASON_CODES,
     AdmissionOutcome,
     AlternativeKind,
     AlternativeOption,
@@ -68,6 +69,26 @@ from .decision import (
     Reason,
     protection_index,
     protection_sequence,
+)
+from .decisions import (
+    DECISION_LIST_DEFAULT_LIMIT,
+    DECISION_LIST_MAX_LIMIT,
+    DECISION_MAX_REASON_CODES,
+    DECISION_SCHEMA_NAME,
+    DECISION_SCHEMA_STATEMENTS,
+    DECISION_SCHEMA_VERSION,
+    DecisionAuditEvent,
+    DecisionNotFound,
+    DecisionPermissionError,
+    DecisionRecord,
+    DecisionSchemaError,
+    DecisionStore,
+    DecisionStoreError,
+    DecisionValidationError,
+    PolicySnapshot,
+    PolicySnapshotNotFound,
+    PolicySnapshotStore,
+    snapshot_fingerprint,
 )
 from .emitters import (
     BACKUP_REFUSAL_KINDS,
@@ -88,8 +109,12 @@ from .policy import (
     DEFAULT_ADMISSION_POLICY,
     DEFAULT_WORKLOAD_PRIORITY_ORDER,
     FailClosedAction,
+    POLICY_JSON_FORMAT,
+    POLICY_JSON_FORMAT_VERSION,
     WorkloadClass,
     WorkloadPriorityPolicy,
+    policy_from_json,
+    policy_to_json,
 )
 from .readings import MetricStatus, Reading, Trend
 from .snapshot import (
@@ -106,6 +131,7 @@ __all__ = [
     # admission
     "evaluate_admission",
     # decision
+    "ADMISSION_REASON_CODES",
     "AdmissionOutcome",
     "AlternativeKind",
     "AlternativeOption",
@@ -124,8 +150,12 @@ __all__ = [
     "DEFAULT_ADMISSION_POLICY",
     "DEFAULT_WORKLOAD_PRIORITY_ORDER",
     "FailClosedAction",
+    "POLICY_JSON_FORMAT",
+    "POLICY_JSON_FORMAT_VERSION",
     "WorkloadClass",
     "WorkloadPriorityPolicy",
+    "policy_from_json",
+    "policy_to_json",
     # readings
     "MetricStatus",
     "Reading",
@@ -170,6 +200,25 @@ __all__ = [
     "NotConfiguredError",
     "NotificationChannel",
     "TelegramChannel",
+    # decision log + policy snapshots (SPR2-A7-06, decision-schema v1)
+    "DECISION_LIST_DEFAULT_LIMIT",
+    "DECISION_LIST_MAX_LIMIT",
+    "DECISION_MAX_REASON_CODES",
+    "DECISION_SCHEMA_NAME",
+    "DECISION_SCHEMA_STATEMENTS",
+    "DECISION_SCHEMA_VERSION",
+    "DecisionAuditEvent",
+    "DecisionNotFound",
+    "DecisionPermissionError",
+    "DecisionRecord",
+    "DecisionSchemaError",
+    "DecisionStore",
+    "DecisionStoreError",
+    "DecisionValidationError",
+    "PolicySnapshot",
+    "PolicySnapshotNotFound",
+    "PolicySnapshotStore",
+    "snapshot_fingerprint",
     # emitters (SPR2-A7-04 — emission wiring)
     "BACKUP_REFUSAL_KINDS",
     "EmittedNotification",
