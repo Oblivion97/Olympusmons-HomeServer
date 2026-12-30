@@ -90,6 +90,9 @@ import {
   type VolumeRecord,
   type VolumeState,
   type WorkloadClass,
+  type HealthPostureView,
+  type LoginResponseView,
+  type LogoutResponseView,
 } from './types';
 
 /* ------------------------------------------------------------------ */
@@ -1296,5 +1299,74 @@ export function parseMediaStatusResponse(raw: unknown): MediaStatusResponse {
         ? null
         : parseThrottlingPlan(o['last_throttling_plan']),
     generated_at: str(ctx, o, 'generated_at'),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Auth gateway (SPR2-A6-08; live-probed SPR2-A0-07 shapes)            */
+/* ------------------------------------------------------------------ */
+
+/** `GET /api/v1/health` posture subset. `status` must be exactly `ok` (the
+ *  API answers a degraded health as a 503 envelope, never a 200 with another
+ *  status). `auth_enabled` ABSENT → `false` (the server-side legacy default:
+ *  a pre-gateway API has no gate); PRESENT but non-boolean → drift, fail
+ *  closed (an ambiguous posture must never be read as "no sign-in needed"). */
+export function parseHealthPosture(raw: unknown): HealthPostureView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'health');
+  const status = o['status'];
+  if (status !== 'ok') fail(ctx, 'status', "'ok'", status);
+  const authEnabled = 'auth_enabled' in o ? bool(ctx, o, 'auth_enabled') : false;
+  const note = 'auth_posture_note' in o ? nullableStr(ctx, o, 'auth_posture_note') : null;
+  return {
+    service: str(ctx, o, 'service'),
+    api_version: str(ctx, o, 'api_version'),
+    status: 'ok',
+    time: str(ctx, o, 'time'),
+    auth_enabled: authEnabled,
+    auth_posture_note: note,
+  };
+}
+
+/** `POST /api/v1/auth/login` 200. The failure messages of this guard NEVER
+ *  echo `access_token` (a drifted token value must not reach an error
+ *  banner): the token field is checked without the generic value-echoing
+ *  helper. `token_type` is pinned to the exact `Bearer` literal. */
+export function parseLoginResponse(raw: unknown): LoginResponseView {
+  const ctx = new GuardContext();
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    // Value withheld: a non-object login body could BE a token.
+    ctx.fail('login response: expected object (value withheld)');
+    throw contractViolation(ctx.problems.join('; '));
+  }
+  const o = raw as Record<string, unknown>;
+  const token = o['access_token'];
+  if (typeof token !== 'string' || token.length === 0 || /\s/.test(token)) {
+    ctx.fail('access_token: expected a non-empty whitespace-free string (value withheld)');
+    throw contractViolation(ctx.problems.join('; '));
+  }
+  const tokenType = o['token_type'];
+  if (tokenType !== 'Bearer') fail(ctx, 'token_type', "'Bearer'", tokenType);
+  return {
+    generated_at: str(ctx, o, 'generated_at'),
+    subject: str(ctx, o, 'subject'),
+    access_token: token,
+    token_type: 'Bearer',
+    created_at: str(ctx, o, 'created_at'),
+    expires_at: str(ctx, o, 'expires_at'),
+    device_label: nullableStr(ctx, o, 'device_label'),
+  };
+}
+
+/** `POST /api/v1/auth/logout` 200 — `logged_out` pinned to literal `true`. */
+export function parseLogoutResponse(raw: unknown): LogoutResponseView {
+  const ctx = new GuardContext();
+  const o = obj(ctx, raw, 'logout response');
+  if (o['logged_out'] !== true) fail(ctx, 'logged_out', 'true', o['logged_out']);
+  return {
+    generated_at: str(ctx, o, 'generated_at'),
+    logged_out: true,
+    subject: str(ctx, o, 'subject'),
+    revoked_at: nullableStr(ctx, o, 'revoked_at'),
   };
 }

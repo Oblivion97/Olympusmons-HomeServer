@@ -33,14 +33,16 @@ API: ADR-0003.
 | `api/config.ts` | `VITE_API_MODE` selection (mock default / http opt-in) + the default client factory (fail-closed) |
 | `api/adapters/mock.ts` | Fixture transport — reconciled routes/shapes (dev default, no network) |
 | `api/adapters/fixtures.ts` | Synthetic, contract-shaped fixtures (all five volume states, §7.9 dependencies, two-source audit, 38 §6 capability cells, GENERAL-rendered notifications, deferred-surface fixtures) |
-| `api/adapters/http.ts` | Real fetch transport — configurable base URL, injectable fetch, error-envelope → typed problem, 503 → degraded state |
+| `api/adapters/http.ts` | Real fetch transport — configurable base URL, injectable fetch, error-envelope → typed problem, 503 → degraded state, per-request bearer from the in-memory session + 401/403 deny reporting |
+| `api/auth.ts` | SPR2-A6-08: in-memory `AuthSessionStore`, `login()`/`logout()` (the only POSTs), health auth posture, typed outcomes (§4d) |
 | `api/adapters/validate.ts` | Validating transport layer — one response guard per route, applied to BOTH transports |
 | `api/CONTRACT.md` | The reconciled admin-API contract (endpoint inventory, types, error model, deferrals, Q1–Q13 verdicts) |
-| `src/App.svelte` | Shell: skip link, nav, main landmark, mode-aware data-source banner |
+| `src/App.svelte` | Shell: skip link, nav, main landmark, mode-aware data-source banner, auth posture gating + session bar (§4d) |
+| `src/views/SignInView.svelte` | Sign-in form (labelled inputs, aria-live error region, pending-disabled submit) |
 | `src/views/*.svelte` | Eight read-only views (§4/§4a/§4b/§4c below) |
 | `src/lib/components/` | `StateChip`, `CapacityBar`, `DisabledAction`, `Notice`, `ProblemNotice` (shared degraded banner) |
 | `src/lib/format.ts` | Byte/ratio/timestamp formatting (IEC units, UTC timestamps) |
-| `tests/` | 149 vitest tests: contract round-trips + drift pins (RECONCILED shapes incl. §11 explorer verdicts + the audit envelope integrity pins, all probed against the merged API), transport tests (fetch-mock: envelopes, 503s, drift), view render smoke (mock + http-mode fixtures) |
+| `tests/` | 195 vitest tests (incl. the SPR2-A6-08 auth module + sign-in shell suites): contract round-trips + drift pins (RECONCILED shapes incl. §11 explorer verdicts + the audit envelope integrity pins, all probed against the merged API), transport tests (fetch-mock: envelopes, 503s, drift), view render smoke (mock + http-mode fixtures) |
 
 ## 2. Framework decision (ADR-0001 §4 leaves this to A6)
 
@@ -50,9 +52,11 @@ Rationale:
 
 1. **Smallest shipped runtime.** Svelte compiles components to direct DOM operations at
    build time — no virtual-DOM diffing runtime ships to the browser. The JS bundle is
-   **188.90 kB raw / 56.18 kB gzip**; the full build (JS+CSS+HTML) totals **≈205.7 kB raw /
-   ≈59.5 kB gzip** (JS 188.90 + CSS 16.30 + HTML 0.48 — re-measured after the SPR2-A6-07
-   AuditView wiring; the post-reconciliation SPR2-A6-05/06 build was 180.90 kB JS). The
+   **201.99 kB raw / 60.50 kB gzip**; the full build (JS+CSS+HTML) totals **≈220.4 kB raw /
+   ≈64.2 kB gzip** (JS 201.99 + CSS 17.94 + HTML 0.48 — re-measured after the SPR2-A6-08
+   sign-in wiring + SPR2-A8-20 fixes, +13.09 kB JS / +4.32 kB gzip vs SPR2-A6-07's
+   188.90 / 56.18 kB; the
+   post-reconciliation SPR2-A6-05/06 build was 180.90 kB JS). The
    growth vs the SPR1 scaffold
    (124.6 kB JS) is the reconciled dependency/audit/identity/notification surfaces + the
    transport layers — which suits a statically hosted Pi UI. For a form-heavy, table-heavy
@@ -116,8 +120,13 @@ Invocation form: `<node.exe> <pnpm.mjs> <args>` (pnpm runs as a script of the bu
 > directory when running `pnpm run …` so the whole toolchain stays on v24.21.0.
 
 **Commands (from `admin-ui/`), all exit 0 under the bundled runtime — final
-re-run 2026-12-23 AFTER the SPR2-A6-07 AuditView wiring (earlier:
-SPR2-A6-05 tip 134 tests / 171.73 kB JS; r2 + A6-06 137 / 180.90 kB):**
+re-run 2026-12-30 AFTER the SPR2-A6-08 sign-in wiring, via the direct
+`node node_modules/...` entry points (vitest `run --configLoader native`,
+svelte-check, `vite build --configLoader native`): 6 files / 195 tests
+(after the SPR2-A8-20 fixes), svelte-check 0 errors / 0 warnings, build 152
+modules → JS 201.99 kB (gzip 60.50), CSS 17.94 kB (gzip 3.37). The block below is the earlier
+SPR2-A6-07 pnpm run (earlier still: SPR2-A6-05 tip 134 tests / 171.73 kB
+JS; r2 + A6-06 137 / 180.90 kB):**
 
 ```
 > node.exe pnpm.mjs install          → Already up to date; Done in 348ms using pnpm v11.28.5 … EXIT 0
@@ -306,6 +315,79 @@ route 6 — see the SPR2-A6-07 evidence log):
   registry-level event label. `details` renders the PARSED JSON object
   verbatim (Q7 adopted) inside a disclosure, never re-derived.
 
+## 4d. Sign-in and session handling (SPR2-A6-08, integrated auth gateway SPR2-A0-07)
+
+In **http mode** the shell first reads `GET /api/v1/health` (public route)
+and branches on its auth posture:
+
+- `auth_enabled: false` (no session store on the API — the legacy
+  unauthenticated surface): no sign-in; the views load and a persistent red
+  **"Authentication is disabled"** banner shows the API's
+  `auth_posture_note` verbatim.
+- `auth_enabled: true`: a **Sign in** screen (subject + credential) is shown
+  before any view; no data request is issued until a session exists. On
+  success the views load and every request carries
+  `Authorization: Bearer <token>`. The header shows "Signed in as …" + the
+  session expiry and a **Sign out** control.
+- health fails (unreachable / drift): a degraded "cannot tell whether
+  sign-in is required" state with **Retry** — no views, no sign-in.
+- **health 503 (any registry dependency down) locks the console** (SPR2-A8-20
+  F-5, deliberate fail-closed): the screen says "API dependencies
+  unavailable — sign-in disabled until health recovers" with **Retry**. No
+  one can sign in and no view is shown until `/api/v1/health` answers 200
+  again — the UI does not guess the posture from the 503 envelope.
+- **posture contradiction** (SPR2-A8-20 F-1): if health says auth disabled
+  (or omits `auth_enabled`) but a data route answers 401 without a bearer,
+  the shell re-reads health ONCE; if it still says disabled it fails closed
+  ("posture and gate contradict each other") with manual **Retry** only —
+  never an automatic health ↔ data loop.
+
+**Mock mode** is unchanged: no health read, no sign-in (auth is not
+applicable — `createDefaultAuthApi` returns `null`).
+
+Session-end handling:
+
+| Event | Result |
+|---|---|
+| any **401** from a gated route for the current bearer (`expired`, `revoked`, `unknown_session`, …) | token cleared → sign-in with "Your session ended — <reason>" |
+| **403 `forbidden` + `details.reason: role_not_permitted`** for the current bearer (ADR-0008 console role gate; **server side pending SPR2-A0-10**) | token cleared → sign-in with "This account is not permitted to use the admin console." + ONE best-effort `POST /auth/logout` with the ended token (outcome ignored; ADR-0008 "then sign out") — no automatic re-login |
+| any other 403 | the view's refusal banner — the session is kept (SPR2-A8-20 F-3) |
+| 503 on a gated route (`store_error`, role resolver fault) | the view's degraded banner (session kept) |
+| Sign out | `POST /api/v1/auth/logout` with the bearer; local state is cleared **even if the call fails** (the notice then says the server did not confirm the revocation) |
+| login 401 / 400 / 429 / 503 | inline error (aria-live): not accepted + reason / rejected / "wait N seconds" (Retry-After) / "Sign-in unavailable" (`verifier_not_configured`, `store_error`) — never a fake success |
+
+**Token storage — memory only.** The bearer lives in a private field of the
+module-level `AuthSessionStore` (`api/auth.ts`). It is never written to
+`localStorage`, `sessionStorage` or cookies, never put in a URL, never logged
+and never rendered; `login()` moves it straight from the response into the
+store and returns only session metadata. **Reloading or closing the tab
+therefore signs you out of the console — sign in again** (the server-side
+session stays valid until it expires or is revoked). The credential field is
+cleared as soon as the login request settles. Login/logout are the only
+POSTs the UI issues and live in `api/auth.ts`, not on `OlympusAdminClient`
+(which stays GET-only). Auth calls send `credentials: 'omit'` and
+`cache: 'no-store'`.
+
+Running against an auth-enabled API (development; the real credential
+verifier is deployment-side and R2/Pi-gated, so locally a store without a
+verifier answers login with 503 `verifier_not_configured` — the UI shows
+"Sign-in unavailable"):
+
+```powershell
+# terminal 1 — API with the session gate active (temp session DB; loopback only)
+$env:OLYMPUS_SESSION_DB = "$PWD\tmp\sessions.db"
+python -m uvicorn controlplane.app:create_app --factory --host 127.0.0.1 --port 8080
+
+# terminal 2 — UI in http mode (same as §4)
+$env:VITE_API_MODE = "http"; $env:VITE_API_BASE_URL = "http://127.0.0.1:8080"
+node node_modules/vite/bin/vite.js --configLoader native --host 127.0.0.1
+```
+
+Note: the API installs no CORS middleware (ADR-0003); a browser on a
+different origin than the API cannot read its responses (the `Authorization`
+header additionally triggers a preflight). Serve same-origin (reverse proxy)
+for real use.
+
 ## 5. Views (read-only; ARCHITECTURE §13 command center mapping)
 
 | View | §13 section | What it renders | Reconciled honesty notes |
@@ -369,6 +451,8 @@ dependency table follows the same `<caption>`/`<th scope>` pattern.
 | `tests/api/contract-roundtrip.test.ts` (62) | Fixture → guard → serialize → guard round-trips; enum/vocabulary inventories pinned to the published sources (5 states, 9 transitions, threshold behavior matrix incl. always-true `allow_existing_streams`, 3 outcomes, §9.2 order, 8 workload classes in §9.3 order, 30 reason codes, 11+11 capability ids + 38 cells, 6 dependency categories, 3 dependency statuses, **3 notification severities / 3 lifecycle states / 5 rule-matrix sources**); reconciled envelope pins (`count`, `AuditResponse` fields, dependency field names, identity `role_id`/`grant_rule`, **notification `count`/`total`/`limit`/`offset`**); **all five LOW-2 guard-gap rejections** (role id, service name, shallow backup folders, plan reason codes, direct-play-vs-bitrate invariant); honest-nulls pins (detail without inline audit, allocation null on unknown capacity); **ADR-0005 redaction pins** (`[redacted]` in the GENERAL renderings, never raw params); **RECONCILED §11 locate pins (probed shapes: ok `identity_verified` + verified claim; single-claimant mismatch/unknown carrying the claim as evidence; contested `path_claimed_by_multiple_volumes` with NO record; `no_inventory_row_for_path`)**, plus drift rejections (guessed drive, contested-with-record, record not echoing the path, mismatch without claimants, ok without record, ok with contradicting volume info/contenders); **audit envelope pins (SPR2-A6-07: count==events.length, count≤limit, newest-first order, two-source discriminator (third source fails), truncated boolean; live per-field 400 limit details incl. validation-before-handler ordering; `category=''` equality match-nothing; merged mock feed provenance)**; mock adapter routing (state filter, merged audit merge/sort/truncate, unknown volume, bad audit limit → `bad_request` exactly like the live API — LOW-A, **notifications filters/paging/validation incl. `validation_error` and `bad_request` envelopes**) |
 | `tests/api/client.test.ts` (19) | Typed client over the mock adapter on the reconciled routes; state-filter validation; merged audit provenance; **audit feed with the real API filters (`listAudit`: default limit 50 echo, category/volume_key filters, limit+truncated pair, empty filters omitted on the wire, unknown volume → `unknown_volume`)**; **notification paging/filters with the API constraints**; **explorer locate by path incl. all four §11 verdicts (probed reasons) + per-volume files + single latest reconciliation report**; identity roles+capabilities; validating-wrapper pass-through; HTTP adapter with **injected fetch only — no real network**: URL joining, error-body → typed problem, transport failure → `unavailable`; `ApiProblem` shape |
 | `tests/api/transport.test.ts` (31) | The real transport path with fetch-mock serving the RECONCILED shapes incl. error envelopes: end-to-end GET surfaces; **audit feed (SPR2-A6-07: filters-in-URL assertion + empty-omission, envelope drift fail-closed — count mismatch, count>limit, oldest-first order, third source, raw-string details — and `bad_request`/`unknown_volume` mappings)**; **explorer success (all four verdicts + path-in-URL assertion + ok evidence-pin) + `validation_error`/`unknown_volume`/`unavailable` envelopes + drift fail-closed (a guessed drive on a refusal, a refusal without its expectation echo, a contested record-privileging, missing claimants, an ok without record, a verdict outside the §11 vocabulary, a file record without identity evidence) + per-volume/LATEST-single-report reconciliation envelopes + drift_total honesty**; **notifications success + filters-in-URL assertion + `validation_error`/`bad_request`/`unavailable`/`schema_error` envelopes + ADR-0005 vocabulary pin**; GET-only + Accept + query assertions; 404 `unknown_volume` + deferred `not_found`, 405 → `bad_request`, non-JSON body fallback; contract drift → `contract_violation` (state value, missing `count`, missing `source`, unknown `role_id`, draft dependency shape, notification drift, unpinned endpoint); config selection (`resolveApiMode` mock default incl. typo safety; http without base URL → fail-closed `unavailable`; same-origin empty base) |
+| `tests/api/auth.test.ts` (27) | **SPR2-A6-08 auth module + bearer transport:** health/login/logout guard drift pins (posture fail-closed, `token_type` literal, token never echoed in drift messages), API error vocabulary; login outcomes for 200/401/400/429 (Retry-After header + details fallback)/503 (`verifier_not_configured`, `store_error`)/network; bearer absent when signed out and present once signed in on the SAME client (read per request); 401 → `session_ended` + token cleared; stale-session 401 ignored; 401 without bearer → `auth_required`; 403 `role_not_permitted` → `not_permitted` + cleared, no re-login (ADR-0008, mocked — pending SPR2-A0-10); gate 503 keeps the session; logout revokes with the bearer and clears even on network/503 failure; mode wiring (mock → no auth API, http w/o base → fail closed); **no persistence/logging:** `Storage.prototype.setItem/getItem` never called, both storages empty, `document.cookie` empty, no console call contains the token or credential, `JSON.stringify(store)` has no token |
+| `tests/views/auth-shell.test.ts` (19) | **SPR2-A6-08 shell gating:** mock mode never shows sign-in; auth disabled → no sign-in + persistent posture banner (verbatim note) + no bearer; auth enabled → sign-in before any view (no data request), labelled inputs + aria-live region; sign-in → views with the bearer on every data request; credential cleared after success AND failure; submit disabled while pending (one login only); 429 "Wait 60 seconds"; 503 `verifier_not_configured` / `store_error` → "Sign-in unavailable"; 401 mid-session → "Your session ended — expired"; 403 → "This account is not permitted…" with exactly one login; sign-out (server-revoked and failed-call variants); health 503 → degraded posture state + Retry; token absent from the DOM and storage |
 | `tests/views/views-smoke.test.ts` (37) | Every view mounted with the mock client: nav switching (`aria-current`, **8 sections incl. Audit history**), all five states + state-machine legend, **honest unknown rendering** (thresholds/guard/allocation nulls), **dependency table (LOW-1)**, merged audit with sources + free-form categories, disabled mutations with reasons, admission/backup/media fixtures, reconciled Roles view (grant rule + 38 cells + deferred-grant note), **plan-timestamp contract note instead of "generated never" (LOW-C)**; **AlertsView wired to `/notifications` in both modes** (12-record feed, verbatim `[redacted]` messages, ADR-0005 stubs ×13 with gating note, filter + paging interactions with honest totals, honest empty state, degraded banner without `mutations_disabled`); **ExplorerView RECONCILED to the merged SPR2-A0-06 API** (verified locate with identity evidence; identity_mismatch first-class — no ok-card, expectation labeled "shown for context", claim-evidence row, contested CONTESTED marker + remove_volume copy; identity_unknown refused via the /srv/pending expectation with the unknown_volume contrast; single latest reconciliation card with drift/orphans; degraded banner; **http-mode render smoke proving the reconciled envelopes travel the validating HTTP transport**); **AuditView wired to `/audit` (SPR2-A6-07)** — two-source chips + no third source rendered, source-split volume references (`volume_id N` vs `volume_key fs:…`), parsed-JSON details verbatim, count/limit summary, **truncated note on a capped feed**, honest empty feed for an unknown category, typed `unknown_volume` degraded banner, http-mode render; **degraded-state banners** (503 `unavailable`, `schema_error`) with no fabricated content; **http-mode render smoke** (fetch-mocked integrated API): live banner, volumes + dependencies + audit + notifications through the http path, deferred surfaces as degraded banners |
 
 `pnpm run check` (svelte-check, strict) additionally type-checks all `.ts` and `.svelte`
@@ -388,20 +472,22 @@ HTML 0.31) is comfortably light for LAN delivery.
 
 Operational notes for the deployment task:
 
-- Serve over the reverse proxy with authenticated access (gateway capability
-  checks per `api/CONTRACT.md` §5 Q1); the UI must never be exposed publicly,
-  and the API is loopback/admin-path-only until the gateway task lands.
+- Serve over the reverse proxy; the UI must never be exposed publicly. The
+  API's session gate (SPR2-A0-07) must be active (`OLYMPUS_SESSION_DB` +
+  the deployment verifier) — with it disabled the UI shows a persistent
+  AUTH DISABLED banner and the API stays loopback/admin-path-only. Console
+  authorization (ADR-0008, `platform_administrator` only) is pending
+  SPR2-A0-10 server-side.
 - On the Pi the natural wiring is same-origin: `VITE_API_MODE=http` +
   `VITE_API_BASE_URL=""` (empty → requests resolve against the serving
   origin). A cross-origin setup would need a CORS decision — out of scope by
   design (ADR-0003 §1).
 - `dist/` is reproducible from the committed sources with the pinned
   toolchain (§3); `node_modules/` stays gitignored. No secrets exist in this
-  package (fixtures are synthetic; `http.ts` accepts a token as a runtime
-  argument only).
-- Until the gateway task provides auth, the banner states the caveat in
-  http mode ("No authentication exists yet: safe only on a trusted
-  loopback/admin path").
+  package (fixtures are synthetic; the session bearer exists only in the
+  tab's memory at runtime — §4d).
+- In http mode the shell reads the API's auth posture; when auth is
+  disabled the persistent banner states it with the API's own note.
 
 ## 10. What this UI deliberately does NOT do
 
@@ -413,7 +499,8 @@ Operational notes for the deployment task:
 - No fabricated telemetry: `thresholds`, `guard`, unknown-capacity
   allocation and the deferred surfaces render as unknown/degraded states,
   in mock mode as well.
-- No authentication — the banner states the data source and, in http mode,
-  the loopback-only caveat unconditionally.
+- No persistent sign-in: the session token is kept in memory only, so a
+  reload requires signing in again (§4d). No "remember me", no token in
+  storage, cookies or URLs.
 - No grant-record rendering (the API does not serve them yet — the view says
   so; the type + guard are ready for the gateway task).

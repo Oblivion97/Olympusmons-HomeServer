@@ -102,7 +102,9 @@ describe('App shell', () => {
     const banner = target.querySelector('[data-testid="source-banner"]')?.textContent ?? '';
     expect(banner).toContain('live control-plane data');
     expect(banner).toContain('127.0.0.1:8080');
-    expect(banner).toContain('No authentication exists yet');
+    // SPR2-A6-08: with no auth API injected the shell states it did not
+    // check the posture (the auth-enabled/disabled paths: auth-shell.test.ts).
+    expect(banner).toContain('Auth posture not checked');
   });
 
   it('switches sections via the nav (keyboard-operable buttons)', async () => {

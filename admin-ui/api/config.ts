@@ -18,9 +18,10 @@
  * (api/adapters/validate.ts): responses are guard-checked per route before
  * any view sees them.
  *
- * No auth yet (reconciliation Q1, deferred): the http transport accepts an
- * optional runtime bearer token for the later gateway task; the API is
- * loopback/admin-path-only until then.
+ * Auth (SPR2-A6-08): in http mode the data transport reads the bearer from
+ * the in-memory `authStore` (api/auth.ts) per request, and
+ * `createDefaultAuthApi` builds the sign-in/out + health-posture API over
+ * the SAME store. Mock mode has no auth (`createDefaultAuthApi` → null).
  */
 
 import type { AdminTransport, OlympusAdminClient } from './client';
@@ -29,6 +30,13 @@ import { ApiProblem } from './errors';
 import { MockAdapter } from './adapters/mock';
 import { createHttpTransport } from './adapters/http';
 import { createValidatingTransport } from './adapters/validate';
+import {
+  authStore,
+  createAuthApi,
+  createUnconfiguredAuthApi,
+  type AuthApi,
+  type AuthSessionStore,
+} from './auth';
 
 export type ApiMode = 'mock' | 'http';
 
@@ -71,14 +79,29 @@ export class UnconfiguredApiTransport implements AdminTransport {
   }
 }
 
-export function createDefaultClient(env: unknown): OlympusAdminClient {
+export function createDefaultClient(
+  env: unknown,
+  store: AuthSessionStore = authStore,
+): OlympusAdminClient {
   if (resolveApiMode(env) === 'http') {
     const baseUrl = readEnv(env, 'VITE_API_BASE_URL')?.trim() ?? '';
     const transport: AdminTransport =
       baseUrl === ''
         ? new UnconfiguredApiTransport()
-        : createValidatingTransport(createHttpTransport({ baseUrl }));
+        : createValidatingTransport(createHttpTransport({ baseUrl, session: store }));
     return createClient(transport);
   }
   return createClient(createValidatingTransport(new MockAdapter()));
+}
+
+/** The auth API for the resolved mode: `null` in mock mode (auth is not
+ *  applicable — the app shell never shows sign-in), the live auth API in
+ *  http mode, or a fail-closed stub when the base URL is missing. */
+export function createDefaultAuthApi(
+  env: unknown,
+  store: AuthSessionStore = authStore,
+): AuthApi | null {
+  if (resolveApiMode(env) !== 'http') return null;
+  const baseUrl = readEnv(env, 'VITE_API_BASE_URL')?.trim() ?? '';
+  return baseUrl === '' ? createUnconfiguredAuthApi(store) : createAuthApi({ baseUrl, store });
 }
