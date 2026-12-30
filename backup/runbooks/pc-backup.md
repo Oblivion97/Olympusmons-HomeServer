@@ -31,10 +31,12 @@ References: ARCHITECTURE §10.1–10.3, §17, §18; DEVELOPMENT_PLAN §11 (Phase
 <BACKUP_ROOT>/scratch/<user>         restore scratch  root-or-operator, 0700
 ```
 
-* Builder spec (host-side jobs): `ResticRepoSpec(username=<user>, backup_root=<BACKUP_ROOT>,
-  rel_path="repo")` → `--repo <BACKUP_ROOT>/restic/<user>/repo`.
-* Client spec (PC push): `transport="sftp", sftp_host=<host>, chroot_rel_path="repo"` →
-  `sftp:<user>@<host>:repo` (in-chroot mapping [U] — §5 item 7).
+* Builder spec (host-side jobs): `ResticRepoSpec(username=<user>, backup_root=<BACKUP_ROOT>)`
+  — `rel_path` defaults to `"repo"` → `--repo <BACKUP_ROOT>/restic/<user>/repo`. The chroot
+  directory itself is never accepted as a repo.
+* Client spec (PC push): `transport="sftp", sftp_host=<host>` — `chroot_rel_path` defaults to
+  `"repo"` and must equal `rel_path` → `sftp:<user>@<host>:repo` (in-chroot mapping [U] —
+  §5 item 7).
 * `restic/` is disjoint from the Syncthing `users/` tree, so the two layers never see each
   other's state; `scratch/` is outside `restic/`, so a restore can never land in a repo.
 
@@ -69,8 +71,12 @@ References: ARCHITECTURE §10.1–10.3, §17, §18; DEVELOPMENT_PLAN §11 (Phase
 | **Monthly** (Pi) | single-file restore test | `build_restore_command` (or `build_dump_command`) into `scratch/<user>` | DEVELOPMENT_PLAN §18 monthly "Verify a sample restore"; ARCHITECTURE §17 |
 
 * **Weekly check:** subset size is set **after** measuring cost on the Pi (§5 item 4) so the
-  run stays inside the resource envelope. A full-data read is not offered by the builder.
-* **Monthly restore test** (one file per user): pick a file from the latest snapshot
+  run stays inside the resource envelope. The builder caps it at 25 % per run
+  (`READ_DATA_SUBSET_MAX_PERCENT`; fractions must satisfy `4*n <= t`), so a full-data read is
+  not representable.
+* **Monthly restore test** (one file per user): the builder enforces one exact, glob-free path;
+  whether restic's `--include` would match a directory subtree is [U] (§5 item 11), so pick a
+  file, not a folder. Pick it from the latest snapshot
   (`build_snapshots_command`), restore it into `<BACKUP_ROOT>/scratch/<user>/<date>`,
   compare its checksum against the source on the PC, record result + date + operator in
   `docs/evidence/`, then clear the scratch copy. This is the restic instance of the
@@ -93,14 +99,24 @@ disproves an assumption:
 8. Whether `forget` without `--prune` only plans; until proven, treat it as read-only and every
    prune as R3.
 9. Whether 0.18.x `check` supports tag filtering (no filter is offered until proven).
+10. `--read-data-subset` value grammar (`n/t` = ratio or "part n of t"); the builder bounds both
+    readings (≤ 25 %, `4*n <= t`) — relax only by reviewed change.
+11. `restore --include` pattern semantics: relative pattern vs absolute snapshot paths
+    (Windows sources included), and whether a directory path restores a whole subtree. Prove a
+    one-file restore before the first monthly test.
+12. RetentionPolicy scope: the policy object has no target, so a policy approved for Syncthing
+    per-file versions would be accepted for restic snapshots. At each R3 prune approval the
+    owner confirms the policy was approved **for restic snapshots of that repository**.
 
 ## 6. Retention and pruning — fail closed (R3)
 
 * Keep flags derive **only** from an approved `backup.policy.RetentionPolicy`
   (`retention_flags`); no policy → `PruningNotAllowed`, no flags. `build_backup_command`
   never emits keep/prune tokens.
-* `--prune` argv exists only via `authorize_prune(policy, owner_approval)` →
-  `build_prune_command`. Running it is an owner-approved R3 step per occurrence; nothing
+* `--prune` argv exists only via `authorize_prune(repo, policy, owner_approval)` →
+  `build_prune_command`. The plan is bound to that ONE repository; any other repo is refused.
+  The owner confirms the policy's scope (§5 item 12). Running it is an owner-approved R3 step
+  per occurrence; nothing
   auto-prunes, and `plan_pruning` remains the only prune path (ADR-0007; ARCHITECTURE §10.2
   "do not automatically prune the only copy of a file").
 

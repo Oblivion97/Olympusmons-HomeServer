@@ -527,19 +527,24 @@ on the dev host.
 
 | Function | Produces | Fail-closed rules |
 |---|---|---|
-| `ResticRepoSpec(username, backup_root, rel_path="", transport="local"\|"sftp", sftp_host, ssh_user, chroot_rel_path)` | repo addressing (`server_path()`, `repo_uri()`, `scratch_target()`) | username via `policy._validate_username` (reserved names refused); every relative path via the shared `policy._validate_rel_path` traversal guards; `ssh_user` must equal the owner; raw path/URL strings refused wherever a repo is expected |
+| `ResticRepoSpec(username, backup_root, rel_path="repo", transport="local"\|"sftp", sftp_host, ssh_user, chroot_rel_path="repo")` | repo addressing (`server_path()`, `repo_uri()`, `scratch_target()`) | username via `policy._validate_username` (reserved names refused); every relative path via the shared `policy._validate_rel_path` traversal guards plus a control-character refusal; `rel_path` required (the chroot dir is never a repo) and `chroot_rel_path == rel_path`; `ssh_user` must equal the owner; raw path/URL strings refused wherever a repo is expected |
 | `build_backup_command(repo, source, password_env, tags, retention_policy)` | `restic backup --repo … [--tag …] <sources>` | **never** emits keep/prune tokens — with or without a policy; a look-alike policy is refused |
-| `build_check_command(repo, password_env, read_data_subset=None)` | `restic check [--read-data-subset=N%\|a/b]` | bounded subset only; no full-data read; no tag filter (0.18.x support [U]) |
-| `build_restore_command(repo, password_env, snapshot_ref, file_path, target_dir)` | single-file `restic restore <snap> --target … --include …` | snapshot = hex id or `latest`; one relative file, no globs; target **only** under `<BACKUP_ROOT>/scratch/<owner>` (never `/`, another user, or the repo) |
+| `build_check_command(repo, password_env, read_data_subset=None)` | `restic check [--read-data-subset=N%\|n/t]` | bounded subset only: N ≤ `READ_DATA_SUBSET_MAX_PERCENT` (25 %), fractions `4*n <= t` (bounded under both readings of `n/t`, [U]) — a full-data read is not representable; no tag filter (0.18.x support [U]) |
+| `build_restore_command(repo, password_env, snapshot_ref, file_path, target_dir)` | single-path `restic restore <snap> --target … --include …` | snapshot = hex id or `latest`; one exact relative path, no globs, no control characters — whether `--include` on a directory path restores a subtree is [U] (DEPLOYMENT_CHECKS 11); target **only** under `<BACKUP_ROOT>/scratch/<owner>` (never `/`, another user, or the repo) |
 | `build_dump_command(repo, password_env, snapshot_ref, file_path)` | `restic dump <snap> <file>` | same single-file guards |
 | `build_snapshots_command(repo, password_env, tags=())` | read-only listing | tag charset |
 | `retention_flags(policy)` / `build_forget_command(…, retention_policy)` | `--keep-last N [--keep-within Nd]` | **only** from an approved `RetentionPolicy`; `None`/foreign → `PruningNotAllowed`; never `--prune` |
-| `authorize_prune(policy, owner_approval)` → `PrunePlan` → `build_prune_command` | `restic forget <keep> --prune` | module-private token (the `PruneAction` pattern); requires an owner-approval record; edited plans refused |
+| `authorize_prune(repo, policy, owner_approval)` → `PrunePlan` → `build_prune_command` | `restic forget <keep> --prune` | module-private token (the `PruneAction` pattern); requires an owner-approval record; the plan is bound to ONE repo (any other refused); `authorized_by` must be the policy's own attribution; edited plans refused |
 
 * **Password handling** — `password_env` must be the NAME `RESTIC_PASSWORD_FILE`. `RESTIC_PASSWORD`
   (a literal value) and `RESTIC_PASSWORD_COMMAND` (spawns a program) are refused. The name is
   validated, never placed in argv; the host service sets the variable to a secret-store file
   path at run time (§10, §17).
+* **RetentionPolicy scope gap (recorded, follow-up for A0):** `backup.policy.RetentionPolicy`
+  has no target field, so a policy approved for Syncthing `.stversions` (per-**file** versions)
+  is structurally accepted for restic (whole **snapshots**; `keep_last_versions=1` →
+  `--keep-last 1`). `policy.py` semantics are unchanged here; until a scoped policy exists the
+  owner confirms the scope at each R3 prune approval (`DEPLOYMENT_CHECKS` item 12).
 * **Version pins are data** — `SERVER_PACKAGE_VERSION` (0.18.0-1), `UPSTREAM_VERSION_WITH_RESTORE_FIXES`
   (0.20.0), `REPOSITORY_FORMAT_VERSION_PIN`, `CLIENT_PIN_RULE`; the 0.18 ↔ 0.20 format
   interplay is `[U]` and a deployment check.
