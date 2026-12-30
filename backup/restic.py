@@ -39,10 +39,13 @@ Fail-closed invariants encoded here
    guards (no absolute paths, no backslashes, no empty/``.``/``..``
    segments). A raw path/URL string is refused wherever a repo is expected.
 2. **The password is an env-reference NAME, never a value.**
-   :data:`PASSWORD_ENV_NAMES` = ``RESTIC_PASSWORD_FILE`` /
-   ``RESTIC_PASSWORD_COMMAND``. ``RESTIC_PASSWORD`` is REFUSED: that
-   variable's content *is* a literal passphrase, and routing literal secrets
-   is forbidden here (§14, §15; backup/README.md §10). No builder puts the
+   :data:`PASSWORD_ENV_NAMES` = ``RESTIC_PASSWORD_FILE`` only.
+   ``RESTIC_PASSWORD`` is REFUSED: that variable's content *is* a literal
+   passphrase, and routing literal secrets is forbidden here (§14, §15;
+   backup/README.md §10). ``RESTIC_PASSWORD_COMMAND`` is REFUSED too: it
+   would make restic spawn a caller-chosen program, an execution surface
+   this contract does not publish (fail closed; brief §3 names the file
+   reference). No builder puts the
    name's VALUE, or the name itself, into argv — restic reads the reference
    from its own environment — so no argv element of any builder can carry a
    secret.
@@ -117,6 +120,7 @@ __all__ = [
     "BACKUP_ROOT_TOKEN",
     "CLIENT_PIN_RULE",
     "DEPLOYMENT_CHECKS",
+    "PASSWORD_COMMAND_ENV_NAME",
     "PASSWORD_ENV_NAMES",
     "PASSWORD_VALUE_ENV_NAME",
     "RESTIC_BINARY",
@@ -222,12 +226,17 @@ TRANSPORT_SFTP = "sftp"
 # Password env references (brief §3 hard rule: env-reference NAMES only)
 # ---------------------------------------------------------------------------
 
-#: The ONLY accepted password mechanisms: a variable whose content names a
-#: **file** holding the passphrase, or a variable whose content names a
-#: **command** that yields it. Both keep the secret out of argv, out of Git
-#: and out of this repository. The model stores/validates the NAME only — it
-#: never reads the referenced file or runs the referenced command.
-PASSWORD_ENV_NAMES = frozenset({"RESTIC_PASSWORD_FILE", "RESTIC_PASSWORD_COMMAND"})
+#: The ONLY accepted password mechanism: a variable whose content names a
+#: **file** holding the passphrase (brief SPR2-A5-03 deliverable 3:
+#: "password handling = ``RESTIC_PASSWORD_FILE``"). It keeps the secret out
+#: of argv, out of Git and out of this repository. The model validates the
+#: NAME only — it never reads the referenced file.
+PASSWORD_ENV_NAMES = frozenset({"RESTIC_PASSWORD_FILE"})
+
+#: Explicitly refused: ``RESTIC_PASSWORD_COMMAND`` makes restic spawn a
+#: caller-chosen program to obtain the passphrase — an execution indirection
+#: this pure contract does not publish (fail closed).
+PASSWORD_COMMAND_ENV_NAME = "RESTIC_PASSWORD_COMMAND"
 
 #: Explicitly refused: ``RESTIC_PASSWORD`` holds the passphrase VALUE itself.
 #: "password = env-reference NAMES only … never literal values" (brief §3) —
@@ -254,7 +263,7 @@ _TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")
 _SUBSET_PERCENT_RE = re.compile(r"^(?:[1-9][0-9]?|100)%$")
 _SUBSET_FRACTION_RE = re.compile(r"^[1-9][0-9]*/[1-9][0-9]{0,2}$")
 #: Glob characters — a single-file restore must not smuggle a whole-tree pull.
-_GLOB_CHARS = "*?[]["
+_GLOB_CHARS = "*?[]"
 
 # ---------------------------------------------------------------------------
 # Deployment checks — the inherited [U] list (never assumed here)
@@ -361,8 +370,14 @@ def _validate_password_env(password_env: object) -> str:
         raise ResticError(
             "RESTIC_PASSWORD is refused: that variable's content IS a literal "
             "passphrase value, and this model never routes literal secrets — "
-            "use RESTIC_PASSWORD_FILE or RESTIC_PASSWORD_COMMAND (brief "
+            "use RESTIC_PASSWORD_FILE (brief "
             "SPR2-A5-03 §3; ARCHITECTURE §14, §15)"
+        )
+    if password_env == PASSWORD_COMMAND_ENV_NAME:
+        raise ResticError(
+            "RESTIC_PASSWORD_COMMAND is refused: it would make restic spawn a "
+            "caller-chosen program — this contract publishes no execution "
+            "surface; use RESTIC_PASSWORD_FILE (fail closed)"
         )
     if not _ENV_NAME_RE.match(password_env):
         raise ResticError(
@@ -374,7 +389,7 @@ def _validate_password_env(password_env: object) -> str:
         raise ResticError(
             f"password_env {password_env!r} is not an approved indirection "
             f"({sorted(PASSWORD_ENV_NAMES)}) — the passphrase reaches restic "
-            "through a file or command reference only (fail closed)"
+            "through a file reference only (fail closed)"
         )
     return password_env
 
@@ -527,9 +542,9 @@ class ResticRepoSpec:
         sftp_host: Host label or ``__TOKEN__`` placeholder; required for
             :data:`TRANSPORT_SFTP`, refused for local.
         ssh_user: SSH account for the SFTP transport; defaults to
-            :attr:`username` and must itself be a valid backup username — the
+            :attr:`username`. If given it must EQUAL :attr:`username` — the
             per-user host accounts of the identity/Samba contract, never a
-            shared backup login.
+            shared or cross-user backup login.
         chroot_rel_path: Repository path **inside** the sshd chroot; required
             for :data:`TRANSPORT_SFTP` (relative, same traversal guards). The
             per-user chroot is a subtree of the repo directory created at
@@ -586,6 +601,14 @@ class ResticRepoSpec:
             )
         if self.ssh_user:
             _validate_username(self.ssh_user)
+            if self.ssh_user != self.username:
+                raise ResticError(
+                    f"ssh_user {self.ssh_user!r} differs from the repo owner "
+                    f"{self.username!r}: per-user isolation means each user "
+                    "pushes ONLY to their own chrooted repo with their own "
+                    "account — no shared or cross-user backup login (fail "
+                    "closed)"
+                )
         # Belt and braces: the resolved path must sit in the layout.
         resolved = self.server_path()
         expected_base = (
@@ -650,7 +673,7 @@ KEEP_WITHIN_DAYS_SUFFIX = "d"
 
 #: Tokens no non-retention builder may ever emit (asserted by
 #: :func:`_assert_no_retention_leak` and by the test matrix).
-_RETENTION_TOKENS = frozenset({KEEP_LAST_FLAG, KEEP_WITHIN_FLAG, "--prune", "forget"})
+_RETENTION_FLAGS = frozenset({KEEP_LAST_FLAG, KEEP_WITHIN_FLAG, "--prune"})
 
 
 def retention_flags(retention_policy: Optional[RetentionPolicy]) -> Tuple[str, ...]:
@@ -755,10 +778,8 @@ class PrunePlan:
                 "keep_flags must equal retention_flags(retention_policy): "
                 "retention derives ONLY from the approved policy"
             )
-        if not any(token == "--prune" for token in _RETENTION_TOKENS):  # sanity
-            raise ResticError(  # pragma: no cover - constant guard
-                "internal: --prune must be in the retention token set"
-            )
+        if not isinstance(self.owner_approval, str) or not self.owner_approval.strip():
+            raise PruningNotAllowed("PrunePlan.owner_approval is required")
         _refuse_secret_value("PrunePlan.owner_approval", self.owner_approval)
 
 
@@ -828,14 +849,22 @@ def _base_argv(subcommand: str, repo: object, password_env: str) -> list:
 
 
 def _assert_no_retention_leak(argv: Sequence[str], builder: str) -> None:
-    """Defense in depth: non-retention builders emit no keep/forget/prune token."""
-    for element in argv:
-        if element in _RETENTION_TOKENS:
-            raise ResticError(  # pragma: no cover - guards a future edit
-                f"{builder} produced a retention/prune token {element!r}: "
-                "keep-*/prune argv derives ONLY from the forget/prune builders "
-                "with an approved RetentionPolicy (brief §3)"
-            )
+    """Defense in depth: non-retention builders emit no keep/prune token.
+
+    Flags are checked at every position (no caller value can begin with
+    ``-``, so a hit is always a real flag); the ``forget`` subcommand is
+    checked at the subcommand position only, so a harmless tag or file
+    named ``forget`` is not a false refusal.
+    """
+    leaked = [element for element in argv if element in _RETENTION_FLAGS]
+    if len(argv) > 1 and argv[1] == "forget":
+        leaked.insert(0, "forget")
+    if leaked:
+        raise ResticError(  # pragma: no cover - guards a future edit
+            f"{builder} produced a retention/prune token {leaked[0]!r}: "
+            "keep-*/prune argv derives ONLY from the forget/prune builders "
+            "with an approved RetentionPolicy (brief §3)"
+        )
 
 
 def build_backup_command(
@@ -958,9 +987,16 @@ def build_restore_command(
         path, no backslash, no empty/``.``/``..`` segment) and no glob
         characters — a wildcard cannot smuggle a whole-tree restore
         (ARCHITECTURE §10.1 file restore, §17 restore test).
-      * ``target_dir``: absolute POSIX, no traversal, and NOT the repository
-        or anything under it — a restore must never write into the repo it
-        restores from. Use ``repo.scratch_target()``.
+      * ``target_dir``: absolute POSIX, no traversal, and the repo owner's
+        scratch directory ``repo.scratch_target()`` (= ``<BACKUP_ROOT>/
+        scratch/<user>``) or a sub-directory of it. Anything else — ``/``,
+        the root filesystem, another user's scratch, the repository itself —
+        is refused: a restore never writes into the repo it restores from,
+        never onto root storage (ARCHITECTURE §11.2) and never across users.
+        Getting the file back to the user's PC is a separate, user-driven
+        copy from scratch, not a builder concern.
+      * ``file_path`` may contain interior spaces (Windows folder names): the
+        contract is an argv LIST, so a space never splits an argument.
     """
     argv = _base_argv("restore", repo, password_env)
     ref = _argv_value(snapshot_ref, "snapshot_ref")
@@ -972,19 +1008,28 @@ def build_restore_command(
         )
     argv.append(ref)
     target = _validate_abs_posix_path(target_dir, "target_dir")
+    target = target.rstrip("/")
     repo_path = repo.server_path()
     if target == repo_path or target.startswith(repo_path + "/"):
-        raise ResticError(
+        raise ResticError(  # pragma: no cover - implied by the scratch rule
             f"target_dir {target!r} is the repository {repo_path!r} or inside "
             "it: a restore must never write into the repository it restores "
             "from (use the scratch convention, repo.scratch_target())"
+        )
+    scratch = repo.scratch_target()
+    if target != scratch and not target.startswith(scratch + "/"):
+        raise ResticError(
+            f"target_dir {target_dir!r} is outside the repo owner's scratch "
+            f"directory {scratch!r}: restores land ONLY in "
+            "<BACKUP_ROOT>/scratch/<user> (no root-filesystem, cross-user or "
+            "in-repository writes — fail closed)"
         )
     if not isinstance(file_path, str) or not file_path:
         raise ResticError(
             "file_path must be the non-empty path of ONE file inside the snapshot"
         )
     _validate_rel_path(file_path, "file_path")
-    file_path = _argv_value(file_path, "file_path")
+    file_path = _argv_value(file_path, "file_path", allow_spaces=True)
     if any(ch in file_path for ch in _GLOB_CHARS):
         raise ResticError(
             f"file_path {file_path!r} contains glob characters: this builder "
@@ -992,7 +1037,7 @@ def build_restore_command(
             "restore / §17 restore test); tree and glob restores are refused"
         )
     _refuse_secret_value("file_path", file_path)
-    argv.extend(("--target", target.rstrip("/") or "/"))
+    argv.extend(("--target", target))
     argv.extend(("--include", file_path))
     result = tuple(argv)
     _assert_no_retention_leak(result, "build_restore_command")
@@ -1024,7 +1069,7 @@ def build_dump_command(
     if not isinstance(file_path, str) or not file_path:
         raise ResticError("file_path must be the non-empty path of ONE file")
     _validate_rel_path(file_path, "file_path")
-    file_path = _argv_value(file_path, "file_path")
+    file_path = _argv_value(file_path, "file_path", allow_spaces=True)
     if any(ch in file_path for ch in _GLOB_CHARS):
         raise ResticError(
             f"file_path {file_path!r} must be one exact path (no glob "
