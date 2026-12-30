@@ -262,9 +262,10 @@ AUTH_POSTURE_LEGACY_NOTE = (
     "AUTH DISABLED: no session store is configured, so this instance serves "
     "the legacy UNAUTHENTICATED surface — every route is open to any caller "
     "and console ROLES ARE NOT ENFORCED (the ADR-0008 Platform-Administrator "
-    "gate needs the session gate). Configure OLYMPUS_SESSION_DB (or inject session_store) to activate the "
-    "session gate per ADR-0006; until then run this service ONLY on the "
-    "trusted loopback/Unix-socket path (ADR-0004)."
+    "gate needs the session gate). Configure OLYMPUS_SESSION_DB (or inject "
+    "session_store) to activate the session gate per ADR-0006; until then "
+    "run this service ONLY on the trusted loopback/Unix-socket path "
+    "(ADR-0004)."
 )
 
 #: Posture note served by ``GET /api/v1/health`` while the session gate is
