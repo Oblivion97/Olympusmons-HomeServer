@@ -149,8 +149,16 @@ an injected resolver wins over the env). Otherwise the stdlib
   subject key, a non-list value or a non-string entry makes the **whole
   file unusable** → 503 `role_resolver_error` (never a partial read). The
   file is never created by the API.
-* Unknown role ids are dropped with a warning (may result in a deny). A
-  subject absent from the file holds no roles → 403.
+* File safety (review SPR2-A8-24 F-3/F-6): the file is opened read-only
+  and **non-blocking** (`O_NONBLOCK` where available) and the *opened
+  descriptor* is `fstat`-checked to be a regular file (a FIFO swapped in at
+  the path cannot block the event loop). On POSIX a **world-writable** file
+  (`S_IWOTH`) is refused → 503 `role_resolver_error`; on Windows dev hosts
+  the mode bits are synthesized from the read-only attribute, so the check
+  is POSIX-only (the target is Debian).
+* Unknown role ids are dropped (may result in a deny); the warning about
+  them is logged **once per file version** (`st_mtime_ns` + `st_size`), not
+  per request (F-2). A subject absent from the file holds no roles → 403.
 * **Read per request, no cache:** a role removed from the file stops
   granting on the very next request (no stale-grant window, no mtime
   granularity edge, no restart needed). Cost: one ≤ 64 KiB read per gated
@@ -163,7 +171,7 @@ trustworthy answer — both deny, nothing falls back to allow):
 |---|---|
 | Well-formed answer without `platform_administrator` (empty, other roles, unknown strings, junk entries) | 403 `forbidden`, `details.reason: role_not_permitted` |
 | No resolver configured | 503 `role_resolver_not_configured` |
-| Resolver raised; returned `None`, a bare `str`/`bytes`, a mapping, a non-iterable or > 64 entries; iteration failed; assignments file missing/malformed | 503 `role_resolver_error` |
+| Resolver raised; returned `None`, a bare `str`/`bytes`, a mapping or mapping view (`keys()`/`values()`/`items()`), a non-iterable or > 64 entries; iteration failed; assignments file missing/malformed/world-writable/not a regular file | 503 `role_resolver_error` |
 
 Configuration faults are deliberately 503, not 403: the admin UI treats
 403 `role_not_permitted` as "this account may not use the console" and
@@ -172,6 +180,19 @@ its role assignment. Every role-gate denial is audited through the
 login-audit sink as `console_access_denied` (`subject`, `reason`,
 `method`, `path`, hash `session_id` — never the bearer). In the no-store
 legacy posture roles are **not enforced** (stated in the health note).
+
+Accepted for now, to be measured on the Pi (review SPR2-A8-24):
+
+* **F-1:** the resolver runs synchronously inside the async gate (as the
+  session store's `validate` already does). With `FileRoleResolver` that is
+  one small `open`/`fstat`/read/JSON parse per gated request on the event
+  loop; a slow injected resolver would stall every request. Accepted for a
+  single-owner console; the cost is to be measured in the Pi target gate
+  (offloading to a worker thread is the fallback if it matters).
+* **F-7:** a `BaseException` that is not an `Exception` (e.g.
+  `KeyboardInterrupt`, `CancelledError`) raised by a resolver propagates out
+  of the app — no response is served, never an allow. Same as the existing
+  gate; accepted.
 
 **What deployment must configure (R2, Pi-gated — not done here):**
 
@@ -392,7 +413,7 @@ $env:PYTHONPATH = "<abs-path-to-dependencies>"
 python -m unittest discover -s tests/controlplane -v
 ```
 
-279 tests, nine modules (with a session store configured, routes 2–16 and unknown paths additionally require `platform_administrator` — ADR-0008):
+285 tests, nine modules (with a session store configured, routes 2–16 and unknown paths additionally require `platform_administrator` — ADR-0008):
 
 | Module | What it pins |
 |---|---|
@@ -403,7 +424,7 @@ python -m unittest discover -s tests/controlplane -v
 | `test_explorer_fail_closed.py` | Explorer-specific fail-closed behavior: unconfigured/missing/directory/zero-byte/garbage/foreign inventory DBs (zero-write refusals asserted byte-identical, SHA-256), volume-registry DB refused as inventory (dedicated-DB rule), the ingest gate (default-off with inventory-untouched assertions, env flag variants, gate-before-body/store ordering), health check includes `file_inventory` when configured, and the honest verdict shapes (`identity_mismatch` never names a drive; the model-side `fs_uuid_mismatch_vs_expected` refusal) |
 | `test_notifications_fail_closed.py` | Notification-specific fail-closed behavior: unconfigured/missing/directory/zero-byte/garbage/foreign DBs (zero-write refusals asserted byte-identical), the default-off gate with body-state assertions, env flag parsing variants, actor validation (400) and store-side authorization (403 + refusal audit), unknown id → 404 `unknown_notification`, illegal state → 409, raw-params-never-leak (download-path fixture) across every surface, corrupt-row surfacing (500 envelope, no stack trace) |
 | `test_auth_wiring.py` | SPR2-A0-07 session gate: no-store legacy surface unchanged + loud health posture; exact allowlist (case-sensitive, unnormalized); every protected route 401 without/with bad bearer (full deny-reason matrix, expired/revoked, no echo); unmatched paths and wrong methods denied before routing; 200 with a valid session; R2 gates orthogonal; login → bearer works; logout revokes and the next request denies; login deny mapping (401/429 + Retry-After/503); verifier-not-configured 503 while existing sessions authenticate; unopenable/foreign store → 503 without initializing it; audit-sink persistence and sink failure never opening a route; env activation + TTL parsing; injected and empty allowlist policies; bearer/id separation (token never in the session DB, audit records or logs; a stored hash is not a bearer); duplicate `Authorization` headers denied in any order; mirrored constants pinned against the live identity modules |
-| `test_role_gate.py` | SPR2-A0-10 console role gate (ADR-0008): role sets × representative gated routes (only sets containing `platform_administrator` — id string or enum member — pass; none, each other role, multi-role without it, display name, casing/whitespace variants, unknown strings, non-string junk, a hostile `str` subclass → 403 `role_not_permitted`); mutation routes 403 before their R2 gates; resolver not configured → 503 `role_resolver_not_configured`; raising / `None` / bare string / bytes / mapping / non-iterable / oversized / infinite / mid-iteration-failing → 503 `role_resolver_error`; logout works for a non-admin, without a resolver and with a broken one (resolver not consulted), exemption exact; every denial audited without the bearer, sink failure keeps the deny; public routes and unauthenticated 401s never consult the resolver; legacy surface ignores roles and says so; `FileRoleResolver` via `OLYMPUS_ROLE_ASSIGNMENTS` (valid, absent subject, unknown roles, missing file never created, malformed shapes, directory, oversize, non-UTF-8, duplicate keys, `NaN`, read per request, injected wins over env, empty env = not configured); vocabulary crosscheck |
+| `test_role_gate.py` | SPR2-A0-10 console role gate (ADR-0008): role sets × representative gated routes (only sets containing `platform_administrator` — id string or enum member — pass; none, each other role, multi-role without it, display name, casing/whitespace variants, unknown strings, non-string junk, a hostile `str` subclass → 403 `role_not_permitted`); mutation routes 403 before their R2 gates; resolver not configured → 503 `role_resolver_not_configured`; raising / `None` / bare string / bytes / mapping / mapping views / non-iterable / oversized / infinite / mid-iteration-failing → 503 `role_resolver_error`; logout works for a non-admin, without a resolver and with a broken one (resolver not consulted), exemption exact; every denial audited without the bearer, sink failure keeps the deny; public routes and unauthenticated 401s never consult the resolver; legacy surface ignores roles and says so; `FileRoleResolver` via `OLYMPUS_ROLE_ASSIGNMENTS` (valid, absent subject, unknown roles, missing file never created, malformed shapes, directory, oversize, non-UTF-8, duplicate keys, `NaN`/`Infinity` refused by the parser itself, world-writable refused (POSIX; skips on Windows), FIFO refused without blocking (skips without `os.mkfifo`), unknown-role warning once per file version, read per request, injected wins over env, empty env = not configured); vocabulary crosscheck |
 | `test_fail_closed.py` | Unconfigured env, missing file, directory path, zero-byte file (asserted byte-identical afterwards), garbage file, foreign-table DB, volume DB refused as dependency DB (dedicated-DB rule), unknown volume keys, envelope shape everywhere, 500 handler leaks no stack trace |
 
 Fixture DBs only (`tmp/spr2-a0-01-tests/`, gitignored); no real devices, no
