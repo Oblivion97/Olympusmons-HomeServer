@@ -438,7 +438,12 @@ def policy_from_json(data) -> AdmissionPolicy:
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise AdmissionPolicyError(f"policy field {name!r} must be a JSON number")
-        kwargs[name] = float(value)
+        try:
+            kwargs[name] = float(value)
+        except OverflowError:  # SPR2-A8-21 F-4: e.g. a 400-digit integer
+            raise AdmissionPolicyError(
+                f"policy field {name!r} is out of the finite float range"
+            ) from None
     action = data["unknown_inputs_action"]
     try:
         kwargs["unknown_inputs_action"] = FailClosedAction(action)

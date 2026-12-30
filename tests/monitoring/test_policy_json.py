@@ -153,6 +153,16 @@ class StrictParsingTests(unittest.TestCase):
                 with self.assertRaises((AdmissionPolicyError, TypeError)):
                     policy_from_json(self._mutated(**changes))
 
+    def test_huge_numbers_raise_the_contract_error_not_overflow(self):
+        """SPR2-A8-21 F-4: a 400-digit integer must not escape as
+        OverflowError — it is a refused document (AdmissionPolicyError)."""
+        huge = 10 ** 400
+        for name in ("cpu_percent_warning", "network_reserve_kbps",
+                     "disk_queue_depth_reject"):
+            with self.subTest(field=name):
+                with self.assertRaises(AdmissionPolicyError):
+                    policy_from_json(self._mutated(**{name: huge}))
+
     def test_policy_invariants_still_apply_on_the_way_in(self):
         """The §9.4 evidence gate and threshold ordering are enforced by the
         AdmissionPolicy constructor — a JSON document can never smuggle a
