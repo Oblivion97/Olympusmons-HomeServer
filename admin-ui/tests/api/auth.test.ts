@@ -266,7 +266,7 @@ describe('http transport bearer handling', () => {
     fake.forbidRole();
     await expect(client.listVolumes()).rejects.toMatchObject({ status: 403 });
     await vi.waitFor(() => expect(fake.logoutRequests()).toHaveLength(1));
-    expect(fake.logoutRequests()[0].authorization).toBe(`Bearer ${ISSUED_TOKEN}`);
+    expect(fake.logoutRequests()[0]?.authorization).toBe(`Bearer ${ISSUED_TOKEN}`);
     await new Promise((r) => setTimeout(r, 10));
     // The failed revocation neither re-enters handleDenied/store.end nor adds events.
     expect(events).toEqual([{ kind: 'not_permitted', reason: 'role_not_permitted' }]);

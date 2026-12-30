@@ -536,7 +536,10 @@ from `tests/controlplane/_fixtures.py`) — token values redacted here.
 | gated route, store fault | 503 | `store_error` / `{reason: "store_error"}` | — | per-view degraded banner (session kept) |
 | logout ok | 200 | `{generated_at, logged_out: true, subject, revoked_at}` | — | local state cleared → sign-in "Signed out" |
 | logout without/with revoked bearer | 401 | `unauthorized` / `{reason: missing_authorization \| revoked}` | `WWW-Authenticate: Bearer` | local state cleared anyway; "server did not confirm the revocation" |
-| **gated route, role not permitted (ADR-0008)** | 403 | `forbidden` / `{reason: "role_not_permitted"}` | — | **pending SPR2-A0-10 — mocked only, not on main.** Token cleared → sign-in "This account is not permitted to use the admin console." (no automatic re-login) |
+| **gated route, role not permitted (ADR-0008)** | 403 | `forbidden` / `{reason: "role_not_permitted"}` | — | **pending SPR2-A0-10 — mocked only, not on main.** Token cleared → sign-in "This account is not permitted to use the admin console." + one best-effort logout with the ended token, outcome ignored (no automatic re-login). ONLY this code+reason pair ends the session (SPR2-A8-20 F-3) |
+| gated route, any other 403 | 403 | `forbidden` / other reason | — | per-view refusal banner; session kept |
+| health 503 (registry dependency down) | 503 | `unavailable` / … | — | fail closed: "API dependencies unavailable — sign-in disabled until health recovers" + Retry (SPR2-A8-20 F-5) |
+| posture says disabled, data route 401 without bearer | 200 / 401 | — | — | one health re-check; still disabled → fail-closed "posture and gate contradict" + manual Retry (SPR2-A8-20 F-1) |
 | gated route, role resolver unconfigured/faulty (ADR-0008) | 503 | (pending SPR2-A0-10) | — | per-view degraded banner (existing behavior) |
 
 Guards (`api/guards.ts`): `parseHealthPosture` (status pinned `ok`;
