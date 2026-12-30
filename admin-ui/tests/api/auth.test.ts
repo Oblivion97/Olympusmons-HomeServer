@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AuthSessionStore,
   createAuthApi,
+  isConsoleRoleDeny,
   type AuthEndedEvent,
 } from '../../api/auth';
 import { createClient } from '../../api/client';
@@ -132,6 +133,15 @@ describe('auth guards (drift pins, live-probed shapes)', () => {
     expect(API_ERROR_CODES).toEqual(
       expect.arrayContaining(['store_error', 'rate_limited', 'verifier_not_configured']),
     );
+  });
+
+  it('carries the SPR2-A0-10 role-gate 503 codes, which never count as a console role deny', () => {
+    expect(API_ERROR_CODES).toEqual(
+      expect.arrayContaining(['role_resolver_not_configured', 'role_resolver_error']),
+    );
+    expect(isConsoleRoleDeny('role_resolver_error', 'role_resolver_error')).toBe(false);
+    expect(isConsoleRoleDeny('role_resolver_not_configured', 'role_resolver_not_configured')).toBe(false);
+    expect(isConsoleRoleDeny('forbidden', 'role_not_permitted')).toBe(true);
   });
 });
 
