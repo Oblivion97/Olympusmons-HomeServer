@@ -1394,11 +1394,26 @@ class NotificationStore:
         params that no longer cover its template (a corrupt, unreadable
         row).  Returns ``None`` when no consistent shape exists — the caller
         then creates a new record (a duplicate, never a lost alert).
+
+        The third element lists stored ``detail`` entries the newest detail
+        REPLACES (SPR2-A8-21 F-5): the caller copies them into the coalesce
+        audit row, flagged sensitive, so a superseded detail is never lost.
         """
         incoming = [param.to_dict() for param in alert.params]
         incoming_names = {entry["name"] for entry in incoming}
         try:
             stored = json.loads(row["params"])
+            replaced = [
+                {"name": entry["name"], "value": entry["value"],
+                 "sensitive": True}   # audit copy: always treated as sensitive
+                for entry in stored
+                if isinstance(entry, dict)
+                and entry.get("name") in _IDENTITY_EXCLUDED_PARAMS
+                and entry.get("name") in incoming_names
+                and not any(new["name"] == entry.get("name")
+                            and new["value"] == entry.get("value")
+                            for new in incoming)
+            ]
             stored_extra = [
                 {"name": entry["name"], "value": entry["value"],
                  "sensitive": bool(entry.get("sensitive", False))}
@@ -1418,7 +1433,7 @@ class NotificationStore:
         names = {entry["name"] for entry in params}
         if not isinstance(template, str) or _template_fields(template) - names:
             return None
-        return template, params
+        return template, params, replaced
 
     def emit(
         self,
@@ -1476,7 +1491,7 @@ class NotificationStore:
                 merged = self._coalesced_shape(alert, row)
                 if merged is None:
                     continue  # cannot merge safely: new record (fail safe)
-                merged_template, merged_params = merged
+                merged_template, merged_params, replaced = merged
                 new_count = int(row["count"]) + 1
                 conn.execute(
                     "UPDATE notifications SET template = ?, params = ?, "
@@ -1492,11 +1507,17 @@ class NotificationStore:
                 self._record_event(
                     conn, actor=actor, category="notifications",
                     event="notification_coalesced", notification_id=int(row["id"]),
-                    details={
-                        "code": alert.code, "source": alert.source,
-                        "previous_count": int(row["count"]), "count": new_count,
-                        "window_seconds": alert.dedup_window_seconds,
-                    },
+                    details=dict(
+                        {
+                            "code": alert.code, "source": alert.source,
+                            "previous_count": int(row["count"]),
+                            "count": new_count,
+                            "window_seconds": alert.dedup_window_seconds,
+                        },
+                        # F-5: the superseded detail survives in the audit,
+                        # flagged sensitive (render/serve it as such).
+                        **({"replaced_detail": replaced[0]} if replaced else {}),
+                    ),
                 )
                 updated = self._fetch_in_tx(conn, int(row["id"]))
                 return updated, False

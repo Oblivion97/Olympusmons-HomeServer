@@ -372,6 +372,37 @@ class EmitTests(StoreTestBase):
         self.assertFalse(created)
         self.assertEqual({p.name: p.value for p in record.params}["detail"], "new")
 
+    def test_replaced_detail_is_kept_in_the_coalesce_audit_as_sensitive(self):
+        """SPR2-A8-21 F-5: newest detail wins on the record, but the replaced
+        detail is never lost — the coalesce audit row carries it, flagged
+        sensitive (the same flag the param itself carries)."""
+        store = NotificationStore(self.path)
+        plain = stale_backup_alert(window=0)
+        first, _ = store.emit(with_detail_param(plain, "ERR-A disk full"),
+                              actor="backup-monitor", now=T0)
+        store.emit(with_detail_param(plain, "ERR-B auth failed"),
+                   actor="backup-monitor", now=T0)
+        coalesced = [e for e in store.events(notification_id=first.id)
+                     if e.event == "notification_coalesced"]
+        self.assertEqual(len(coalesced), 1)
+        self.assertEqual(coalesced[0].details["replaced_detail"],
+                         {"name": "detail", "value": "ERR-A disk full",
+                          "sensitive": True})
+        self.assertEqual(
+            {p.name: p.value for p in store.get(first.id).params}["detail"],
+            "ERR-B auth failed")
+
+    def test_coalesce_without_a_replaced_detail_adds_no_audit_copy(self):
+        store = NotificationStore(self.path)
+        plain = stale_backup_alert(window=0)
+        first, _ = store.emit(with_detail_param(plain, "kept"),
+                              actor="backup-monitor", now=T0)
+        store.emit(plain, actor="backup-monitor", now=T0)                 # kept
+        store.emit(with_detail_param(plain, "kept"),
+                   actor="backup-monitor", now=T0)                        # same
+        for event in store.events(notification_id=first.id):
+            self.assertNotIn("replaced_detail", event.details)
+
     def test_target_params_still_split_the_identity_after_LB(self):
         """L-B excludes only 'detail' — target identity is untouched (M1)."""
         store = NotificationStore(self.path)

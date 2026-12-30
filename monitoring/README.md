@@ -425,7 +425,8 @@ store.events(notification_id=..., category=..., limit=100)
   one) is excluded from the params identity, so the same event arriving
   through both paths at one instant is ONE record in either order (pinned
   end-to-end: `evaluate_alert_rules` + `emit_backup_refusal(detail=…)`).
-  On coalesce the newest detail wins; a detail-less repeat **keeps** the
+  On coalesce the newest detail wins (the replaced one is kept in the
+  coalesce audit row, sensitive — F-5); a detail-less repeat **keeps** the
   stored detail and the stored template that renders it (otherwise an
   emitter-first record would be rewritten with params that no longer cover
   its `… detail={detail}` template — an unreadable row); if no consistent
@@ -446,7 +447,12 @@ store.events(notification_id=..., category=..., limit=100)
   `notification_resolved`, `notification_resolve_noop`,
   `notification_resolve_refused`).  Refusal audits persist in their own
   transaction with `notification_id=NULL` and the id in the details (F-4
-  style).  Audit details never duplicate sensitive parameters.
+  style).  Audit details never duplicate sensitive parameters — with one
+  flagged exception (F-5, SPR2-A8-21): when a coalesce REPLACES a stored
+  `detail` with a different one, the `notification_coalesced` row carries
+  the superseded entry as `details.replaced_detail = {"name": "detail",
+  "value": …, "sensitive": true}` so nothing is lost.  Any future audit
+  route must treat it like a sensitive param (redact for non-admins).
 
 ## Emission wiring (`monitoring/emitters.py`, SPR2-A7-04, follow-ups SPR2-A7-05)
 
