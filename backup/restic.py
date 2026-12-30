@@ -16,7 +16,9 @@ re-listed in :data:`DEPLOYMENT_CHECKS`. Architecture references: §10.1
 (features, incl. "Integrity checks and restore tests"), §10.2 (backup safety:
 versioned PC backup, "SMB is a transport", "do not automatically prune the
 only copy"), §10.3 (3-2-1), §17 ("a restore test is performed and recorded"),
-§18 (weekly/monthly operational checklists); DEVELOPMENT_PLAN §11 Phase 8
+§18 (risks and mitigations); DEVELOPMENT_PLAN §18 (weekly "Perform
+scheduled integrity checks" / monthly "Verify a sample restore" operational
+checklists) and §11 Phase 8
 ("Configure PC backup and version history", "Add integrity verification").
 
 **THIS MODULE RUNS NOTHING.** Like :mod:`backup.policy` and
