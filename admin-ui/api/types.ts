@@ -1343,6 +1343,11 @@ export const API_ERROR_CODES: readonly string[] = [
   'store_error',
   'rate_limited',
   'verifier_not_configured',
+  // SPR2-A0-10 console role gate (ADR-0008; live-probed at integration):
+  // 503 when no role resolver is configured or it/the role file is unusable.
+  // NOT a sign-out signal — only 403 forbidden/role_not_permitted is.
+  'role_resolver_not_configured',
+  'role_resolver_error',
 ] as const;
 
 /* =========================================================================
