@@ -25,14 +25,19 @@ PACKAGE_DIR = pathlib.Path(__file__).resolve().parents[2] / "monitoring"
 #: ``__future__`` enables postponed annotations; ``sqlite3``/``json``/
 #: ``datetime``/``string`` serve the §12 notification store (local DB and
 #: message rendering only — no network, no OS probing, no telemetry).
+#: ``hashlib``/``secrets`` (SPR2-A7-06) serve the decision store only: the
+#: bounded snapshot fingerprint / policy digest (SHA-256) and the opaque
+#: decision id (``secrets.token_hex``) — pure computation, no I/O surface.
 ALLOWED_IMPORTS = {
     "__future__",
     "contextlib",
     "dataclasses",
     "datetime",
     "enum",
+    "hashlib",
     "json",
     "math",
+    "secrets",
     "sqlite3",
     "string",
     "typing",
