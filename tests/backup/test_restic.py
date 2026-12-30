@@ -326,6 +326,7 @@ class ForgetAndPruneTests(unittest.TestCase):
         with self.assertRaises(PruningNotAllowed):
             PrunePlan(
                 authorization=object(),
+                repo=_repo(),
                 retention_policy=policy,
                 keep_flags=retention_flags(policy),
                 owner_approval="owner OK",
@@ -563,12 +564,18 @@ class PinsAndChecksTests(unittest.TestCase):
         self.assertIn("0.18", restic.CLIENT_PIN_RULE)
 
     def test_deployment_checks_are_unverified_items(self):
-        self.assertGreaterEqual(len(restic.DEPLOYMENT_CHECKS), 9)
+        self.assertGreaterEqual(len(restic.DEPLOYMENT_CHECKS), 12)
         for item in restic.DEPLOYMENT_CHECKS:
             self.assertIn("[U]", item)
         joined = " ".join(restic.DEPLOYMENT_CHECKS)
-        for needle in ("0.18", "0.20", "format", "read-data-subset", "chroot", "--prune"):
+        for needle in ("0.18", "0.20", "format", "read-data-subset", "chroot", "--prune",
+                       # SPR2-A8-19 F-4 / F-1 / F-2
+                       "--include", "DIRECTORY", "RetentionPolicy scope", "n/t"):
             self.assertIn(needle, joined)
+
+    def test_subset_ceiling_is_documented_data(self):
+        self.assertEqual(restic.READ_DATA_SUBSET_MAX_PERCENT, 25)
+        self.assertEqual(restic.DEFAULT_REPO_DIRNAME, "repo")
 
     def test_all_exports_exist(self):
         for name in restic.__all__:

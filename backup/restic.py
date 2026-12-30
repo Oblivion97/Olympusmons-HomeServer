@@ -121,6 +121,8 @@ from .policy import (
 __all__ = [
     "BACKUP_ROOT_TOKEN",
     "CLIENT_PIN_RULE",
+    "DEFAULT_REPO_DIRNAME",
+    "READ_DATA_SUBSET_MAX_PERCENT",
     "DEPLOYMENT_CHECKS",
     "PASSWORD_COMMAND_ENV_NAME",
     "PASSWORD_ENV_NAMES",
@@ -195,6 +197,11 @@ CLIENT_PIN_RULE = (
 #: other's state.
 RESTIC_REPOS_DIRNAME = "restic"
 
+#: The repository directory inside ``<BACKUP_ROOT>/restic/<user>`` (the
+#: root-owned sshd chroot). Default for both ``rel_path`` and
+#: ``chroot_rel_path`` — runbook §1 layout (SPR2-A8-19 F-5).
+DEFAULT_REPO_DIRNAME = "repo"
+
 #: Scratch convention for the MONTHLY restore test (brief §4.1:
 #: ``restic restore <snapshot> --target /scratch/<user>`` + checksum compare).
 #: Bound at deployment to the managed volume, never the root filesystem
@@ -261,9 +268,20 @@ _SNAPSHOT_REF_RE = re.compile(r"^(?:latest|[0-9a-f]{4,64})$")
 #: Tag label: conservative charset, no leading '-'.
 _TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")
 #: ``--read-data-subset`` accepted shapes: percentage ``N%`` or fraction
-#: ``a/b`` **[U]** (the brief cites the flag, not its value grammar).
-_SUBSET_PERCENT_RE = re.compile(r"^(?:[1-9][0-9]?|100)%$")
-_SUBSET_FRACTION_RE = re.compile(r"^[1-9][0-9]*/[1-9][0-9]{0,2}$")
+#: ``n/t`` **[U]** (the brief cites the flag, not its value grammar).
+_SUBSET_PERCENT_RE = re.compile(r"^([1-9][0-9]?|100)%$")
+_SUBSET_FRACTION_RE = re.compile(r"^([1-9][0-9]*)/([1-9][0-9]{0,2})$")
+
+#: Upper bound on one weekly ``check --read-data-subset`` run, in percent of
+#: the repository's data (SPR2-A8-19 F-2). Justification: the weekly check
+#: (ADR-0007) must stay inside the Pi 5's resource envelope (ARCHITECTURE
+#: §18; real cost unmeasured, DEPLOYMENT_CHECKS item 4), and a full-data read
+#: is exactly the unbounded run the brief marks [U]. 25 % per weekly run
+#: still covers on the order of the whole repository per month — the same
+#: cadence as the monthly restore test — while capping each run at a quarter
+#: of the data. The operator chooses a LOWER value after measurement; raising
+#: the ceiling is a reviewed code change, never a runtime option.
+READ_DATA_SUBSET_MAX_PERCENT = 25
 #: Glob characters — a single-file restore must not smuggle a whole-tree pull.
 _GLOB_CHARS = "*?[]"
 
@@ -310,6 +328,23 @@ DEPLOYMENT_CHECKS: Tuple[str, ...] = (
     "9. [U] Whether 0.18.x `check` supports `--tag` filtering (0.20.0 adds "
     "filter-scoped check [D] PR #3326): `build_check_command` therefore "
     "offers no tag filter until the pinned binary proves it.",
+    "10. [U] `--read-data-subset` value grammar: whether `n/t` means a ratio "
+    "or 'part n of t parts'. The builder bounds both readings (4*n <= t, "
+    "percent <= READ_DATA_SUBSET_MAX_PERCENT); confirm against the pinned "
+    "binary before relaxing anything (SPR2-A8-19 F-2).",
+    "11. [U] `restore --include` pattern semantics: whether a relative "
+    "pattern matches the absolute paths stored in a snapshot (Windows "
+    "sources included) and whether a path naming a DIRECTORY restores its "
+    "whole subtree. The builder enforces one exact, glob-free path but cannot "
+    "know whether it names a file; prove one-file restore on the Pi before "
+    "the first monthly test (SPR2-A8-19 F-4).",
+    "12. [U] RetentionPolicy scope: backup.policy.RetentionPolicy has no "
+    "target field, so a policy approved for Syncthing `.stversions` "
+    "(per-FILE versions) is structurally accepted for restic (whole "
+    "SNAPSHOTS) - `keep_last_versions=1` becomes `--keep-last 1`. Until a "
+    "scoped policy exists (follow-up for A0; policy.py semantics unchanged "
+    "here), the owner confirms at each R3 prune approval that the policy was "
+    "approved FOR restic snapshots of that repository (SPR2-A8-19 F-1).",
 )
 
 # ---------------------------------------------------------------------------
@@ -447,10 +482,21 @@ def _validate_tags(tags: object) -> Tuple[str, ...]:
     return validated
 
 
+def _refuse_control_chars(value: str, field_name: str) -> None:
+    """C0 controls (incl. NUL, tab, newline, ESC) and DEL never reach argv."""
+    for ch in value:
+        if ord(ch) < 0x20 or ord(ch) == 0x7F:
+            raise ResticError(
+                f"{field_name} {value!r} contains a control character "
+                "(argv-injection guard, fail closed)"
+            )
+
+
 def _validate_abs_posix_path(value: object, field_name: str) -> str:
     """Absolute POSIX path: no backslashes, no traversal, no blank segments."""
     if not isinstance(value, str) or not value:
         raise ResticError(f"{field_name} must be a non-empty string")
+    _refuse_control_chars(value, field_name)
     if "\\" in value:
         raise ResticError(
             f"{field_name} {value!r} must be a POSIX path (no backslashes)"
@@ -497,6 +543,43 @@ def _normalize_sources(source: object) -> Tuple[str, ...]:
     return paths
 
 
+def _validate_read_data_subset(value: str) -> None:
+    """Bounded subset only (SPR2-A8-19 F-2) — a full-data read is refused.
+
+    * Percentage ``N%``: 1 <= N <= :data:`READ_DATA_SUBSET_MAX_PERCENT`.
+    * Fraction ``n/t``: restic's reading of ``n/t`` (a ratio, or "part n of
+      t parts") is **[U]** (DEPLOYMENT_CHECKS item 10). The bound therefore
+      holds under BOTH readings: ``4*n <= t`` caps the ratio at 25 % and
+      forces ``t >= 4`` (each part <= 25 %). ``1/1``, ``2/1``, ``1/2``,
+      ``3/4`` are refused. Rotating through all parts, if the part reading
+      is confirmed, needs a reviewed relaxation — never a silent one.
+    """
+    percent = _SUBSET_PERCENT_RE.match(value)
+    if percent:
+        if int(percent.group(1)) <= READ_DATA_SUBSET_MAX_PERCENT:
+            return
+        raise ResticError(
+            f"read_data_subset {value!r} exceeds the {READ_DATA_SUBSET_MAX_PERCENT}% "
+            "ceiling: a weekly check reads a bounded subset, never (near) all "
+            "data (Pi resource envelope — DEPLOYMENT_CHECKS item 4)"
+        )
+    fraction = _SUBSET_FRACTION_RE.match(value)
+    if fraction:
+        n, total = int(fraction.group(1)), int(fraction.group(2))
+        if n * 100 <= total * READ_DATA_SUBSET_MAX_PERCENT:
+            return
+        raise ResticError(
+            f"read_data_subset {value!r} is not bounded to "
+            f"{READ_DATA_SUBSET_MAX_PERCENT}% under both readings of n/t "
+            "(ratio or part n of t): require 4*n <= t (fail closed)"
+        )
+    raise ResticError(
+        f"read_data_subset {value!r} must be a percentage ('2%') or a "
+        "fraction ('1/50'): unbounded full-data reads are refused "
+        "(Pi resource envelope — DEPLOYMENT_CHECKS items 4-5)"
+    )
+
+
 def _require_positive(name: str, value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ResticError(
@@ -533,10 +616,13 @@ class ResticRepoSpec:
             placeholder token is accepted pre-deployment so specs and argv can
             be authored now (R1) and bound on the Pi later (R2). A trailing
             slash is normalized away.
-        rel_path: Optional extra sub-path UNDER the per-user repo directory
-            (e.g. ``"documents"`` for a second repo of one user). Validated by
-            the shared ``policy._validate_rel_path`` guards, so no caller can
-            escape the per-user layout through this field.
+        rel_path: The repository directory UNDER ``restic/<username>``
+            (default :data:`DEFAULT_REPO_DIRNAME` = ``"repo"``, runbook §1;
+            e.g. ``"documents"`` for a second repo of one user). Required —
+            the root-owned chroot directory itself is never a repo. Validated
+            by the shared ``policy._validate_rel_path`` guards plus a
+            control-character refusal, so no caller can escape the per-user
+            layout through this field.
         transport: :data:`TRANSPORT_LOCAL` (restic run on the Pi — the weekly
             check and the monthly restore test) or :data:`TRANSPORT_SFTP`
             (client-initiated push over the existing sshd, ADR-0007: "reached
@@ -547,31 +633,51 @@ class ResticRepoSpec:
             :attr:`username`. If given it must EQUAL :attr:`username` — the
             per-user host accounts of the identity/Samba contract, never a
             shared or cross-user backup login.
-        chroot_rel_path: Repository path **inside** the sshd chroot; required
-            for :data:`TRANSPORT_SFTP` (relative, same traversal guards). The
-            per-user chroot is a subtree of the repo directory created at
-            deployment; the exact in-chroot mapping is **[U]**
-            (DEPLOYMENT_CHECKS item 7).
+        chroot_rel_path: Repository path **inside** the sshd chroot (default
+            ``"repo"``; same guards). The chroot root is
+            ``<BACKUP_ROOT>/restic/<username>``, so this MUST equal
+            :attr:`rel_path` — the SFTP URI and the server path always name
+            the same repository (SPR2-A8-19 F-5). The exact in-chroot mapping
+            is **[U]** (DEPLOYMENT_CHECKS item 7).
     """
 
     username: str
     backup_root: str
-    rel_path: str = ""
+    rel_path: str = DEFAULT_REPO_DIRNAME
     transport: str = TRANSPORT_LOCAL
     sftp_host: str = ""
     ssh_user: str = ""
-    chroot_rel_path: str = ""
+    chroot_rel_path: str = DEFAULT_REPO_DIRNAME
 
     def __post_init__(self) -> None:
         _validate_username(self.username)
         if not isinstance(self.backup_root, str):
             raise ResticError("backup_root must be a string")
         _validate_backup_root(self.backup_root)
-        if not isinstance(self.rel_path, str):
-            raise ResticError("rel_path must be a string")
-        if self.rel_path:
-            _validate_rel_path(self.rel_path, "rel_path")
-            _refuse_secret_value("rel_path", self.rel_path)
+        _refuse_control_chars(self.backup_root, "backup_root")
+        if not isinstance(self.rel_path, str) or not self.rel_path:
+            raise ResticError(
+                "rel_path must name the repository directory under "
+                "restic/<user> (default 'repo'): the root-owned chroot "
+                "directory itself is never a repository (fail closed)"
+            )
+        _validate_rel_path(self.rel_path, "rel_path")
+        _refuse_control_chars(self.rel_path, "rel_path")
+        _refuse_secret_value("rel_path", self.rel_path)
+        if not isinstance(self.chroot_rel_path, str) or not self.chroot_rel_path:
+            raise ResticError(
+                "chroot_rel_path must name the repository inside the per-user "
+                "chroot (default 'repo') — fail closed"
+            )
+        _validate_rel_path(self.chroot_rel_path, "chroot_rel_path")
+        _refuse_control_chars(self.chroot_rel_path, "chroot_rel_path")
+        if self.chroot_rel_path != self.rel_path:
+            raise ResticError(
+                f"chroot_rel_path {self.chroot_rel_path!r} and rel_path "
+                f"{self.rel_path!r} must name the SAME repository: the chroot "
+                "root is <BACKUP_ROOT>/restic/<user>, so the in-chroot path "
+                "equals the path under it (SPR2-A8-19 F-5; fail closed)"
+            )
         if self.transport not in (TRANSPORT_LOCAL, TRANSPORT_SFTP):
             raise ResticError(
                 f"unknown transport {self.transport!r}; expected "
@@ -589,17 +695,10 @@ class ResticRepoSpec:
                     "__TOKEN__ placeholder (no scheme, no port, no options, no "
                     "leading '-')"
                 )
-            if not isinstance(self.chroot_rel_path, str) or not self.chroot_rel_path:
-                raise ResticError(
-                    "sftp transport requires chroot_rel_path — the repo path "
-                    "inside the per-user chroot is a deployment decision that "
-                    "must be stated, never guessed (DEPLOYMENT_CHECKS item 7)"
-                )
-            _validate_rel_path(self.chroot_rel_path, "chroot_rel_path")
-        elif self.sftp_host or self.chroot_rel_path:
+        elif self.sftp_host:
             raise ResticError(
-                "local transport must not carry sftp_host/chroot_rel_path "
-                "(a local repo is addressed by its server path only)"
+                "local transport must not carry sftp_host (a local repo is "
+                "addressed by its server path only)"
             )
         if self.ssh_user:
             _validate_username(self.ssh_user)
@@ -744,15 +843,27 @@ class PrunePlan:
 
     Attributes:
         authorization: Internal token; not meaningful payload.
+        repo: The ONE repository this approval covers (SPR2-A8-19 F-1):
+            :func:`build_prune_command` refuses every other repo, so one R3
+            approval is never reusable across users or repositories.
         retention_policy: The approved policy the keep flags came from.
         keep_flags: The derived ``--keep-*`` argv tokens.
         owner_approval: The R3 approval record (who/what authorized the prune,
             non-secret prose — never a secret value).
         authorized_by: ``"<approved_by>@<approved_at>"`` of the policy, so the
-            audit attribution travels with the composed command.
+            audit attribution travels with the composed command. Re-checked
+            on every construction (incl. ``dataclasses.replace``): a forged
+            attribution is refused (SPR2-A8-19 F-6).
+
+    Python cannot hide the token (``plan.authorization`` is readable, exactly
+    as for ``policy.PruneAction``); the guard is a discipline boundary
+    against accidental composition, not a security boundary against
+    deliberate in-process forgery — the R3 owner approval at execution time
+    remains the real gate.
     """
 
     authorization: object
+    repo: "ResticRepoSpec"
     retention_policy: RetentionPolicy
     keep_flags: Tuple[str, ...]
     owner_approval: str
@@ -765,6 +876,11 @@ class PrunePlan:
                 "with an approved RetentionPolicy and an owner-approval record "
                 "(fail closed: without them, no prune argv is representable — "
                 "ADR-0007 token pattern; AGENT_SYSTEM §2 rule 3)"
+            )
+        if not isinstance(self.repo, ResticRepoSpec):
+            raise PruningNotAllowed(
+                "PrunePlan.repo must be the ResticRepoSpec the owner approved "
+                "the prune for (fail closed)"
             )
         if not isinstance(self.retention_policy, RetentionPolicy):
             raise ResticError("retention_policy must be a RetentionPolicy")
@@ -780,24 +896,42 @@ class PrunePlan:
                 "keep_flags must equal retention_flags(retention_policy): "
                 "retention derives ONLY from the approved policy"
             )
+        expected_attribution = (
+            f"{self.retention_policy.approved_by}@{self.retention_policy.approved_at}"
+        )
+        if self.authorized_by != expected_attribution:
+            raise PruningNotAllowed(
+                f"PrunePlan.authorized_by {self.authorized_by!r} is not the "
+                f"policy's own attribution {expected_attribution!r}: forged "
+                "audit attribution is refused (fail closed)"
+            )
         if not isinstance(self.owner_approval, str) or not self.owner_approval.strip():
             raise PruningNotAllowed("PrunePlan.owner_approval is required")
         _refuse_secret_value("PrunePlan.owner_approval", self.owner_approval)
 
 
 def authorize_prune(
+    repo: ResticRepoSpec,
     retention_policy: RetentionPolicy,
     owner_approval: str,
 ) -> PrunePlan:
     """The ONLY producer of :class:`PrunePlan` (token-gated, fail closed).
 
     Args:
+        repo: The ONE :class:`ResticRepoSpec` the owner's R3 approval covers.
+            The plan is bound to it; :func:`build_prune_command` refuses any
+            other repo (SPR2-A8-19 F-1). A raw string → :class:`PruningNotAllowed`.
         retention_policy: An approved :class:`backup.policy.RetentionPolicy`.
             ``None`` / type-foreign → :class:`PruningNotAllowed`.
         owner_approval: Non-empty, non-secret attribution of the owner's R3
             approval (AGENT_SYSTEM §2 rule 3 — backup pruning is owner-only;
             "a general instruction to build the system never implies R3
             approval"). Missing/blank → :class:`PruningNotAllowed`.
+
+    Scope gap (recorded, not solved here): ``RetentionPolicy`` carries no
+    target, so a policy approved for Syncthing per-FILE versions is accepted
+    for restic per-SNAPSHOT retention. The owner confirms the policy's scope
+    at approval time (DEPLOYMENT_CHECKS item 12; follow-up for A0).
 
     Returns:
         A :class:`PrunePlan` carrying the policy-derived keep flags and the
@@ -807,6 +941,11 @@ def authorize_prune(
     this repository, ``plan_pruning`` remains the only prune *path*, and
     nothing auto-prunes (ADR-0007 decision 1).
     """
+    if not isinstance(repo, ResticRepoSpec):
+        raise PruningNotAllowed(
+            "authorize_prune requires the ResticRepoSpec the approval covers — "
+            "an approval is bound to ONE repository (fail closed)"
+        )
     flags = retention_flags(retention_policy)
     if not isinstance(owner_approval, str) or not owner_approval.strip():
         raise PruningNotAllowed(
@@ -818,6 +957,7 @@ def authorize_prune(
     _refuse_secret_value("owner_approval", owner_approval)
     return PrunePlan(
         authorization=_PRUNE_AUTHORIZATION_TOKEN,
+        repo=repo,
         retention_policy=retention_policy,
         keep_flags=flags,
         owner_approval=owner_approval.strip(),
@@ -944,7 +1084,9 @@ def build_check_command(
     **[U]** (DEPLOYMENT_CHECKS item 5).
 
     ``read_data_subset=None`` yields the structural check only (no data reads)
-    — cheap and safe. A full-repo read option is deliberately NOT offered: an
+    — cheap and safe. Subsets are capped at
+    :data:`READ_DATA_SUBSET_MAX_PERCENT` (see :func:`_validate_read_data_subset`),
+    so a full or near-full read is not representable: an
     unbounded read on an 8 GB Pi is exactly the cost the brief marks **[U]**
     (§6 item 3, "measure at Phase 8"), and the resource risk of §18.
 
@@ -955,12 +1097,7 @@ def build_check_command(
     argv = _base_argv("check", repo, password_env)
     if read_data_subset is not None:
         value = _argv_value(read_data_subset, "read_data_subset")
-        if not (_SUBSET_PERCENT_RE.match(value) or _SUBSET_FRACTION_RE.match(value)):
-            raise ResticError(
-                f"read_data_subset {value!r} must be a percentage ('2%') or a "
-                "fraction ('1/50'): unbounded full-data reads are refused "
-                "(Pi resource envelope — DEPLOYMENT_CHECKS items 4-5)"
-            )
+        _validate_read_data_subset(value)
         argv.append(f"--read-data-subset={value}")
     result = tuple(argv)
     _assert_no_retention_leak(result, "build_check_command")
@@ -974,7 +1111,7 @@ def build_restore_command(
     file_path: str,
     target_dir: str,
 ) -> Tuple[str, ...]:
-    """Compose a SINGLE-FILE restore argv (the MONTHLY restore test).
+    """Compose a single-PATH restore argv (the MONTHLY restore test).
 
     Shape: ``restic restore <snapshot> --target <dir> --include <file>`` —
     from the brief's §4.1 monthly test (``restic restore <snapshot> --target
@@ -988,7 +1125,12 @@ def build_restore_command(
         through the shared ``policy._validate_rel_path`` guards (no absolute
         path, no backslash, no empty/``.``/``..`` segment) and no glob
         characters — a wildcard cannot smuggle a whole-tree restore
-        (ARCHITECTURE §10.1 file restore, §17 restore test).
+        (ARCHITECTURE §10.1 file restore, §17 restore test). Honest limit
+        (SPR2-A8-19 F-4): the builder cannot know whether the path names a
+        file or a directory, and restic ``--include`` is a pattern — whether
+        a directory path restores its subtree, and how a relative pattern
+        matches absolute snapshot paths, is **[U]** (DEPLOYMENT_CHECKS
+        item 11). The operator picks a FILE for the restore test.
       * ``target_dir``: absolute POSIX, no traversal, and the repo owner's
         scratch directory ``repo.scratch_target()`` (= ``<BACKUP_ROOT>/
         scratch/<user>``) or a sub-directory of it. Anything else — ``/``,
@@ -1035,7 +1177,7 @@ def build_restore_command(
     if any(ch in file_path for ch in _GLOB_CHARS):
         raise ResticError(
             f"file_path {file_path!r} contains glob characters: this builder "
-            "does exactly ONE single-file restore (ARCHITECTURE §10.1 file "
+            "composes exactly ONE exact-path restore (ARCHITECTURE §10.1 file "
             "restore / §17 restore test); tree and glob restores are refused"
         )
     _refuse_secret_value("file_path", file_path)
@@ -1148,7 +1290,8 @@ def build_prune_command(
     become representable at all (ADR-0007's token-pattern requirement,
     modelled on ``policy.PruneAction``). The builder re-derives the flags from
     the plan's own policy and refuses any mismatch, so a hand-edited plan is
-    useless: the keep bounds cannot be forged.
+    useless: the keep bounds cannot be forged. ``repo`` must EQUAL the
+    repository the plan was authorized for (:attr:`PrunePlan.repo`).
 
     Reminder, because it is the point of the design: this module runs nothing.
     Executing a prune is an owner-approved R3 step (AGENT_SYSTEM §2 rule 3),
@@ -1169,6 +1312,13 @@ def build_prune_command(
             "RetentionPolicy — edited plans are refused (fail closed)"
         )
     argv = _base_argv("forget", repo, password_env)
+    if repo != prune_plan.repo:
+        raise PruningNotAllowed(
+            f"PrunePlan was approved for {prune_plan.repo.server_path()!r}, not "
+            f"{repo.server_path()!r}: one R3 owner approval covers ONE "
+            "repository and is never reused across users or repos "
+            "(SPR2-A8-19 F-1; fail closed)"
+        )
     argv.extend(expected)
     for tag in _validate_tags(tags):
         argv.extend(("--tag", tag))
