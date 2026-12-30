@@ -22,6 +22,9 @@ Development plan: `docs/OLYMPUS_MONs_DEVELOPMENT_PLAN.md` §11 (Phase 8), §13 (
 | `backup/smb.conf.template` | Host-Samba configuration **template** (R2, deployment-only) with unit-tested invariants |
 | `backup/policy.py` | Pure policy model: per-user quota + folder policies, fail-closed retention/pruning planner, versioning data |
 | `backup/recovery.py` | **Pure recovery model (SPR2-A5-01):** §11.3 recovery manifest (fail-closed completeness), ordered restore plan with verification gates, backup schedule with §10.3 off-site pointer |
+| `backup/restic.py` | **Pure restic command BUILDER (SPR2-A5-03, ADR-0007):** per-user `ResticRepoSpec`, validated argv lists for backup/check/restore/dump/snapshots/forget/prune — executes nothing (§18) |
+| `backup/templates/` | `sshd-restic-snippet.conf` (internal-sftp chroot per user, R2) and `restic-client.md` (Windows pinned client) |
+| `backup/runbooks/pc-backup.md` | restic PC-backup enablement runbook (Pi-gated, R2/R3 steps marked) |
 | `tests/backup/` | Unit tests for all invariants above (stdlib `unittest`) |
 
 Consumed contracts: **storage** — `BACKUP_ROOT` is the env-configured managed mount point of a
@@ -351,7 +354,10 @@ python -m unittest discover -s tests/backup -v
   (missing category → refuse), restore-plan ordering (out-of-order → refuse), secret-item
   rules (encryption required for secret locations; no secret values accepted anywhere),
   schedule model (retention pointer, §10.3 off-site pointer), and the recovery doc-contract
-  guards for §14–§17 below.
+  guards for §14–§17 below; since SPR2-A5-03 the restic builder (`test_restic.py`):
+  policy-derived keep flags and the no-policy refusal, prune token gate, traversal/layout
+  guards, password-env enforcement, restore-target validation, the grep-proof of zero
+  execution capability across `backup/`, and the sshd/client template scans.
 
 ---
 
@@ -502,3 +508,60 @@ gate's observed result — completing this skeleton into the disaster-recovery r
 6. **Cross-checking is part of the contract:** the recovery test suite re-asserts the
    monitoring notification schema stamp (dedicated DB, `notification-schema` v1) so the
    `notification_db` item cannot silently drift from the store it names.
+
+---
+
+## 18. restic PC backup (SPR2-A5-03, ADR-0007 decision 1) — builder contract
+
+**Decision:** versioned PC backup uses restic, one repository per user at
+`<BACKUP_ROOT>/restic/<user>`, pushed by the user's Windows PC over SFTP into a per-user sshd
+`internal-sftp` chroot. Restic facts are re-cited from `docs/research/decision-briefs.md` §2/§4;
+every `[U]` is listed in `restic.DEPLOYMENT_CHECKS` and checked on the Pi, never assumed.
+
+### 18.1 The builder API is the host service's composition layer
+
+`backup/restic.py` publishes the contract the future host service composes. Every builder
+returns a **tuple of argv strings** and executes nothing — the module imports no process,
+network or file API (grep-proven by `tests/backup/test_restic.py`); no restic binary is used
+on the dev host.
+
+| Function | Produces | Fail-closed rules |
+|---|---|---|
+| `ResticRepoSpec(username, backup_root, rel_path="", transport="local"\|"sftp", sftp_host, ssh_user, chroot_rel_path)` | repo addressing (`server_path()`, `repo_uri()`, `scratch_target()`) | username via `policy._validate_username` (reserved names refused); every relative path via the shared `policy._validate_rel_path` traversal guards; `ssh_user` must equal the owner; raw path/URL strings refused wherever a repo is expected |
+| `build_backup_command(repo, source, password_env, tags, retention_policy)` | `restic backup --repo … [--tag …] <sources>` | **never** emits keep/prune tokens — with or without a policy; a look-alike policy is refused |
+| `build_check_command(repo, password_env, read_data_subset=None)` | `restic check [--read-data-subset=N%\|a/b]` | bounded subset only; no full-data read; no tag filter (0.18.x support [U]) |
+| `build_restore_command(repo, password_env, snapshot_ref, file_path, target_dir)` | single-file `restic restore <snap> --target … --include …` | snapshot = hex id or `latest`; one relative file, no globs; target **only** under `<BACKUP_ROOT>/scratch/<owner>` (never `/`, another user, or the repo) |
+| `build_dump_command(repo, password_env, snapshot_ref, file_path)` | `restic dump <snap> <file>` | same single-file guards |
+| `build_snapshots_command(repo, password_env, tags=())` | read-only listing | tag charset |
+| `retention_flags(policy)` / `build_forget_command(…, retention_policy)` | `--keep-last N [--keep-within Nd]` | **only** from an approved `RetentionPolicy`; `None`/foreign → `PruningNotAllowed`; never `--prune` |
+| `authorize_prune(policy, owner_approval)` → `PrunePlan` → `build_prune_command` | `restic forget <keep> --prune` | module-private token (the `PruneAction` pattern); requires an owner-approval record; edited plans refused |
+
+* **Password handling** — `password_env` must be the NAME `RESTIC_PASSWORD_FILE`. `RESTIC_PASSWORD`
+  (a literal value) and `RESTIC_PASSWORD_COMMAND` (spawns a program) are refused. The name is
+  validated, never placed in argv; the host service sets the variable to a secret-store file
+  path at run time (§10, §17).
+* **Version pins are data** — `SERVER_PACKAGE_VERSION` (0.18.0-1), `UPSTREAM_VERSION_WITH_RESTORE_FIXES`
+  (0.20.0), `REPOSITORY_FORMAT_VERSION_PIN`, `CLIENT_PIN_RULE`; the 0.18 ↔ 0.20 format
+  interplay is `[U]` and a deployment check.
+
+### 18.2 Enablement is R2 and Pi-gated
+
+Repository creation, the sshd snippet (`backup/templates/sshd-restic-snippet.conf`), the
+Windows client (`backup/templates/restic-client.md`) and the daily / weekly `check
+--read-data-subset` / monthly single-file restore-test schedule are enabled **only** via
+`backup/runbooks/pc-backup.md` on the Pi. Nothing in this repository applies them. Any prune is
+R3 (owner-approved per occurrence); nothing auto-prunes; `plan_pruning` remains the only prune
+path (§7).
+
+### 18.3 Recovery-manifest verification note
+
+The monthly restic single-file restore test maps onto the recovery manifest's **existing**
+`restore_test` verification method (`recovery.VERIFICATION_RESTORE_TEST`) and its checksum
+compare onto `checksum` — no schema or semantics change, so `backup/recovery.py` is unchanged.
+A dedicated restic manifest item (e.g. "PC backup repositories") is a possible follow-up for a
+future recovery-model task; it is not added here.
+
+### 18.4 3-2-1
+
+The restic repository on the Pi is one on-site copy. The §11 / ARCHITECTURE §10.3 off-site or
+isolated copy is still required for irreplaceable data and is a separate owner decision.
