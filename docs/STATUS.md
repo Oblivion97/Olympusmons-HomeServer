@@ -17,14 +17,22 @@ Maintained by A0 (AGENT_SYSTEM §14). Last updated: 2026-12-30 (Asia/Dhaka).
 **2026-12-30:** main re-verified before new work — 7 Python suites ALL GREEN (1,655) + admin-ui
 149/149, svelte-check 0 errors, build OK (run via `node node_modules/...`; pnpm not on PATH).
 Stalled WIP preserved as commits; four specialists dispatched in parallel on disjoint modules.
+**End of 2026-12-30 session:** all five tasks below INTEGRATED; main ALL GREEN — storage 377, identity 226,
+monitoring 379, media 155, backup 334, controlplane 285, platform 122 (1,878) + admin-ui 196. Reviews
+SPR2-A8-19..25 committed. **Next (suggested order):** decision/policy controlplane routes + AdmissionView
+live feed → eject workflow UI + request/authorize routes → Recovery & Settings views → media status
+contract/route → same-origin UI serving (resolve the empty `VITE_API_BASE_URL` contradiction first) →
+controlplane sd_notify heartbeat → Low backlog (A8-23 N-1/N-2, dedup_key schema decision, restic
+RetentionPolicy scope gap) → Pi-side code (unvalidated).
 
 | Agent | Task | Worktree | Branch | Status |
 |---|---|---|---|---|
 | gateway-wiring | SPR2-A0-07 | `.worktrees/apie` | `task/SPR2-A0-07` | **INTEGRATED `af33cbc` (2026-12-27).** Uncommitted work preserved as `99acc8b`; A0 finished README; A8-17 approve-with-changes (F-1 High bearer==stored id, F-2/F-8 Medium, Lows) → fixed `860e71e`/`eda73b2` → A8-18 APPROVE; F-9 folded `433ae53`. Post-merge 7 suites ALL GREEN (controlplane 238) |
-| a5-restic | SPR2-A5-03 | `.worktrees/a5c` | `task/SPR2-A5-03` | **RUNNING (2026-12-30).** WIP preserved `07c2e3c`, main merged; specialist re-dispatched to audit + finish |
-| a7-reliability | SPR2-A7-06 | `.worktrees/emit` | `task/SPR2-A7-06` | **RUNNING (2026-12-30).** WIP preserved `ee202d2`, main merged; specialist re-dispatched to audit + finish |
-| a6-ux | SPR2-A6-08 | `.worktrees/a6f` | `task/SPR2-A6-08` | **RUNNING (2026-12-30).** Admin-UI sign-in, memory-only bearer, 401/403/429/503 handling |
-| console-role-gate | SPR2-A0-10 | `.worktrees/apif` | `task/SPR2-A0-10` | **RUNNING (2026-12-30).** ADR-0008 Platform-Administrator-only role gate (controlplane) |
+| a5-restic | SPR2-A5-03 | `.worktrees/a5c` | `task/SPR2-A5-03` | **INTEGRATED `d6bba40` (2026-12-30).** A8-19 approve-with-changes (F-1/F-2 Medium) → fixed → A8-22 APPROVE; new Lows F-8..F-10 fixed + A0-verified. backup 334 |
+| a7-reliability | SPR2-A7-06 | `.worktrees/emit` | `task/SPR2-A7-06` | **INTEGRATED `efb02a1` (2026-12-30).** A8-21 approve-with-changes (F-1 Medium REPLACE rewrite) → fixed → A8-25; N-1 (reason-code bound) fixed per A0 decision (distinct codes, first-seen order) + A0-verified. **decision-schema v1 FROZEN.** monitoring 379 |
+| a6-ux | SPR2-A6-08 | `.worktrees/a6f` | `task/SPR2-A6-08` | **INTEGRATED `4169465` (2026-12-30).** A8-20 approve-with-changes (F-1 Medium unbounded posture loop) → fixed → A8-23 APPROVE. UI 195 (196 after A0-11) |
+| console-role-gate | SPR2-A0-10 | `.worktrees/apif` | `task/SPR2-A0-10` | **INTEGRATED `4ca2cd8` (2026-12-30).** A8-24 APPROVE; Lows folded + A0-verified; live probe matches the UI (403 role_not_permitted → sign-out; 503 resolver codes → no sign-out). 3 POSIX-only tests pending the Pi gate. controlplane 285 |
+| a0 | SPR2-A0-11 | `.worktrees/a0k` | `task/SPR2-A0-11` | **INTEGRATED `9f67b78` (2026-12-30).** A8-24 F-8 fold: UI knows the role-gate 503 codes |
 
 **Merged to `main` this turn (A8-16 approve-both, `c03e02d`):** AuditView (`879bba4` — reviewer
 re-probed the live envelope, 32 assertions; guards strengthened count≤limit/newest-first/2-source
