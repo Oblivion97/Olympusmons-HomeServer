@@ -1336,6 +1336,13 @@ export const API_ERROR_CODES: readonly string[] = [
   'unavailable',
   'contract_violation',
   'internal',
+  // SPR2-A0-07 session gate / login route (controlplane/models.py
+  // API_ERROR_CODES; live-probed SPR2-A6-08): 503 store_error (gate or
+  // login store fault), 429 rate_limited (login only), 503
+  // verifier_not_configured (store configured, no credential verifier).
+  'store_error',
+  'rate_limited',
+  'verifier_not_configured',
 ] as const;
 
 /* =========================================================================
@@ -1475,4 +1482,72 @@ export interface IdentityCapabilitiesResponse {
   backup_capabilities: string[];
   cross_user_grant_capabilities: string[];
   cells: CapabilityCellView[];
+}
+
+/* =========================================================================
+ * Auth gateway (SPR2-A0-07, INTEGRATED af33cbc) — consumed by api/auth.ts
+ * (SPR2-A6-08). Source: controlplane/models.py HealthResponse /
+ * LoginResponse / LogoutResponse + AUTH_DENY_REASONS / LOGIN_DENY_REASONS;
+ * every shape below was LIVE-PROBED in-process (FastAPI TestClient) against
+ * main — see CONTRACT.md §2.9.
+ * ========================================================================= */
+
+/** identity.gateway `authenticate` deny reasons — served in
+ *  `details.reason` of the gate's 401 (and 503 `store_error`) envelope. */
+export const AUTH_DENY_REASONS = [
+  'missing_authorization',
+  'malformed_authorization',
+  'unknown_scheme',
+  'unknown_session',
+  'expired',
+  'revoked',
+  'store_error',
+] as const;
+export type AuthDenyReason = (typeof AUTH_DENY_REASONS)[number];
+
+/** identity.gateway `LoginService` deny reasons (`rate_limited` is served as
+ *  the 429 envelope code; the rest ride in `details.reason` of 401/503). */
+export const LOGIN_DENY_REASONS = [
+  'rate_limited',
+  'invalid_credentials',
+  'verifier_error',
+  'session_create_failed',
+  'store_error',
+] as const;
+export type LoginDenyReason = (typeof LOGIN_DENY_REASONS)[number];
+
+/** The auth-posture subset of `GET /api/v1/health` (public route). The UI
+ *  only needs the posture; `checks` and the rest of the payload stay
+ *  unrendered. `auth_enabled`/`auth_posture_note` have legacy-safe server
+ *  defaults (`false`/`null`) — a payload WITHOUT them is a pre-gateway API
+ *  and is read as `auth_enabled: false` with no note (honest legacy). */
+export interface HealthPostureView {
+  service: string;
+  api_version: string;
+  status: 'ok';
+  time: string;
+  auth_enabled: boolean;
+  auth_posture_note: string | null;
+}
+
+/** `POST /api/v1/auth/login` 200 body. `access_token` is the bearer —
+ *  api/auth.ts moves it straight into the in-memory store; it is never
+ *  returned to a component, rendered, logged or persisted. */
+export interface LoginResponseView {
+  generated_at: string;
+  subject: string;
+  access_token: string;
+  token_type: 'Bearer';
+  created_at: string;
+  expires_at: string;
+  device_label: string | null;
+}
+
+/** `POST /api/v1/auth/logout` 200 body (self-logout; the session is revoked
+ *  immediately — the next request with the same bearer denies `revoked`). */
+export interface LogoutResponseView {
+  generated_at: string;
+  logged_out: true;
+  subject: string;
+  revoked_at: string | null;
 }
