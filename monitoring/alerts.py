@@ -1349,19 +1349,30 @@ class NotificationStore:
         against DIFFERENT targets carry different identities and must never
         coalesce (SPR2-A7-05 M1 — one alert swallowing another was the
         defect).
+
+        ``detail`` params are EXCLUDED from the identity (SPR2-A8-15 L-B):
+        they carry human audit flavor an emitter call may add on top of the
+        same underlying event, and the matrix path can never produce them —
+        including them would split the M3 cross-path coalesce (the same
+        event arriving through both paths at one instant must be ONE
+        record).  Target-bearing params (volume/folder keys, levels,
+        measurements) always participate.
         """
         entries = []
         for param in params:
             if isinstance(param, NotificationParam):
-                entries.append(param.to_dict())
+                entry = param.to_dict()
             elif isinstance(param, dict):
-                entries.append({
+                entry = {
                     "name": param.get("name"),
                     "value": param.get("value"),
                     "sensitive": bool(param.get("sensitive", False)),
-                })
+                }
             else:
                 raise ValueError(f"params entry is not a param: {param!r}")
+            if entry.get("name") == "detail":
+                continue  # L-B: audit flavor, never part of the identity
+            entries.append(entry)
         return json.dumps(
             sorted(entries, key=lambda entry: str(entry["name"])),
             sort_keys=True, default=str,

@@ -304,6 +304,41 @@ class EmitTests(StoreTestBase):
         self.assertFalse(created)
         self.assertEqual(second.count, 2)
 
+    def test_detail_param_never_splits_the_coalesce_identity(self):
+        """SPR2-A8-15 L-B (red-first): a ``detail`` param is audit flavor the
+        matrix path can never produce — it must not split the coalesce.
+        Same event through both paths at one instant ⇒ ONE record."""
+        store = NotificationStore(self.path)
+        plain = stale_backup_alert(window=0)  # matrix-shaped: no detail param
+        with_detail = stale_backup_alert(window=0)
+        with_detail.params = with_detail.params + (
+            NotificationParam(name="detail", value="nightly sweep observed",
+                              sensitive=True),
+        )
+        first, created_a = store.emit(plain, actor="backup-monitor", now=T0)
+        second, created_b = store.emit(with_detail, actor="backup-monitor", now=T0)
+        self.assertFalse(created_a)
+        self.assertFalse(created_b, "detail param must not split the identity (L-B)")
+        self.assertEqual(second.id, first.id)
+        self.assertEqual(second.count, 2)
+        # the persisted record carries the richest params (with the detail)
+        persisted = {param.name for param in store.get(first.id).params}
+        self.assertIn("detail", persisted)
+        # and the reverse direction coalesces too (emitter-then-matrix)
+        third, created_c = store.emit(plain, actor="backup-monitor", now=T0)
+        self.assertFalse(created_c)
+        self.assertEqual(third.count, 3)
+
+    def test_target_params_still_split_the_identity_after_LB(self):
+        """L-B excludes only 'detail' — target identity is untouched (M1)."""
+        store = NotificationStore(self.path)
+        first, _ = store.emit(stale_backup_alert(window=0),
+                              actor="backup-monitor", now=T0)
+        other_target = stale_backup_alert(window=0, folder="pc-documents")
+        second, created = store.emit(other_target, actor="backup-monitor", now=T0)
+        self.assertTrue(created)
+        self.assertNotEqual(second.id, first.id)
+
     def test_acknowledged_records_are_not_coalesced(self):
         store = NotificationStore(self.path)
         first, _ = store.emit(stale_backup_alert(window=600), actor="backup-monitor", now=T0)
