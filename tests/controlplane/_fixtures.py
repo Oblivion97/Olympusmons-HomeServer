@@ -49,6 +49,8 @@ ENV_LOGIN_WINDOW_SECONDS = "OLYMPUS_LOGIN_WINDOW_SECONDS"
 ENV_LOGIN_GLOBAL_MAX_ATTEMPTS = "OLYMPUS_LOGIN_GLOBAL_MAX_ATTEMPTS"
 ENV_LOGIN_GLOBAL_WINDOW_SECONDS = "OLYMPUS_LOGIN_GLOBAL_WINDOW_SECONDS"
 ENV_LOGIN_LOCKOUT_SECONDS = "OLYMPUS_LOGIN_LOCKOUT_SECONDS"
+# SPR2-A0-10 (ADR-0008): the console role-assignment file (default resolver).
+ENV_ROLE_ASSIGNMENTS = "OLYMPUS_ROLE_ASSIGNMENTS"
 
 AUTH_ENV_VARS = (
     ENV_SESSION_DB,
@@ -58,7 +60,11 @@ AUTH_ENV_VARS = (
     ENV_LOGIN_GLOBAL_MAX_ATTEMPTS,
     ENV_LOGIN_GLOBAL_WINDOW_SECONDS,
     ENV_LOGIN_LOCKOUT_SECONDS,
+    ENV_ROLE_ASSIGNMENTS,
 )
+
+#: Sentinel: "use the fixture role resolver" (build_world default).
+FIXTURE_ROLE_RESOLVER_DEFAULT = object()
 
 WORKSPACE_TMP = Path(__file__).resolve().parents[2] / "tmp" / "spr2-a0-01-tests"
 
@@ -500,6 +506,7 @@ def build_world(
     gateway_policy=None,
     rate_limit_policy=None,
     login_audit_sink=None,
+    role_resolver=FIXTURE_ROLE_RESOLVER_DEFAULT,
 ) -> World:
     """Seed the fixture registries and build the app + TestClient.
 
@@ -519,6 +526,11 @@ def build_world(
     fail-closed 503 posture). Passing ``session_store``/``session_db``
     explicitly overrides the fixture path; ``login_audit_sink`` captures the
     structured audit records (§9.6 invariant 7).
+    ``role_resolver`` (SPR2-A0-10, ADR-0008) defaults, for gated worlds, to
+    :func:`fixture_role_resolver` (``alice`` holds platform_administrator),
+    so the pre-role-gate tests keep exercising an AUTHORIZED console
+    subject; pass an explicit resolver to test the role gate, or ``None``
+    to configure NO resolver (the fail-closed 503 posture).
     """
     volume_db = volume_db or make_db_path("volume")
     dependency_db = dependency_db or make_db_path("dependency")
@@ -555,6 +567,10 @@ def build_world(
             auth_kwargs["rate_limit_policy"] = rate_limit_policy
         if login_audit_sink is not None:
             auth_kwargs["login_audit_sink"] = login_audit_sink
+        if role_resolver is FIXTURE_ROLE_RESOLVER_DEFAULT:
+            auth_kwargs["role_resolver"] = fixture_role_resolver
+        elif role_resolver is not None:
+            auth_kwargs["role_resolver"] = role_resolver
 
     app = create_app(
         volume_db=str(volume_db),
@@ -638,3 +654,14 @@ def login_token(world: World, subject: str = FIXTURE_SUBJECT,
 def bearer(token: str) -> Dict[str, str]:
     """Authorization-header shorthand for the Bearer presentation."""
     return {"Authorization": f"Bearer {token}"}
+
+
+#: SPR2-A0-10 (ADR-0008): the fixture console role assignment — the fixture
+#: subject is the Platform Administrator; everyone else holds no role.
+FIXTURE_ROLE_ASSIGNMENTS = {FIXTURE_SUBJECT: ("platform_administrator",)}
+
+
+def fixture_role_resolver(subject):
+    """The development/testing role resolver (a fixture — the deployment
+    configures ``OLYMPUS_ROLE_ASSIGNMENTS`` or injects its own)."""
+    return FIXTURE_ROLE_ASSIGNMENTS.get(subject, ())

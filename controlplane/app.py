@@ -49,8 +49,10 @@ results, never as a guessed drive.
 
 No CORS middleware is installed (same-origin serving is a later task).
 Authentication: the SPR2-A0-07 session gate (``controlplane/auth.py``) is
-active when a session store is configured; it authenticates only (no
-capability decisions yet). No secrets are read or stored.
+active when a session store is configured; the SPR2-A0-10 console role gate
+(ADR-0008) then admits only ``platform_administrator`` subjects to every gated
+route except logout (no capability decisions yet). No secrets are read or
+stored.
 """
 
 from __future__ import annotations
@@ -946,6 +948,7 @@ def create_app(
     rate_limit_policy=None,
     credential_verifier=None,
     login_audit_sink=None,
+    role_resolver=None,
 ) -> FastAPI:
     """Build the control-plane app.
 
@@ -981,7 +984,17 @@ def create_app(
       ``authenticate`` keeps serving EXISTING sessions.
     * ``login_audit_sink`` — a callable persisting each structured
       ``LoginOutcome.audit`` record verbatim (§9.6 invariant 7); the
-      default sink logs it loudly.
+      default sink logs it loudly. Console role-gate denials
+      (``console_access_denied``) go through the same sink.
+    * ``role_resolver`` — SPR2-A0-10 / ADR-0008: ``resolve(subject) ->
+      iterable of role ids`` (mirrors ``credential_verifier``). Unset →
+      ``OLYMPUS_ROLE_ASSIGNMENTS`` (``controlplane.auth.FileRoleResolver``)
+      when set, else NOT configured: with the gate active, every gated route
+      except logout then answers 503 ``role_resolver_not_configured``. Only
+      a subject holding ``platform_administrator`` passes (403
+      ``forbidden``/``role_not_permitted`` otherwise; 503
+      ``role_resolver_error`` on any resolver fault). Ignored while the
+      session gate is inactive (legacy surface: roles are not enforced).
     """
     settings = ControlPlaneSettings.load(
         volume_db=volume_db,
@@ -1027,6 +1040,7 @@ def create_app(
         rate_limit_policy=rate_limit_policy,
         verifier=credential_verifier,
         login_audit_sink=login_audit_sink,
+        role_resolver=role_resolver,
     )
     if auth_runtime.enabled:
         _inner_build_middleware_stack = app.build_middleware_stack
