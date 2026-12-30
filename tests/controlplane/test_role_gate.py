@@ -226,6 +226,10 @@ class ResolverFailClosedTests(unittest.TestCase):
         ("bare_bytes", PA.encode("ascii")),
         ("bytearray", bytearray(PA.encode("ascii"))),
         ("mapping", {PA: True}),
+        # Review SPR2-A8-24 F-5: dict VIEWS are not role lists either.
+        ("keys_view", {PA: False}.keys()),
+        ("values_view", {"x": PA}.values()),
+        ("items_view", {PA: PA}.items()),
         ("int", 42),
         ("bool", True),
         ("object", object()),
@@ -588,7 +592,10 @@ class FileRoleResolverTests(unittest.TestCase):
             "empty_subject": json.dumps({"": [PA]}),
             "duplicate_key": '{"alice": ["platform_administrator"], '
                              '"alice": []}',
-            "nan_constant": '{"alice": NaN}',
+            # Refused by the value-shape check (a NaN can only sit where a
+            # list of strings is required); the constant check itself is
+            # pinned by test_non_json_constants_are_refused_by_the_parser.
+            "nan_value": '{"alice": NaN}',
             "not_utf8": b'{"alice": ["\xff"]}',
             "oversized": json.dumps({
                 FIXTURE_SUBJECT: [PA],
@@ -600,6 +607,82 @@ class FileRoleResolverTests(unittest.TestCase):
                 self._write(content)
                 with self.assertRaises(RoleResolverError):
                     resolver(FIXTURE_SUBJECT)
+
+    def test_non_json_constants_are_refused_by_the_parser(self):
+        # Pins parse_constant itself (review SPR2-A8-24 F-4 / mutant M11):
+        # the refusal must come from the parser, before any shape check.
+        resolver = FileRoleResolver(str(self.path))
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(constant=constant):
+                self._write('{"alice": [%s]}' % constant)
+                with self.assertRaisesRegex(RoleResolverError,
+                                            "non-JSON constant"):
+                    resolver(FIXTURE_SUBJECT)
+
+    # ---- file safety (review SPR2-A8-24 F-3 / F-6)
+
+    def test_world_writable_mode_bits_are_refused(self):
+        # Pure decision over st_mode — runs on every platform.
+        import stat as stat_mod
+        refuse = cp_auth.role_file_mode_refusal
+        self.assertIsNotNone(refuse(stat_mod.S_IFREG | 0o666))
+        self.assertIsNotNone(refuse(stat_mod.S_IFREG | 0o602))
+        self.assertIsNone(refuse(stat_mod.S_IFREG | 0o644))
+        self.assertIsNone(refuse(stat_mod.S_IFREG | 0o600))
+        self.assertIsNone(refuse(stat_mod.S_IFREG | 0o664))
+
+    def test_world_writable_file_is_refused(self):
+        import stat as stat_mod
+        self._write({FIXTURE_SUBJECT: [PA]})
+        os.chmod(self.path, 0o666)
+        mode = os.stat(self.path).st_mode
+        if os.name != "posix":
+            self.skipTest(
+                "non-POSIX host: st_mode write bits are synthesized from the "
+                "read-only attribute (S_IWOTH is not a real permission here); "
+                "the world-writable refusal is enforced on POSIX only")
+        if not mode & stat_mod.S_IWOTH:
+            self.skipTest("platform cannot represent S_IWOTH on this file")
+        resolver = FileRoleResolver(str(self.path))
+        with self.assertRaisesRegex(RoleResolverError, "world-writable"):
+            resolver(FIXTURE_SUBJECT)
+        os.chmod(self.path, 0o644)
+        self.assertEqual(resolver(FIXTURE_SUBJECT), (PA,))
+
+    def test_world_writable_file_denies_503_through_the_gate(self):
+        import stat as stat_mod
+        self._write({FIXTURE_SUBJECT: [PA]})
+        os.chmod(self.path, 0o666)
+        if os.name != "posix" or not (
+                os.stat(self.path).st_mode & stat_mod.S_IWOTH):
+            self.skipTest("S_IWOTH not representable/enforced on this host")
+        world, token = self._env_world()
+        _assert_503(self, world.client.get(
+            "/api/v1/volumes", headers=bearer(token)), "role_resolver_error")
+
+    def test_fifo_path_is_refused_without_blocking(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no FIFOs on this platform")
+        fifo = Path(self._tmp.name) / "roles.fifo"
+        os.mkfifo(fifo)
+        resolver = FileRoleResolver(str(fifo))
+        with self.assertRaises(RoleResolverError):
+            resolver(FIXTURE_SUBJECT)  # would block forever without O_NONBLOCK
+
+    # ---- warning volume (review SPR2-A8-24 F-2)
+
+    def test_unknown_role_warning_is_logged_once_per_file_version(self):
+        self._write({FIXTURE_SUBJECT: [PA, "bogus"]})
+        resolver = FileRoleResolver(str(self.path))
+        with self.assertLogs("olympus.controlplane.auth", "WARNING") as logs:
+            for _ in range(3):
+                self.assertEqual(resolver(FIXTURE_SUBJECT), (PA,))
+            # A new file version (different size) warns again, once.
+            self._write({FIXTURE_SUBJECT: [PA, "bogus", "typo"]})
+            for _ in range(3):
+                resolver(FIXTURE_SUBJECT)
+        unknown = [line for line in logs.output if "unknown role ids" in line]
+        self.assertEqual(len(unknown), 2, logs.output)
 
     def test_directory_path_is_rejected(self):
         resolver = FileRoleResolver(self._tmp.name)

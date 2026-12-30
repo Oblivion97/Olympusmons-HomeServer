@@ -109,7 +109,7 @@ import math
 import os
 import secrets
 import stat
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, MappingView
 from datetime import datetime, timezone
 from typing import Callable, Optional, Tuple
 
@@ -445,8 +445,9 @@ def _materialize_roles(result) -> Tuple[object, ...]:
     frozenset, generator …) with at most `MAX_RESOLVED_ROLES` entries.
     Refused as unusable (`RoleResolverError`): ``None``, a non-iterable, a
     bare ``str``/``bytes``/``bytearray`` (iterating a string yields
-    characters — a classic contract slip), a mapping (its keys are not a
-    role list), an oversized or failing iteration. Entry content is NOT
+    characters — a classic contract slip), a mapping or a mapping VIEW
+    (``keys()``/``values()``/``items()`` — review SPR2-A8-24 F-5: neither
+    is a role list), an oversized or failing iteration. Entry content is NOT
     judged here: unknown and non-string entries are simply ignored by
     `holds_console_role` (they never grant)."""
     if result is None:
@@ -454,9 +455,9 @@ def _materialize_roles(result) -> Tuple[object, ...]:
     if isinstance(result, (str, bytes, bytearray)):
         raise RoleResolverError("role resolver returned a bare string, "
                                 "not a collection of role ids")
-    if isinstance(result, Mapping):
-        raise RoleResolverError("role resolver returned a mapping, "
-                                "not a collection of role ids")
+    if isinstance(result, (Mapping, MappingView)):
+        raise RoleResolverError("role resolver returned a mapping or mapping "
+                                "view, not a collection of role ids")
     if not isinstance(result, Iterable):
         raise RoleResolverError("role resolver returned a non-iterable")
     items = []
@@ -506,6 +507,26 @@ def _reject_constant(name):
 
 _KNOWN_ROLE_IDS = frozenset(role.value for role in Role)
 
+#: Open flags for the role file: read-only, binary, and NON-BLOCKING where
+#: the platform has it (review SPR2-A8-24 F-6 — a FIFO swapped in at the
+#: path must never block the event loop; the opened descriptor is then
+#: fstat-checked to be a regular file).
+_ROLE_FILE_OPEN_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+)
+
+
+def role_file_mode_refusal(st_mode: int) -> Optional[str]:
+    """Review SPR2-A8-24 F-3: the role file grants console admin rights, so
+    a WORLD-WRITABLE file (``S_IWOTH``) is refused. Returns the refusal
+    text, or ``None`` when the mode is acceptable. Pure over ``st_mode``;
+    `FileRoleResolver` applies it on POSIX hosts only (on Windows the
+    write bits are synthesized from the read-only attribute and carry no
+    per-user meaning)."""
+    if st_mode & stat.S_IWOTH:
+        return "role assignments file is world-writable (S_IWOTH) — refused"
+    return None
+
 
 class FileRoleResolver:
     """The stdlib default role resolver (deployment): a JSON file
@@ -522,21 +543,27 @@ class FileRoleResolver:
     (`RoleResolverError` → 503 ``role_resolver_error``, every gated route
     denied; never a partial read):
 
-    * the path must exist and be a regular file (never created by us);
+    * the path must exist (never created by us); it is opened read-only
+      and non-blocking and the OPENED descriptor must be a regular file
+      (``fstat`` — no stat-then-open race to a FIFO; F-6);
+    * on POSIX, the file must not be world-writable (``S_IWOTH``; F-3);
     * size ≤ `MAX_ROLE_ASSIGNMENTS_BYTES`; UTF-8; valid JSON with no
       duplicate keys and no ``NaN``/``Infinity`` constants;
     * top level is an object; every key a non-empty string; every value a
       list of strings.
 
     Unknown role-id strings (typos, display names, other casings) are
-    ignored with a logged warning — they never grant, so they may result
-    in a deny. A subject absent from the file holds no roles (→ 403).
+    ignored — they never grant, so they may result in a deny. The warning
+    about them is logged ONCE per file version (``st_mtime_ns`` +
+    ``st_size`` of the opened file; F-2), not on every request. A subject
+    absent from the file holds no roles (→ 403).
     """
 
     def __init__(self, path: str) -> None:
         if not isinstance(path, str) or not path:
             raise GatewayError("FileRoleResolver needs a non-empty path")
         self.path = path
+        self._warned_version: Optional[Tuple[int, int]] = None
 
     def __call__(self, subject) -> Tuple[str, ...]:
         mapping = self.load()
@@ -545,25 +572,40 @@ class FileRoleResolver:
     def load(self) -> dict:
         path = self.path
         try:
-            info = os.stat(path)
+            fd = os.open(path, _ROLE_FILE_OPEN_FLAGS)
         except OSError as exc:
             raise RoleResolverError(
                 f"role assignments file not found or not accessible: {path} "
                 f"({type(exc).__name__})") from exc
-        if not stat.S_ISREG(info.st_mode):
-            raise RoleResolverError(
-                f"role assignments path is not a regular file: {path}")
-        if info.st_size > MAX_ROLE_ASSIGNMENTS_BYTES:
-            raise RoleResolverError(
-                f"role assignments file exceeds {MAX_ROLE_ASSIGNMENTS_BYTES} "
-                "bytes")
         try:
-            with open(path, "rb") as handle:
-                raw = handle.read(MAX_ROLE_ASSIGNMENTS_BYTES + 1)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise RoleResolverError(
+                    f"role assignments path is not a regular file: {path}")
+            if os.name == "posix":
+                refusal = role_file_mode_refusal(info.st_mode)
+                if refusal is not None:
+                    raise RoleResolverError(f"{refusal}: {path}")
+            if info.st_size > MAX_ROLE_ASSIGNMENTS_BYTES:
+                raise RoleResolverError(
+                    f"role assignments file exceeds "
+                    f"{MAX_ROLE_ASSIGNMENTS_BYTES} bytes")
+            chunks = []
+            total = 0
+            while total <= MAX_ROLE_ASSIGNMENTS_BYTES:
+                chunk = os.read(fd, MAX_ROLE_ASSIGNMENTS_BYTES + 1 - total)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            raw = b"".join(chunks)
         except OSError as exc:
             raise RoleResolverError(
                 f"role assignments file unreadable: {path} "
                 f"({type(exc).__name__})") from exc
+        finally:
+            os.close(fd)
+        version = (info.st_mtime_ns, info.st_size)
         if len(raw) > MAX_ROLE_ASSIGNMENTS_BYTES:
             raise RoleResolverError(
                 f"role assignments file exceeds {MAX_ROLE_ASSIGNMENTS_BYTES} "
@@ -585,6 +627,7 @@ class FileRoleResolver:
                 "role assignments file must be a JSON object "
                 "{subject: [role ids]}")
         result = {}
+        unknown_all = set()
         for subject, roles in document.items():
             if not isinstance(subject, str) or not subject:
                 raise RoleResolverError(
@@ -594,16 +637,18 @@ class FileRoleResolver:
                 raise RoleResolverError(
                     "role assignments file: every value must be a list of "
                     "role-id strings")
-            unknown = sorted({role for role in roles
-                              if role not in _KNOWN_ROLE_IDS})
-            if unknown:
-                logger.warning(
-                    "auth wiring: role assignments file lists unknown role "
-                    "ids %r for a subject — ignored (they never grant)",
-                    unknown,
-                )
+            unknown_all.update(role for role in roles
+                               if role not in _KNOWN_ROLE_IDS)
             result[subject] = tuple(role for role in roles
                                     if role in _KNOWN_ROLE_IDS)
+        if unknown_all and version != self._warned_version:
+            # Once per file version (F-2): the file is read per request, so
+            # a per-request warning would flood the log while a typo stays.
+            self._warned_version = version
+            logger.warning(
+                "auth wiring: role assignments file lists unknown role ids "
+                "%r — ignored (they never grant)", sorted(unknown_all),
+            )
         return result
 
     def __repr__(self) -> str:  # pragma: no cover - debug aid
