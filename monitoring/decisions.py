@@ -311,8 +311,34 @@ def _validate_profile(value) -> str:
     return value
 
 
+def _validate_reason_code(code) -> str:
+    """F-3: one code must be a bounded token from the §9.1 vocabulary."""
+    if (
+        not isinstance(code, str)
+        or not 1 <= len(code) <= _REASON_CODE_MAX_LEN
+        or not set(code) <= _REASON_CODE_CHARS
+    ):
+        raise DecisionValidationError(
+            "reason codes must be lowercase snake_case tokens of at most "
+            f"{_REASON_CODE_MAX_LEN} characters (never free text)"
+        )
+    if code not in ADMISSION_REASON_CODES:
+        raise DecisionValidationError(
+            f"reason code {code!r} is not in the published §9.1 vocabulary"
+        )
+    return code
+
+
+def _distinct_reason_codes(codes) -> Tuple[str, ...]:
+    """N-1 (SPR2-A8-25): validate EVERY input code, then de-duplicate in
+    first-seen order.  The engine repeats codes per stream/workload; counts
+    are not stored (the snapshot fingerprint identifies the inputs), so the
+    stored list is ≤ len(vocabulary) by construction."""
+    return tuple(dict.fromkeys(_validate_reason_code(code) for code in codes))
+
+
 def _validate_reason_codes(codes) -> Tuple[str, ...]:
-    """F-3: bounded count; each a bounded token from the §9.1 vocabulary."""
+    """The STORED list: non-empty, distinct, bounded (defensive), valid."""
     codes = tuple(codes)
     if not codes:
         raise DecisionValidationError("reason_codes must not be empty")
@@ -321,19 +347,9 @@ def _validate_reason_codes(codes) -> Tuple[str, ...]:
             f"at most {DECISION_MAX_REASON_CODES} reason codes per decision"
         )
     for code in codes:
-        if (
-            not isinstance(code, str)
-            or not 1 <= len(code) <= _REASON_CODE_MAX_LEN
-            or not set(code) <= _REASON_CODE_CHARS
-        ):
-            raise DecisionValidationError(
-                "reason codes must be lowercase snake_case tokens of at most "
-                f"{_REASON_CODE_MAX_LEN} characters (never free text)"
-            )
-        if code not in ADMISSION_REASON_CODES:
-            raise DecisionValidationError(
-                f"reason code {code!r} is not in the published §9.1 vocabulary"
-            )
+        _validate_reason_code(code)
+    if len(set(codes)) != len(codes):
+        raise DecisionValidationError("stored reason_codes must be distinct")
     return codes
 
 
@@ -830,7 +846,7 @@ class DecisionStore(_DecisionDatabase):
         actor = self._require_actor(actor)
         stamp = _stamp(now)
         version = _validate_policy_version(policy_version)
-        codes = list(decision.reason_codes)
+        codes = list(_distinct_reason_codes(decision.reason_codes))
         fingerprint = snapshot_fingerprint(snapshot)
         decision_id = _DECISION_ID_PREFIX + secrets.token_hex(_DECISION_ID_HEX // 2)
         # Validate the full record BEFORE any write (fail closed).

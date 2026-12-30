@@ -523,7 +523,9 @@ class DecisionLifecycleTests(DbTestBase):
             ("cpu_load_high", "x" * 65),
             ("made_up_code",),
             ("CPU_LOAD_HIGH",),
-            ("metric_unknown",) * (decisions_module.DECISION_MAX_REASON_CODES + 1),
+            # N-1: every INPUT code is validated before de-dup — one bad code
+            # among many valid repeats still refuses the whole record
+            ("metric_unknown",) * 100 + ("Alice's Holiday Video 2026.mkv",),
         )
         for codes in bad_code_sets:
             with self.subTest(codes=codes[0][:20], n=len(codes)):
@@ -535,13 +537,58 @@ class DecisionLifecycleTests(DbTestBase):
         self.assertEqual(_sha256(self.path), before)
         self.assertNotIn(b"Alice", Path(self.path).read_bytes())
 
-    def test_repeated_vocabulary_codes_within_the_bound_are_accepted(self):
-        codes = ("metric_unknown",) * decisions_module.DECISION_MAX_REASON_CODES
+    def test_repeated_codes_are_stored_distinct_in_first_seen_order(self):
+        """SPR2-A8-25 N-1 (A0 decision): the column holds DISTINCT codes in
+        first-seen order — counts are not stored (the fingerprint identifies
+        the inputs), so repeats can never push a genuine decision over the
+        bound."""
+        codes = (("metric_unknown", "cpu_load_high") * 50
+                 + ("background_workload_active",) * 20 + ("metric_unknown",))
         decision = Decision(outcome=AdmissionOutcome.ALLOW_WITH_WARNING,
                             reasons=tuple(Reason(code=c) for c in codes))
-        record = self.store().record(decision, snapshot=busy_snapshot(),
+        store = self.store()
+        record = store.record(decision, snapshot=busy_snapshot(),
+                              policy_profile=PROFILE, actor="engine")
+        expected = ("metric_unknown", "cpu_load_high", "background_workload_active")
+        self.assertEqual(record.reason_codes, expected)
+        self.assertEqual(store.get(record.decision_id).reason_codes, expected)
+
+    def test_live_engine_output_with_many_workloads_and_unknown_streams_is_recorded(self):
+        """N-1 (red-first): ≥ 64 background workloads and ≥ 40 unknown-bitrate
+        streams make the engine emit > 64 (repeated) codes; the decision is
+        recorded — never lost — with distinct codes in engine order."""
+        snapshot = busy_snapshot(
+            active_streams=tuple(ActiveStream(bitrate_kbps=None) for _ in range(40)),
+            background_workloads=tuple(
+                BackgroundWorkload(kind=list(WorkloadClass)[i % len(WorkloadClass)])
+                for i in range(64)),
+        )
+        decision = evaluate_admission(snapshot, DEFAULT_ADMISSION_POLICY)
+        self.assertGreater(len(decision.reason_codes),
+                           decisions_module.DECISION_MAX_REASON_CODES)
+        record = self.store().record(decision, snapshot=snapshot,
                                      policy_profile=PROFILE, actor="engine")
-        self.assertEqual(record.reason_codes, codes)
+        distinct = tuple(dict.fromkeys(decision.reason_codes))
+        self.assertEqual(record.reason_codes, distinct)
+        self.assertEqual(len(set(record.reason_codes)), len(record.reason_codes))
+        self.assertLessEqual(len(record.reason_codes),
+                             decisions_module.DECISION_MAX_REASON_CODES)
+        self.assertIn("metric_unknown", record.reason_codes)
+        self.assertIn("background_workload_active", record.reason_codes)
+
+    def test_stored_list_bound_stays_as_a_defensive_read_check(self):
+        """The 64 bound remains on the STORED list: a tampered row with more
+        than 64 entries is refused on read (F-1 loud)."""
+        store = self.store()
+        rec = store.record(warn_decision(), snapshot=busy_snapshot(),
+                           policy_profile=PROFILE, actor="engine")
+        too_many = json.dumps(["metric_unknown"] *
+                              (decisions_module.DECISION_MAX_REASON_CODES + 1))
+        with closing(sqlite3.connect(str(self.path))) as conn:
+            conn.execute("UPDATE decisions SET reason_codes = ?", (too_many,))
+            conn.commit()
+        with self.assertRaises(DecisionValidationError):
+            store.get(rec.decision_id)
 
     def test_vocabulary_matches_the_readme_and_the_live_engine(self):
         """The store's vocabulary is the README's published list, and every

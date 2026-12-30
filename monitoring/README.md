@@ -596,9 +596,15 @@ input refused). `decision_id` is opaque (`dec_` + 32 hex from
 evaluate route). `reason_codes` are **validated against** the stable §9.1
 reason-code vocabulary above (`ADMISSION_REASON_CODES`; tests pin parity with
 this README and with the codes the live engine emits): lowercase tokens of at
-most 64 chars, at most `DECISION_MAX_REASON_CODES` (64) per decision —
-free text, oversized or unknown codes are refused before any write (F-3,
-SPR2-A8-21). **Only codes are persisted, never `Reason.detail` text** (a test
+most 64 chars — every INPUT code is checked, and free text, oversized or
+unknown codes are refused before any write (F-3, SPR2-A8-21). **Column
+meaning: distinct reason codes, first-seen order; counts are not stored — the
+snapshot fingerprint identifies the inputs** (N-1, SPR2-A8-25: the engine
+repeats `metric_unknown` per unknown-bitrate stream and
+`background_workload_active` per workload, uncapped, so the stored list is
+de-duplicated and therefore ≤ 30 entries by construction; the
+`DECISION_MAX_REASON_CODES` = 64 bound and distinctness are kept as
+defensive checks on the stored list, enforced on read). **Only codes are persisted, never `Reason.detail` text** (a test
 scans the raw DB file for private strings). `acknowledged_by`/`_at` are set
 together or not at all. `policy_version` (optional) must name an existing
 snapshot. Any change to these columns or meanings is a new schema version
