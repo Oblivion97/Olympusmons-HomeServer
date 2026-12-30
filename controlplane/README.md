@@ -29,8 +29,10 @@ owner-gated task** (nothing here has run on target hardware).
 > posture"): when a session store is configured, every route except the
 > exact public allowlist requires a valid `Authorization: Bearer <token>`;
 > when none is configured the surface is the legacy unauthenticated API,
-> stated loudly in `GET /api/v1/health`. The session gate authenticates
-> only — it makes no capability decisions, so EVERY
+> stated loudly in `GET /api/v1/health`. **Since SPR2-A0-10 (ADR-0008) the
+> console role gate** admits only subjects holding `platform_administrator`
+> to every gated route except logout (§1 "Console role gate"). Neither gate
+> makes capability decisions, so EVERY
 > notification response still serves the `Audience.GENERAL` rendering — sensitive
 > parameters render as `[redacted]` and raw parameter values never leave the
 > store (ADR-0005; review SPR2-A8-08 R7-1). The route inventory — INCLUDING
@@ -62,7 +64,8 @@ python -m uvicorn controlplane.app:create_app --factory --host 127.0.0.1 --port 
 * **CORS: none** — no CORSMiddleware is installed (test-enforced). The admin
   UI will be served same-origin by the same service later (ADR-0003 §3).
 * **Auth: session gate wired (SPR2-A0-07), active only when a session store
-  is configured** — see "Auth posture" below.
+  is configured; console role gate (SPR2-A0-10, ADR-0008: Platform
+  Administrator only) behind it** — see "Auth posture" below.
 
 ### Auth posture (SPR2-A0-07; ADR-0006, identity/README §9)
 
@@ -76,6 +79,7 @@ middleware that runs **before routing**:
 | Store configured, opens | **Gate active, deny by default.** Public allowlist — path-based, exact, case-sensitive, no normalization: `/openapi.json`, `/api/v1/health`, `/api/v1/auth/login`. Any other method on those paths is not session-checked and gets the router's 405 (no data). Every other path — including unknown paths, which the gate sees before routing — needs `Authorization: Bearer <token>` (exactly one such header). |
 | Store configured but missing / zero-byte / foreign schema | Protected routes → 503 `store_error`; the API never creates or initializes the session DB and **never falls back** to the legacy surface. The open is attempted once per process: **restart the service after provisioning the session DB.** |
 | Store configured, no credential verifier | Login → 503 `verifier_not_configured` (fail closed); existing sessions still authenticate. |
+| Store configured, no role resolver (`OLYMPUS_ROLE_ASSIGNMENTS` unset/empty, nothing injected) | Every gated route except logout → 503 `role_resolver_not_configured` (fail closed; warning logged at startup). Login and logout still work. |
 
 Deny mapping (envelope `details.reason` carries the core's machine-readable
 reason — never the presented bearer or credential):
@@ -85,6 +89,9 @@ reason — never the presented bearer or credential):
   `Authorization` header), `unknown_scheme`, `unknown_session`, `expired`,
   `revoked`;
 * store fault at the gate, or any unexpected gate fault → 503 `store_error`;
+* console role gate (after an allow; see below) → 403 `forbidden` +
+  `details.reason: role_not_permitted`, or 503 `role_resolver_not_configured`
+  / `role_resolver_error` (code and `details.reason` equal);
 * login: verifier says no / verifier pathology / store refusal → 401
   `unauthorized` (`invalid_credentials` / `verifier_error` /
   `session_create_failed`); rate-limited → 429 `rate_limited` +
@@ -100,10 +107,11 @@ gate hashes each presented bearer before the core validates it, so the
 token itself is never stored, logged or audited, and a stored hash
 presented as a bearer does not authenticate. `identity/` is unchanged; the
 core never generates or transforms ids. Logout revokes the caller's own session immediately
-(store-audited); the next request with it denies `revoked`. The gate
-**authenticates only** — capability authorization (`is_allowed`), audience
-upgrades (ADR-0005) and admin revocation of other users' sessions are
-future, separately-briefed work. The R2 gates (notification mutations,
+(store-audited); the next request with it denies `revoked`. The session
+gate authenticates; the console role gate below admits by ROLE only —
+capability authorization (`is_allowed`), audience upgrades (ADR-0005) and
+admin revocation of other users' sessions are future, separately-briefed
+work. The R2 gates (notification mutations,
 scan-ingest) are unchanged and orthogonal to the session gate.
 
 Login-audit records (`login_succeeded` / `login_failed` /
@@ -111,6 +119,59 @@ Login-audit records (`login_succeeded` / `login_failed` /
 logs them. They are secret-free: no credential, and `session_id` is the
 hash reference, never the bearer. Rate-limit counters are
 in-memory, per-process (ADR-0006 Q11).
+
+#### Console role gate (SPR2-A0-10; ADR-0008 — Platform Administrator only)
+
+After `authenticate` allows, every gated path **except exactly
+`/api/v1/auth/logout`** requires the authenticated subject to hold
+`platform_administrator` (the canonical `identity.model.Role` member,
+imported — never retyped). Nothing else grants: no other role alone or
+combined (Read-only Operator, Media/Backup Administrators and the general
+users get no console access), no display name (`"Platform Administrator"`),
+no casing/whitespace variant. Unknown and non-string entries are ignored —
+they never grant. Public allowlist paths never reach the role gate;
+unauthenticated requests are denied 401 before it runs; unknown paths are
+role-checked too (the gate runs before routing). A non-admin CAN log in
+(login is public) and CAN log out; everything else answers 403.
+
+Role source — `create_app(role_resolver=…)`, a callable
+`resolve(subject) -> iterable of role ids` (mirrors `credential_verifier`;
+an injected resolver wins over the env). Otherwise the stdlib
+`FileRoleResolver` over `OLYMPUS_ROLE_ASSIGNMENTS`:
+
+```json
+{ "owner-account": ["platform_administrator"] }
+```
+
+* JSON object, subject → list of role-id strings; validated strictly: a
+  missing / non-regular / unreadable / > 64 KiB / non-UTF-8 / invalid JSON
+  file, duplicate keys, `NaN`/`Infinity`, a non-object top level, an empty
+  subject key, a non-list value or a non-string entry makes the **whole
+  file unusable** → 503 `role_resolver_error` (never a partial read). The
+  file is never created by the API.
+* Unknown role ids are dropped with a warning (may result in a deny). A
+  subject absent from the file holds no roles → 403.
+* **Read per request, no cache:** a role removed from the file stops
+  granting on the very next request (no stale-grant window, no mtime
+  granularity edge, no restart needed). Cost: one ≤ 64 KiB read per gated
+  request.
+
+Error mapping (one rule: 403 = the role source answered "no"; 503 = no
+trustworthy answer — both deny, nothing falls back to allow):
+
+| Situation | Response |
+|---|---|
+| Well-formed answer without `platform_administrator` (empty, other roles, unknown strings, junk entries) | 403 `forbidden`, `details.reason: role_not_permitted` |
+| No resolver configured | 503 `role_resolver_not_configured` |
+| Resolver raised; returned `None`, a bare `str`/`bytes`, a mapping, a non-iterable or > 64 entries; iteration failed; assignments file missing/malformed | 503 `role_resolver_error` |
+
+Configuration faults are deliberately 503, not 403: the admin UI treats
+403 `role_not_permitted` as "this account may not use the console" and
+signs out — the wrong message for an owner whose deployment merely lacks
+its role assignment. Every role-gate denial is audited through the
+login-audit sink as `console_access_denied` (`subject`, `reason`,
+`method`, `path`, hash `session_id` — never the bearer). In the no-store
+legacy posture roles are **not enforced** (stated in the health note).
 
 **What deployment must configure (R2, Pi-gated — not done here):**
 
@@ -122,7 +183,13 @@ in-memory, per-process (ADR-0006 Q11).
 3. Deliberately set the session TTL and rate-limit knobs (table below) —
    the defaults are policy starting points, not guarantees.
 4. Inject a durable `login_audit_sink` if log-only audit is insufficient.
-5. Only after 1–2: consider the ADR-0005 notification-mutation switch
+5. **Assign `platform_administrator` to the owner account** (ADR-0008):
+   write the role-assignments JSON (`{"<owner subject>":
+   ["platform_administrator"]}`, readable by the service user, not
+   world-writable) and set `OLYMPUS_ROLE_ASSIGNMENTS` to its path — or
+   inject `role_resolver`. Without it every console route answers 503
+   `role_resolver_not_configured`.
+6. Only after 1–2 and 5: consider the ADR-0005 notification-mutation switch
    (still owner-gated).
 
 ### Configuration (environment)
@@ -141,6 +208,7 @@ in-memory, per-process (ADR-0006 Q11).
 | `OLYMPUS_LOGIN_MAX_ATTEMPTS`, `OLYMPUS_LOGIN_WINDOW_SECONDS` | Per-subject failure window (default 5 / 300 s) | invalid → documented default + warning (never disables the limiter) |
 | `OLYMPUS_LOGIN_GLOBAL_MAX_ATTEMPTS`, `OLYMPUS_LOGIN_GLOBAL_WINDOW_SECONDS` | Platform-wide failure window (default 100 / 300 s) | same |
 | `OLYMPUS_LOGIN_LOCKOUT_SECONDS` | Per-subject lockout after saturation (default 900 s) | same |
+| `OLYMPUS_ROLE_ASSIGNMENTS` | Path to the console role-assignment JSON (`{subject: [role ids]}`, ADR-0008); read per request. Ignored while the session gate is inactive | unset/empty (and no injected resolver) → gated routes 503 `role_resolver_not_configured`; missing/malformed file → 503 `role_resolver_error` (never created) |
 
 Fail-closed rules (all structured, never a stack trace):
 
@@ -187,8 +255,8 @@ Fail-closed rules (all structured, never a stack trace):
 | 14 | `GET /api/v1/explorer/volume/{volume_key}/files` | §7.7 per-volume file view (always live, read-only): all inventory rows recorded for the key, sorted by path, each mirroring `FileRecord.to_dict()`. An unknown key is NOT an error: `volume: null` (C5) + empty list — identity is never fabricated | `ExplorerFileListResponse` |
 | 15 | `GET /api/v1/explorer/reconciliation` | §7.7 reconciliation summary (always live, read-only): counts + drift of the latest applied scan, read from the inventory's own `inventory_scan_applied` audit events (storage/README.md §11 contract option b); `report: null` when no scan was ever applied (honest unknown) | `ExplorerReconciliationResponse` |
 | 16 | `POST /api/v1/explorer/scan-ingest` | **R2-for-runtime, fail-closed by default**: the Pi-gated walker's interface — accepts one scan batch document (`volume_key`, `fs_uuid_seen_at_scan` MANDATORY, `scanned_at`, `actor`, `entries[]`) and applies it via the model's upsert contract: new → insert, changed → update, unchanged → refresh `last_verified`, **missing → row left in place (a scan never deletes)**. 503 `ingest_disabled` unless `OLYMPUS_INVENTORY_INGEST_ENABLED=1` (checked BEFORE any inventory access); duplicate/invalid paths or identity-evidence contradictions → 400 `validation_error` (zero-write refusals); returns the reconciliation report the model computed | `ScanIngestResponse` |
-| 17 | `POST /api/v1/auth/login` | **Public (rate-limited).** Body `{subject, credential, device_label?}` → session via `LoginService` (verifier → rate limit → `SessionStore.create`). See §1 "Auth posture" for the deny mapping | `LoginResponse` (`access_token`, `token_type: "Bearer"`, `created_at`, `expires_at`) |
-| 18 | `POST /api/v1/auth/logout` | **Protected.** Revokes the caller's own bearer session immediately (no body); actor = authenticated subject | `LogoutResponse` |
+| 17 | `POST /api/v1/auth/login` | **Public (rate-limited); not role-gated** (a non-admin may log in, then gets 403 on console routes). Body `{subject, credential, device_label?}` → session via `LoginService` (verifier → rate limit → `SessionStore.create`). See §1 "Auth posture" for the deny mapping | `LoginResponse` (`access_token`, `token_type: "Bearer"`, `created_at`, `expires_at`) |
+| 18 | `POST /api/v1/auth/logout` | **Protected, role-gate exempt** (ADR-0008 §2 — any authenticated session may revoke itself). Revokes the caller's own bearer session immediately (no body); actor = authenticated subject | `LogoutResponse` |
 | — | `GET /openapi.json` | Machine-readable schema (ADR-0003 deliverable for the UI client) | OpenAPI 3 |
 
 Interactive docs routes (`/docs`, `/redoc`, `/docs/oauth2-redirect`) are
@@ -324,7 +392,7 @@ $env:PYTHONPATH = "<abs-path-to-dependencies>"
 python -m unittest discover -s tests/controlplane -v
 ```
 
-238 tests, eight modules:
+279 tests, nine modules (with a session store configured, routes 2–16 and unknown paths additionally require `platform_administrator` — ADR-0008):
 
 | Module | What it pins |
 |---|---|
@@ -335,6 +403,7 @@ python -m unittest discover -s tests/controlplane -v
 | `test_explorer_fail_closed.py` | Explorer-specific fail-closed behavior: unconfigured/missing/directory/zero-byte/garbage/foreign inventory DBs (zero-write refusals asserted byte-identical, SHA-256), volume-registry DB refused as inventory (dedicated-DB rule), the ingest gate (default-off with inventory-untouched assertions, env flag variants, gate-before-body/store ordering), health check includes `file_inventory` when configured, and the honest verdict shapes (`identity_mismatch` never names a drive; the model-side `fs_uuid_mismatch_vs_expected` refusal) |
 | `test_notifications_fail_closed.py` | Notification-specific fail-closed behavior: unconfigured/missing/directory/zero-byte/garbage/foreign DBs (zero-write refusals asserted byte-identical), the default-off gate with body-state assertions, env flag parsing variants, actor validation (400) and store-side authorization (403 + refusal audit), unknown id → 404 `unknown_notification`, illegal state → 409, raw-params-never-leak (download-path fixture) across every surface, corrupt-row surfacing (500 envelope, no stack trace) |
 | `test_auth_wiring.py` | SPR2-A0-07 session gate: no-store legacy surface unchanged + loud health posture; exact allowlist (case-sensitive, unnormalized); every protected route 401 without/with bad bearer (full deny-reason matrix, expired/revoked, no echo); unmatched paths and wrong methods denied before routing; 200 with a valid session; R2 gates orthogonal; login → bearer works; logout revokes and the next request denies; login deny mapping (401/429 + Retry-After/503); verifier-not-configured 503 while existing sessions authenticate; unopenable/foreign store → 503 without initializing it; audit-sink persistence and sink failure never opening a route; env activation + TTL parsing; injected and empty allowlist policies; bearer/id separation (token never in the session DB, audit records or logs; a stored hash is not a bearer); duplicate `Authorization` headers denied in any order; mirrored constants pinned against the live identity modules |
+| `test_role_gate.py` | SPR2-A0-10 console role gate (ADR-0008): role sets × representative gated routes (only sets containing `platform_administrator` — id string or enum member — pass; none, each other role, multi-role without it, display name, casing/whitespace variants, unknown strings, non-string junk, a hostile `str` subclass → 403 `role_not_permitted`); mutation routes 403 before their R2 gates; resolver not configured → 503 `role_resolver_not_configured`; raising / `None` / bare string / bytes / mapping / non-iterable / oversized / infinite / mid-iteration-failing → 503 `role_resolver_error`; logout works for a non-admin, without a resolver and with a broken one (resolver not consulted), exemption exact; every denial audited without the bearer, sink failure keeps the deny; public routes and unauthenticated 401s never consult the resolver; legacy surface ignores roles and says so; `FileRoleResolver` via `OLYMPUS_ROLE_ASSIGNMENTS` (valid, absent subject, unknown roles, missing file never created, malformed shapes, directory, oversize, non-UTF-8, duplicate keys, `NaN`, read per request, injected wins over env, empty env = not configured); vocabulary crosscheck |
 | `test_fail_closed.py` | Unconfigured env, missing file, directory path, zero-byte file (asserted byte-identical afterwards), garbage file, foreign-table DB, volume DB refused as dependency DB (dedicated-DB rule), unknown volume keys, envelope shape everywhere, 500 handler leaks no stack trace |
 
 Fixture DBs only (`tmp/spr2-a0-01-tests/`, gitignored); no real devices, no
