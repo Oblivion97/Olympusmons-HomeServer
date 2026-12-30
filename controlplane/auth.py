@@ -50,9 +50,13 @@ The §9.6 invariants, as implemented here:
    answers ``503 store_error`` (fail closed at the framework layer — the
    gate runs before routing, so unmatched paths and unknown methods are
    gate-checked as PROTECTED, never exempt).
-6. Session validity authenticates only: this wiring performs no capability
-   decisions (`is_allowed` is deliberately untouched here — the §8.3
-   boundary; audience upgrades remain future briefed work).
+6. Session validity authenticates; the CONSOLE ROLE GATE (SPR2-A0-10,
+   ADR-0008) then authorizes: every gated route except logout requires
+   the authenticated subject to hold ``platform_administrator``, resolved
+   through an injected role resolver that fails closed (see "Console role
+   gate" below). No capability decisions are made here (`is_allowed` is
+   deliberately untouched — the §8.3 boundary; audience upgrades remain
+   future briefed work).
 7. Login-audit records (`login_succeeded` / `login_failed` /
    `login_rate_limited`) are persisted through an injectable
    ``login_audit_sink``; the default sink is LOUD (warning-level log with
@@ -60,6 +64,40 @@ The §9.6 invariants, as implemented here:
    material). Durable storage remains deployment-side work.
 8. The login route is served ONLY through `LoginService` (rate limiting
    built in); the wiring never calls the store's ``create`` directly.
+
+Console role gate (SPR2-A0-10; ADR-0008 — owner decision "Platform Admin
+only"):
+
+* Runs in the gate AFTER ``authenticate`` allows, for every gated path
+  except `LOGOUT_PATH` (a subject can always revoke its own session).
+  Public allowlist paths never reach it (unchanged).
+* Roles come from an injected ``role_resolver(subject) -> iterable of role
+  ids`` (same injection pattern as the credential verifier) or, when none
+  is injected, from `FileRoleResolver` over ``OLYMPUS_ROLE_ASSIGNMENTS``.
+* Grant rule: the resolved roles contain the canonical
+  ``identity.model.Role.PLATFORM_ADMINISTRATOR`` (the enum member or its
+  exact role-id string). Nothing else grants — no other role, no
+  combination, no display name, no casing variant; unknown or non-string
+  entries are ignored (they never grant).
+* Error mapping (one consistent rule: 403 = "the resolver answered and the
+  answer is no"; 503 = "no trustworthy answer exists" — both deny):
+
+  - resolver answered with a well-formed role collection lacking the
+    console role → ``403 forbidden``, ``details.reason`` =
+    ``role_not_permitted``;
+  - no resolver configured → ``503 role_resolver_not_configured``;
+  - resolver raised, returned an unusable shape (not an iterable
+    collection, a bare string/bytes, a mapping, ``None``, more than
+    `MAX_RESOLVED_ROLES` entries), or the assignments file is missing /
+    unreadable / malformed → ``503 role_resolver_error``.
+
+  A configuration fault is deliberately NOT reported as 403: the admin UI
+  treats 403 ``role_not_permitted`` as "this account may not use the
+  console" and signs out, which would be the wrong message to the owner
+  whose deployment merely lacks (or broke) its role assignment.
+* Every role-gate denial is audited through the existing login-audit sink
+  as ``console_access_denied`` (subject, reason, method, path, opaque
+  session reference — never the bearer).
 """
 
 from __future__ import annotations
@@ -70,6 +108,8 @@ import logging
 import math
 import os
 import secrets
+import stat
+from collections.abc import Iterable, Mapping, MappingView
 from datetime import datetime, timezone
 from typing import Callable, Optional, Tuple
 
@@ -93,6 +133,7 @@ from identity.gateway import (
     RateLimitPolicy,
     authenticate,
 )
+from identity.model import Role
 from identity.sessions import SessionStore
 
 logger = logging.getLogger("olympus.controlplane.auth")
@@ -111,6 +152,15 @@ __all__ = [
     "DEFAULT_SESSION_TTL_SECONDS",
     "MAX_SESSION_TTL_SECONDS",
     "AUTH_SCOPE_KEY",
+    "ENV_ROLE_ASSIGNMENTS",
+    "CONSOLE_ROLE",
+    "ROLE_GATE_EXEMPT_PATHS",
+    "DENY_ROLE_NOT_PERMITTED",
+    "AUDIT_CONSOLE_ACCESS_DENIED",
+    "MAX_RESOLVED_ROLES",
+    "RoleResolverError",
+    "FileRoleResolver",
+    "holds_console_role",
     "FailClosedVerifier",
     "SessionRuntime",
     "AuthMiddleware",
@@ -192,6 +242,50 @@ CODE_UNAUTHORIZED = "unauthorized"
 CODE_STORE_ERROR = "store_error"
 CODE_RATE_LIMITED = "rate_limited"
 CODE_VERIFIER_NOT_CONFIGURED = "verifier_not_configured"
+
+# ---------------------------------------------------------------------------
+# Console role gate vocabulary (SPR2-A0-10; ADR-0008)
+# ---------------------------------------------------------------------------
+
+#: Path of the deployment's role-assignment JSON file (stdlib default
+#: resolver, `FileRoleResolver`). Unset/empty and no injected resolver →
+#: every gated route except logout answers 503
+#: ``role_resolver_not_configured`` (fail closed).
+ENV_ROLE_ASSIGNMENTS = "OLYMPUS_ROLE_ASSIGNMENTS"
+
+#: The ONLY role that may use the admin console API (ADR-0008 decision 1).
+#: Imported from identity — the canonical enum, never a retyped string.
+CONSOLE_ROLE = Role.PLATFORM_ADMINISTRATOR
+
+#: Gated paths that skip the role check (ADR-0008 decision 2): logout stays
+#: available to any authenticated session. Exact, path-based (like the
+#: public allowlist); only POST is routed there, other methods get 405.
+ROLE_GATE_EXEMPT_PATHS: Tuple[str, ...] = (LOGOUT_PATH,)
+
+#: Role-gate envelope codes / reasons. 403 ``forbidden`` carries
+#: ``details.reason = role_not_permitted``; the two 503 codes ride as both
+#: the envelope code and ``details.reason``.
+CODE_FORBIDDEN = "forbidden"
+DENY_ROLE_NOT_PERMITTED = "role_not_permitted"
+CODE_ROLE_RESOLVER_NOT_CONFIGURED = "role_resolver_not_configured"
+CODE_ROLE_RESOLVER_ERROR = "role_resolver_error"
+ROLE_GATE_DENY_REASONS = (
+    DENY_ROLE_NOT_PERMITTED,
+    CODE_ROLE_RESOLVER_NOT_CONFIGURED,
+    CODE_ROLE_RESOLVER_ERROR,
+)
+
+#: Audit event persisted (through the login-audit sink) for every role-gate
+#: denial.
+AUDIT_CONSOLE_ACCESS_DENIED = "console_access_denied"
+
+#: Upper bound on the entries a resolver may return (a runaway/infinite
+#: iterable is an unusable answer, never a long wait or a partial read).
+MAX_RESOLVED_ROLES = 64
+
+#: Upper bound on the role-assignment file size (it maps a handful of
+#: accounts; anything larger is a misconfiguration → resolver error).
+MAX_ROLE_ASSIGNMENTS_BYTES = 64 * 1024
 
 #: The structured-login-audit event names (the core's constants; pinned by
 #: ``test_auth_wiring.CrosscheckTests``). The wiring persists exactly these.
@@ -334,6 +428,249 @@ class FailClosedVerifier:
 
 
 # ---------------------------------------------------------------------------
+# Console role resolution (SPR2-A0-10; ADR-0008 decision 4 — fail closed)
+# ---------------------------------------------------------------------------
+
+
+class RoleResolverError(Exception):
+    """The role source gave no trustworthy answer (raised, unusable shape,
+    missing/malformed assignments file). The gate maps it to
+    ``503 role_resolver_error`` — never to an allow."""
+
+
+def _materialize_roles(result) -> Tuple[object, ...]:
+    """Validate a resolver's return value into a bounded tuple.
+
+    Accepted: any iterable COLLECTION of entries (list, tuple, set,
+    frozenset, generator …) with at most `MAX_RESOLVED_ROLES` entries.
+    Refused as unusable (`RoleResolverError`): ``None``, a non-iterable, a
+    bare ``str``/``bytes``/``bytearray`` (iterating a string yields
+    characters — a classic contract slip), a mapping or a mapping VIEW
+    (``keys()``/``values()``/``items()`` — review SPR2-A8-24 F-5: neither
+    is a role list), an oversized or failing iteration. Entry content is NOT
+    judged here: unknown and non-string entries are simply ignored by
+    `holds_console_role` (they never grant)."""
+    if result is None:
+        raise RoleResolverError("role resolver returned None")
+    if isinstance(result, (str, bytes, bytearray)):
+        raise RoleResolverError("role resolver returned a bare string, "
+                                "not a collection of role ids")
+    if isinstance(result, (Mapping, MappingView)):
+        raise RoleResolverError("role resolver returned a mapping or mapping "
+                                "view, not a collection of role ids")
+    if not isinstance(result, Iterable):
+        raise RoleResolverError("role resolver returned a non-iterable")
+    items = []
+    try:
+        for item in result:
+            if len(items) >= MAX_RESOLVED_ROLES:
+                raise RoleResolverError(
+                    f"role resolver returned more than {MAX_RESOLVED_ROLES} "
+                    "entries")
+            items.append(item)
+    except RoleResolverError:
+        raise
+    except Exception as exc:
+        raise RoleResolverError(
+            f"role resolver result failed to iterate: {type(exc).__name__}"
+        ) from exc
+    return tuple(items)
+
+
+def holds_console_role(roles: Tuple[object, ...]) -> bool:
+    """ADR-0008 grant rule over an already-materialized role tuple: True
+    only if an entry IS the canonical `CONSOLE_ROLE` enum member or is an
+    exact ``str`` equal to its role id. Identity-typed comparison only —
+    no display names, no case folding, no str subclasses with custom
+    equality, no other role."""
+    for item in roles:
+        if item is CONSOLE_ROLE:
+            return True
+        if type(item) is str and item == CONSOLE_ROLE.value:
+            return True
+    return False
+
+
+def _reject_duplicate_keys(pairs):
+    seen = {}
+    for key, value in pairs:
+        if key in seen:
+            raise RoleResolverError(
+                "role assignments file has a duplicate key (ambiguous)")
+        seen[key] = value
+    return seen
+
+
+def _reject_constant(name):
+    raise RoleResolverError(f"role assignments file has a non-JSON constant {name}")
+
+
+_KNOWN_ROLE_IDS = frozenset(role.value for role in Role)
+
+#: Open flags for the role file: read-only, binary, and NON-BLOCKING where
+#: the platform has it (review SPR2-A8-24 F-6 — a FIFO swapped in at the
+#: path must never block the event loop; the opened descriptor is then
+#: fstat-checked to be a regular file).
+_ROLE_FILE_OPEN_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+)
+
+
+def role_file_mode_refusal(st_mode: int) -> Optional[str]:
+    """Review SPR2-A8-24 F-3: the role file grants console admin rights, so
+    a WORLD-WRITABLE file (``S_IWOTH``) is refused. Returns the refusal
+    text, or ``None`` when the mode is acceptable. Pure over ``st_mode``;
+    `FileRoleResolver` applies it on POSIX hosts only (on Windows the
+    write bits are synthesized from the read-only attribute and carry no
+    per-user meaning)."""
+    if st_mode & stat.S_IWOTH:
+        return "role assignments file is world-writable (S_IWOTH) — refused"
+    return None
+
+
+class FileRoleResolver:
+    """The stdlib default role resolver (deployment): a JSON file
+    ``{"<subject>": ["platform_administrator", ...], ...}``.
+
+    **Read per request** (no cache): the file is re-read and re-validated
+    on every gated request, so a role REMOVED from the file stops granting
+    on the very next request (no stale-grant window, no mtime-granularity
+    edge, no restart). The cost is one small bounded file read per gated
+    request (≤ `MAX_ROLE_ASSIGNMENTS_BYTES`) — negligible for a single-owner
+    console.
+
+    Strict validation — any violation makes the WHOLE file unusable
+    (`RoleResolverError` → 503 ``role_resolver_error``, every gated route
+    denied; never a partial read):
+
+    * the path must exist (never created by us); it is opened read-only
+      and non-blocking and the OPENED descriptor must be a regular file
+      (``fstat`` — no stat-then-open race to a FIFO; F-6);
+    * on POSIX, the file must not be world-writable (``S_IWOTH``; F-3);
+    * size ≤ `MAX_ROLE_ASSIGNMENTS_BYTES`; UTF-8; valid JSON with no
+      duplicate keys and no ``NaN``/``Infinity`` constants;
+    * top level is an object; every key a non-empty string; every value a
+      list of strings.
+
+    Unknown role-id strings (typos, display names, other casings) are
+    ignored — they never grant, so they may result in a deny. The warning
+    about them is logged ONCE per file version (``st_mtime_ns`` +
+    ``st_size`` of the opened file; F-2), not on every request. A subject
+    absent from the file holds no roles (→ 403).
+    """
+
+    def __init__(self, path: str) -> None:
+        if not isinstance(path, str) or not path:
+            raise GatewayError("FileRoleResolver needs a non-empty path")
+        self.path = path
+        self._warned_version: Optional[Tuple[int, int]] = None
+
+    def __call__(self, subject) -> Tuple[str, ...]:
+        mapping = self.load()
+        return mapping.get(subject, ()) if isinstance(subject, str) else ()
+
+    def load(self) -> dict:
+        path = self.path
+        try:
+            fd = os.open(path, _ROLE_FILE_OPEN_FLAGS)
+        except OSError as exc:
+            raise RoleResolverError(
+                f"role assignments file not found or not accessible: {path} "
+                f"({type(exc).__name__})") from exc
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise RoleResolverError(
+                    f"role assignments path is not a regular file: {path}")
+            if os.name == "posix":
+                refusal = role_file_mode_refusal(info.st_mode)
+                if refusal is not None:
+                    raise RoleResolverError(f"{refusal}: {path}")
+            if info.st_size > MAX_ROLE_ASSIGNMENTS_BYTES:
+                raise RoleResolverError(
+                    f"role assignments file exceeds "
+                    f"{MAX_ROLE_ASSIGNMENTS_BYTES} bytes")
+            chunks = []
+            total = 0
+            while total <= MAX_ROLE_ASSIGNMENTS_BYTES:
+                chunk = os.read(fd, MAX_ROLE_ASSIGNMENTS_BYTES + 1 - total)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            raw = b"".join(chunks)
+        except OSError as exc:
+            raise RoleResolverError(
+                f"role assignments file unreadable: {path} "
+                f"({type(exc).__name__})") from exc
+        finally:
+            os.close(fd)
+        version = (info.st_mtime_ns, info.st_size)
+        if len(raw) > MAX_ROLE_ASSIGNMENTS_BYTES:
+            raise RoleResolverError(
+                f"role assignments file exceeds {MAX_ROLE_ASSIGNMENTS_BYTES} "
+                "bytes")
+        try:
+            document = json.loads(
+                raw.decode("utf-8"),
+                object_pairs_hook=_reject_duplicate_keys,
+                parse_constant=_reject_constant,
+            )
+        except RoleResolverError:
+            raise
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            raise RoleResolverError(
+                f"role assignments file is not valid UTF-8 JSON "
+                f"({type(exc).__name__})") from exc
+        if not isinstance(document, dict):
+            raise RoleResolverError(
+                "role assignments file must be a JSON object "
+                "{subject: [role ids]}")
+        result = {}
+        unknown_all = set()
+        for subject, roles in document.items():
+            if not isinstance(subject, str) or not subject:
+                raise RoleResolverError(
+                    "role assignments file has an empty subject key")
+            if not isinstance(roles, list) or not all(
+                    isinstance(role, str) for role in roles):
+                raise RoleResolverError(
+                    "role assignments file: every value must be a list of "
+                    "role-id strings")
+            unknown_all.update(role for role in roles
+                               if role not in _KNOWN_ROLE_IDS)
+            result[subject] = tuple(role for role in roles
+                                    if role in _KNOWN_ROLE_IDS)
+        if unknown_all and version != self._warned_version:
+            # Once per file version (F-2): the file is read per request, so
+            # a per-request warning would flood the log while a typo stays.
+            self._warned_version = version
+            logger.warning(
+                "auth wiring: role assignments file lists unknown role ids "
+                "%r — ignored (they never grant)", sorted(unknown_all),
+            )
+        return result
+
+    def __repr__(self) -> str:  # pragma: no cover - debug aid
+        return f"FileRoleResolver(path={self.path!r})"
+
+
+def resolve_role_resolver(injected=None):
+    """The effective role resolver: the injected callable, else
+    `FileRoleResolver` over ``OLYMPUS_ROLE_ASSIGNMENTS`` when set and
+    non-empty, else ``None`` (not configured → the gate denies every
+    role-checked route with 503 ``role_resolver_not_configured``)."""
+    if injected is not None:
+        if not callable(injected):
+            raise GatewayError("injected role_resolver must be callable")
+        return injected
+    path = os.environ.get(ENV_ROLE_ASSIGNMENTS)
+    if path:
+        return FileRoleResolver(path)
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Session runtime (resolved dependencies + login plumbing)
 # ---------------------------------------------------------------------------
 
@@ -374,6 +711,10 @@ class SessionRuntime:
       warning level for deny events and info for success, with a loud
       DENIED line for the fail-closed-verifier case. Durable audit storage
       remains deployment-side (identity/README §9.7 item 3).
+    * ``role_resolver`` — the console role source (SPR2-A0-10, ADR-0008):
+      the injected ``resolve(subject) -> iterable of role ids``, else
+      `FileRoleResolver` over ``OLYMPUS_ROLE_ASSIGNMENTS``, else ``None``
+      (not configured → role-checked routes deny 503, fail closed).
     """
 
     def __init__(
@@ -385,6 +726,7 @@ class SessionRuntime:
         rate_limit_policy: Optional[RateLimitPolicy] = None,
         verifier: Optional[Callable[[str, str], bool]] = None,
         login_audit_sink: Optional[Callable[[dict], None]] = None,
+        role_resolver=None,
     ) -> None:
         if injected_store is not None and not hasattr(injected_store, "validate"):
             raise GatewayError(
@@ -417,6 +759,14 @@ class SessionRuntime:
         self._store_opened = False
         self._store = None
         self._login_service: Optional[LoginService] = None
+        self.role_resolver = resolve_role_resolver(role_resolver)
+        if self.enabled and self.role_resolver is None:
+            logger.warning(
+                "auth wiring: session gate active but NO role resolver is "
+                "configured (set %s or inject role_resolver) — every gated "
+                "route except logout answers 503 %s (fail closed, ADR-0008)",
+                ENV_ROLE_ASSIGNMENTS, CODE_ROLE_RESOLVER_NOT_CONFIGURED,
+            )
 
     # ------------------------------------------------------------ store
 
@@ -519,6 +869,32 @@ class SessionRuntime:
             raise GatewayError("session store is not available for revocation")
         return store.revoke(session_id, actor=actor, reason=reason, now=_now_aware())
 
+    # ------------------------------------------------------- console roles
+
+    def console_role_denial(self, subject) -> Optional[Tuple[int, str, str]]:
+        """ADR-0008 role check for one authenticated subject.
+
+        Returns ``None`` when the subject holds `CONSOLE_ROLE`, else the
+        deny triple ``(http_status, envelope_code, reason)``. Never raises
+        and never allows on a fault: every branch that is not a positive,
+        well-formed answer containing the console role is a deny."""
+        resolver = self.role_resolver
+        if resolver is None:
+            return (503, CODE_ROLE_RESOLVER_NOT_CONFIGURED,
+                    CODE_ROLE_RESOLVER_NOT_CONFIGURED)
+        try:
+            roles = _materialize_roles(resolver(subject))
+        except RoleResolverError as exc:
+            logger.warning("auth wiring: role resolver unusable (denied): %s",
+                           exc)
+            return (503, CODE_ROLE_RESOLVER_ERROR, CODE_ROLE_RESOLVER_ERROR)
+        except Exception:
+            logger.exception("auth wiring: role resolver raised (denied)")
+            return (503, CODE_ROLE_RESOLVER_ERROR, CODE_ROLE_RESOLVER_ERROR)
+        if holds_console_role(roles):
+            return None
+        return (403, CODE_FORBIDDEN, DENY_ROLE_NOT_PERMITTED)
+
     # ------------------------------------------------------------ audit
 
     def persist_login_audit(self, audit: dict) -> None:
@@ -542,6 +918,8 @@ class SessionRuntime:
         event = audit.get("event")
         if event == AUDIT_LOGIN_SUCCEEDED:
             logger.info("auth wiring login audit: %s", audit)
+        elif event == AUDIT_CONSOLE_ACCESS_DENIED:
+            logger.warning("auth wiring: console access DENIED %s", audit)
         else:
             logger.warning(
                 "auth wiring: login DENIED %s",
@@ -605,6 +983,12 @@ class AuthMiddleware:
     * Deny ``store_error`` → ``503 store_error``; every other deny →
       ``401 unauthorized``; the core's machine-readable reason rides in
       ``details.reason``.
+    * **Console role gate** (SPR2-A0-10, ADR-0008): after an allow, every
+      path except `ROLE_GATE_EXEMPT_PATHS` (logout) additionally requires
+      `CONSOLE_ROLE` via `SessionRuntime.console_role_denial` — 403
+      ``forbidden``/``role_not_permitted``, or 503
+      ``role_resolver_not_configured`` / ``role_resolver_error``; each
+      denial is audited (``console_access_denied``) without the bearer.
     * **Fail closed on every wiring fault**: an unopenable configured store,
       a policy/core contract violation, or any unexpected exception inside
       the gate denies the protected route (503 store_error) — the gate
@@ -646,6 +1030,19 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
         if decision.allowed:
+            path = self._route_path(scope)
+            if path not in ROLE_GATE_EXEMPT_PATHS:
+                try:
+                    denial = self.runtime.console_role_denial(decision.subject)
+                except Exception:
+                    # console_role_denial never raises by contract; if it
+                    # ever does, deny (never catch-and-allow).
+                    logger.exception("auth wiring: role gate fault (denied)")
+                    denial = (503, CODE_ROLE_RESOLVER_ERROR,
+                              CODE_ROLE_RESOLVER_ERROR)
+                if denial is not None:
+                    await self._deny_role(scope, send, decision, path, denial)
+                    return
             scope[AUTH_SCOPE_KEY] = {
                 "subject": decision.subject,
                 "session_id": decision.session_id,
@@ -669,15 +1066,49 @@ class AuthMiddleware:
         )
         await _send_json(send, 401, body, headers=[(b"www-authenticate", b"Bearer")])
 
+    @staticmethod
+    def _route_path(scope) -> str:
+        """The request path with ``root_path`` stripped — the ONE path the
+        public allowlist and the role-gate exemption are matched against."""
+        path = scope.get("path", "")
+        root = scope.get("root_path") or ""
+        if root and path.startswith(root):
+            path = path[len(root):] or "/"
+        return path
+
+    async def _deny_role(self, scope, send, decision, path, denial) -> None:
+        """Render + audit one console role-gate denial (ADR-0008)."""
+        status, code, reason = denial
+        self.runtime.persist_login_audit({
+            "event": AUDIT_CONSOLE_ACCESS_DENIED,
+            "subject": decision.subject,
+            "reason": reason,
+            "method": scope.get("method"),
+            "path": path,
+            # Opaque hash reference (as in the login-audit records) —
+            # never the presented bearer.
+            "session_id": decision.session_id,
+        })
+        if status == 403:
+            message = ("this account may not use the admin console — only "
+                       "the Platform Administrator role is permitted "
+                       "(ADR-0008)")
+        elif code == CODE_ROLE_RESOLVER_NOT_CONFIGURED:
+            message = ("console role gate: no role resolver is configured "
+                       f"(set {ENV_ROLE_ASSIGNMENTS}) — denied, fail closed "
+                       "(ADR-0008)")
+        else:
+            message = ("console role gate: role source unavailable — "
+                       "denied, fail closed (ADR-0008)")
+        body = _envelope(code, message, {"reason": reason})
+        await _send_json(send, status, body)
+
     def _gate(self, scope):
         """Path → route class → authenticate. Returns ``None`` for public
         routes (authentication deliberately not evaluated), else the
         ``AuthDecision``. ``now`` passed explicitly (no store-clock default;
         §9.6 item 3)."""
-        path = scope.get("path", "")
-        root = scope.get("root_path") or ""
-        if root and path.startswith(root):
-            path = path[len(root):] or "/"
+        path = self._route_path(scope)
         if self.runtime.policy.route_class(path) == ROUTE_PUBLIC:
             return None
         store = self.runtime.store

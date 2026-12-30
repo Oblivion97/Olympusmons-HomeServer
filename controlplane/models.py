@@ -210,6 +210,22 @@ API_ERROR_CODES: tuple = (
     "store_error",
     "rate_limited",
     "verifier_not_configured",
+    # SPR2-A0-10 (ADR-0008): the console role gate. A subject without
+    # platform_administrator gets ``forbidden`` (403, ``details.reason`` =
+    # ``role_not_permitted``); a missing or faulty role source gets one of
+    # these two 503 codes (fail closed — never an allow).
+    "role_resolver_not_configured",
+    "role_resolver_error",
+)
+
+#: Console role-gate deny reasons (SPR2-A0-10; ADR-0008), served in
+#: ``details.reason``: ``role_not_permitted`` (403 ``forbidden``) and the two
+#: 503 codes (which ride as both envelope code and reason). Pinned against
+#: ``controlplane.auth.ROLE_GATE_DENY_REASONS`` by the auth-wiring crosscheck.
+ROLE_GATE_DENY_REASONS: tuple = (
+    "role_not_permitted",
+    "role_resolver_not_configured",
+    "role_resolver_error",
 )
 
 #: identity.gateway ``authenticate`` deny reasons (identity/README.md §9.3;
@@ -244,10 +260,12 @@ LOGIN_DENY_REASONS: tuple = (
 #: surface, documented (SPR2-A0-07; identity/README.md §9.7).
 AUTH_POSTURE_LEGACY_NOTE = (
     "AUTH DISABLED: no session store is configured, so this instance serves "
-    "the legacy UNAUTHENTICATED surface — every route is open to any caller. "
-    "Configure OLYMPUS_SESSION_DB (or inject session_store) to activate the "
-    "session gate per ADR-0006; until then run this service ONLY on the "
-    "trusted loopback/Unix-socket path (ADR-0004)."
+    "the legacy UNAUTHENTICATED surface — every route is open to any caller "
+    "and console ROLES ARE NOT ENFORCED (the ADR-0008 Platform-Administrator "
+    "gate needs the session gate). Configure OLYMPUS_SESSION_DB (or inject "
+    "session_store) to activate the session gate per ADR-0006; until then "
+    "run this service ONLY on the trusted loopback/Unix-socket path "
+    "(ADR-0004)."
 )
 
 #: Posture note served by ``GET /api/v1/health`` while the session gate is
@@ -257,7 +275,13 @@ AUTH_POSTURE_ENABLED_NOTE = (
     "AUTH ENABLED: session gate active (identity/README.md §9, ADR-0006). "
     "Public allowlist (path-based) is exactly /openapi.json, /api/v1/health "
     "and /api/v1/auth/login; every other path requires a valid Bearer "
-    "session (401 unauthorized + reason; 503 store_error on store faults)."
+    "session (401 unauthorized + reason; 503 store_error on store faults). "
+    "Console role gate (ADR-0008): every gated path except "
+    "/api/v1/auth/logout additionally requires the platform_administrator "
+    "role (403 forbidden/role_not_permitted); roles come from "
+    "OLYMPUS_ROLE_ASSIGNMENTS or an injected resolver — none configured or a "
+    "faulty source denies with 503 role_resolver_not_configured / "
+    "role_resolver_error."
 )
 
 #: storage.inventory FILE_CATEGORIES (§7.7 filters, exactly these three).
